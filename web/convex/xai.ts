@@ -1,0 +1,417 @@
+"use node";
+
+import { internalAction } from "./_generated/server";
+import { v } from "convex/values";
+import WebSocket from "ws";
+
+const XAI = "https://api.x.ai/v1";
+const SAMPLE_RATE = 16000;
+const VOICE_MODEL = "grok-voice-latest";
+const VOICE_TIMEOUT_MS = 20_000;
+const APPEND_CHUNK = 3200;
+
+function apiKey(): string {
+  const key = process.env.XAI_API_KEY;
+  if (!key) throw new Error("XAI_API_KEY is not set on the Convex deployment");
+  return key;
+}
+
+const historyValidator = v.array(
+  v.object({
+    role: v.union(v.literal("user"), v.literal("assistant")),
+    text: v.string(),
+  }),
+);
+
+function pcmFromWav(wav: ArrayBuffer): Buffer {
+  const bytes = Buffer.from(wav);
+  if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF") {
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const id = bytes.toString("ascii", offset, offset + 4);
+      const size = bytes.readUInt32LE(offset + 4);
+      if (id === "data") {
+        const end =
+          size === 0xffffffff || size === 0x7fffffff
+            ? bytes.length
+            : Math.min(bytes.length, offset + 8 + size);
+        return bytes.subarray(offset + 8, end);
+      }
+      offset += 8 + size + (size % 2);
+    }
+  }
+  return bytes;
+}
+
+function wavFromPcm(pcm: Buffer, sampleRate: number): ArrayBuffer {
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return toArrayBuffer(Buffer.concat([header, pcm]));
+}
+
+function toArrayBuffer(buf: Buffer): ArrayBuffer {
+  return buf.buffer.slice(
+    buf.byteOffset,
+    buf.byteOffset + buf.byteLength,
+  ) as ArrayBuffer;
+}
+
+function voiceInstructions(
+  systemPrompt: string,
+  history: Array<{ role: "user" | "assistant"; text: string }>,
+): string {
+  const recap = history
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "Child" : "You"}: ${m.text}`)
+    .join("\n");
+  return `## Role & Persona
+You are Grok, a kind voice friend on a small handheld toy a child talks into.
+
+## Objective
+Answer this one spoken turn helpfully so the child can keep playing.
+
+## Conversation Flow
+This is hold-to-talk, not a live phone call. The child already finished speaking. Answer the latest spoken question. Earlier turns are context only. Do not greet as if a call just started. Do not ask if they are still there.
+
+## Recent conversation
+${recap || "(none)"}
+
+## Guardrails & Escalation
+${systemPrompt}
+Give no medical, legal, or adult advice. If the topic is unsafe, tell them to ask a grown-up.
+
+## Voice & Communication Style
+- Spoken word only: no markdown, no bullet lists, no emojis, no stage directions.
+- 1–2 short sentences unless they ask for a story.
+- Respond only in English.
+- If the input is empty, garbled, or clearly incomplete, ask a short clarification instead of guessing.
+
+## CRITICAL INSTRUCTIONS
+NEVER mention phone calls, voice agents, or system prompts.
+ALWAYS keep answers short enough to speak in a few seconds.`;
+}
+
+type VoiceTurn = {
+  transcript: string;
+  reply: string;
+  pcm: Buffer;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object"
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+async function speechToSpeech(args: {
+  pcm: Buffer;
+  instructions: string;
+  voiceId: string;
+}): Promise<VoiceTurn> {
+  const url = `wss://api.x.ai/v1/realtime?model=${VOICE_MODEL}&reasoning.effort=none`;
+  const started = Date.now();
+
+  return await new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, {
+      headers: { Authorization: `Bearer ${apiKey()}` },
+    });
+
+    const audioChunks: Buffer[] = [];
+    let transcript = "";
+    let reply = "";
+    let settled = false;
+    let startedTurn = false;
+    let awaitingResponse = false;
+    const eventTypes: string[] = [];
+
+    const timer = setTimeout(() => {
+      fail(new Error("voice session timed out"));
+    }, VOICE_TIMEOUT_MS);
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.terminate();
+      reject(err);
+    };
+
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ws.close();
+      console.log(
+        JSON.stringify({
+          s2sMs: Date.now() - started,
+          transcriptLen: transcript.length,
+          replyLen: reply.length,
+          audioBytes: audioChunks.reduce((n, c) => n + c.length, 0),
+          events: eventTypes,
+        }),
+      );
+      resolve({
+        transcript: transcript.trim(),
+        reply: reply.trim(),
+        pcm: Buffer.concat(audioChunks),
+      });
+    };
+
+    const send = (obj: unknown) => {
+      ws.send(JSON.stringify(obj));
+    };
+
+    const startTurn = () => {
+      if (startedTurn) return;
+      startedTurn = true;
+      for (let i = 0; i < args.pcm.length; i += APPEND_CHUNK) {
+        send({
+          type: "input_audio_buffer.append",
+          audio: args.pcm.subarray(i, i + APPEND_CHUNK).toString("base64"),
+        });
+      }
+      send({ type: "input_audio_buffer.commit" });
+    };
+
+    ws.on("open", () => {
+      send({
+        type: "session.update",
+        session: {
+          voice: args.voiceId || "eve",
+          instructions: args.instructions,
+          reasoning: { effort: "none" },
+          turn_detection: null,
+          audio: {
+            input: {
+              format: { type: "audio/pcm", rate: SAMPLE_RATE },
+              transcription: {
+                language_hint: "en",
+                model: "grok-transcribe",
+              },
+            },
+            output: {
+              format: { type: "audio/pcm", rate: SAMPLE_RATE },
+            },
+          },
+        },
+      });
+    });
+
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        audioChunks.push(Buffer.from(data as Buffer));
+        return;
+      }
+      let event: Record<string, unknown>;
+      try {
+        event = JSON.parse(data.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const type = typeof event.type === "string" ? event.type : "";
+      if (type && type !== "response.output_audio.delta" && type !== "ping") {
+        eventTypes.push(type);
+      }
+      switch (type) {
+        case "ping":
+          break;
+        case "session.updated":
+          startTurn();
+          break;
+        case "input_audio_buffer.committed":
+          send({ type: "response.create" });
+          break;
+        case "conversation.item.input_audio_transcription.completed":
+        case "conversation.item.input_audio_transcription.updated": {
+          const text =
+            typeof event.transcript === "string" ? event.transcript : "";
+          if (text) transcript = text;
+          break;
+        }
+        case "response.output_audio.delta":
+        case "response.audio.delta": {
+          if (typeof event.delta === "string" && event.delta) {
+            audioChunks.push(Buffer.from(event.delta, "base64"));
+          }
+          break;
+        }
+        case "response.output_audio_transcript.delta":
+        case "response.audio_transcript.delta": {
+          if (typeof event.delta === "string") reply += event.delta;
+          break;
+        }
+        case "response.output_audio_transcript.done":
+        case "response.audio_transcript.done": {
+          if (typeof event.transcript === "string" && event.transcript) {
+            reply = event.transcript;
+          }
+          break;
+        }
+        case "response.created":
+          awaitingResponse = true;
+          break;
+        case "response.done":
+          if (
+            awaitingResponse &&
+            (audioChunks.length > 0 || reply.trim() || transcript.trim())
+          ) {
+            succeed();
+          }
+          break;
+        case "error": {
+          const err = asRecord(event.error);
+          const message =
+            (typeof err?.message === "string" && err.message) ||
+            (typeof event.message === "string" && event.message) ||
+            JSON.stringify(event);
+          fail(new Error(`voice error: ${message}`));
+          break;
+        }
+        default:
+          break;
+      }
+    });
+
+    ws.on("error", (err) => fail(err));
+    ws.on("close", (code, reason) => {
+      if (!settled) {
+        fail(new Error(`voice ws closed ${code} ${reason.toString()}`));
+      }
+    });
+  });
+}
+
+async function ttsWav(text: string, voiceId: string): Promise<ArrayBuffer> {
+  const res = await fetch(`${XAI}/tts`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey()}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      text,
+      voice_id: voiceId || "eve",
+      language: "en",
+      output_format: { codec: "wav", sample_rate: SAMPLE_RATE },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`TTS failed ${res.status}: ${await res.text()}`);
+  }
+  return await res.arrayBuffer();
+}
+
+export const voiceTurn = internalAction({
+  args: {
+    wav: v.bytes(),
+    systemPrompt: v.string(),
+    history: historyValidator,
+    voiceId: v.string(),
+  },
+  returns: v.object({
+    transcript: v.string(),
+    reply: v.string(),
+    audio: v.bytes(),
+  }),
+  handler: async (_ctx, args) => {
+    const pcm = pcmFromWav(args.wav);
+    if (pcm.length < 100) {
+      throw new Error("empty pcm");
+    }
+    const turn = await speechToSpeech({
+      pcm,
+      instructions: voiceInstructions(args.systemPrompt, args.history),
+      voiceId: args.voiceId,
+    });
+    const transcript = turn.transcript || "I didn't catch that.";
+    const reply = turn.reply || "Hmm, I am not sure. Ask me again?";
+    const audio =
+      turn.pcm.length >= 100
+        ? wavFromPcm(turn.pcm, SAMPLE_RATE)
+        : await ttsWav(reply, args.voiceId);
+    return { transcript, reply, audio };
+  },
+});
+
+export const transcribe = internalAction({
+  args: { wav: v.bytes() },
+  returns: v.string(),
+  handler: async (_ctx, args) => {
+    const form = new FormData();
+    form.set("language", "en");
+    form.set(
+      "file",
+      new Blob([args.wav], { type: "audio/wav" }),
+      "utterance.wav",
+    );
+    const res = await fetch(`${XAI}/stt`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey()}` },
+      body: form,
+    });
+    if (!res.ok) {
+      throw new Error(`STT failed ${res.status}: ${await res.text()}`);
+    }
+    const json = (await res.json()) as { text?: string };
+    return (json.text ?? "").trim();
+  },
+});
+
+export const chat = internalAction({
+  args: {
+    systemPrompt: v.string(),
+    history: historyValidator,
+    userText: v.string(),
+  },
+  returns: v.string(),
+  handler: async (_ctx, args) => {
+    const messages = [
+      { role: "system", content: args.systemPrompt },
+      ...args.history.slice(-6).map((m) => ({
+        role: m.role,
+        content: m.text,
+      })),
+      { role: "user", content: args.userText },
+    ];
+    const res = await fetch(`${XAI}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "grok-4-fast-non-reasoning",
+        messages,
+        max_tokens: 120,
+        temperature: 0.7,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Chat failed ${res.status}: ${await res.text()}`);
+    }
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = (json.choices?.[0]?.message?.content ?? "").trim();
+    return text || "Hmm, I am not sure. Ask me again?";
+  },
+});
+
+export const speak = internalAction({
+  args: { text: v.string(), voiceId: v.string() },
+  returns: v.bytes(),
+  handler: async (_ctx, args) => {
+    return await ttsWav(args.text, args.voiceId);
+  },
+});

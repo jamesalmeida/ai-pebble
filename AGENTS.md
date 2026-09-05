@@ -1,0 +1,126 @@
+# Agent notes — grok-pebble
+
+Read this before flashing, provisioning, or changing Convex/auth. Product overview is in `README.md`.
+
+Repo: `~/dev/grok-pebble` (not `~/Projects`). GitHub: `jamesalmeida/grok-pebble`.
+
+## Keep docs current (before compaction)
+
+When a session is long, about to compact, or you learned a hardware / flash / API gotcha:
+
+1. Write the finding into **this file** (exact commands, ports, addresses).
+2. Put anything a human would need in **`README.md`**.
+3. Then compact. Do not rely on session memory or chat transcripts.
+
+Do this **before** compaction, not after.
+
+## What we are building
+
+Kid voice pebble: hold **BOOT** to talk, release to send a 16 kHz WAV to Convex, play Grok’s spoken reply. Last reply **stays on screen**. Tap BOOT from the reply → idle bead ring. Tap from idle → last reply again (same thread). Hold BOOT from either screen → record the next turn. Parent web app (Next.js + Convex) for history/settings. iOS later against the same Convex deployment. **Replace** Waveshare ESP-Brookesia; do not add a launcher app.
+
+xAI key is Convex env `XAI_API_KEY` only. Never on the pebble, never in the Next.js bundle, never in git.
+
+## Hardware (ESP32-S3-Touch-AMOLED-1.75C)
+
+Bought as Amazon `B0GGXHXMRW`:
+https://www.amazon.com/dp/B0GGXHXMRW
+
+This is the **C** (aluminum case) board, not the open 1.75 or 1.75-B. Listing matches: ESP32-S3R8 @ 240 MHz, 512 KB SRAM / 384 KB ROM / 8 MB PSRAM / 32 MB flash, 1.75″ 466×466 AMOLED, Type-C, QMI8658 IMU, dual mics, AXP2101.
+
+| | |
+| --- | --- |
+| MCU | ESP32-S3R8, rev v0.2, 8 MB OPI PSRAM, **32 MB** flash (`c8:4019`) |
+| USB | Native USB-Serial/JTAG `303a:1001` → usually `/dev/ttyACM0` |
+| MAC | `28:84:85:55:1F:20` (USB serial) |
+| Display | 466×466 AMOLED, CO5300 QSPI |
+| Touch | CST9217 I2C |
+| Mics | ES7210; speaker ES8311; PA GPIO 46 |
+| PMU | AXP2101; PWR is power, not a safe PTT |
+| Case | 55 mm, no SD, no GPIO header |
+
+**Pins (C variant — not the non-C 1.75):** QSPI D0–D3 = 4,5,6,7; CLK 38; CS 12; LCD RST **1**; I2C 15/14; touch INT 11 RST **2**; I2S BCLK 9, LRCK 45, DIN 10, MCLK 16, DOUT 8. See `pebble/include/pin_config.h`.
+
+**BOOT (GPIO0)** = PTT + tap. Arduino-ESP32 already defines `BOOT_PIN`; do not redeclare it. **PWR** = AXP2101 on/off (long hold can shut down).
+
+## USB / serial (this machine)
+
+- Port is `root:uucp`. User `james` is **not** in `uucp`. `pkexec chmod a+rw /dev/ttyACM0` for the session, or `usermod -aG uucp james` and re-login.
+- After a USB drop, CDC often reappears as **`/dev/ttyACM1`** (or ACM0 with a new inode). Always `ls /dev/ttyACM*` and pass `--port` to the flasher. A chmod watcher on ACM0 does **not** cover ACM1.
+- Cheap chmod watcher (ACM0 only):
+
+  ```bash
+  pkexec bash -c 'while sleep 0.15; do [ -e /dev/ttyACM0 ] && chmod a+rw /dev/ttyACM0 2>/dev/null; done'
+  ```
+
+- USB-JTAG **stub upload is flaky** (`Serial data stream stopped`). Prefer `--no-stub`. ROM loader **cannot read/write past 16 MB**.
+- **Do not** `pio run -t upload`. Default 1 KiB `FLASH_DATA` blocks die after ~4 KiB and leave a **black screen** (bootloader/app half-written).
+- Flash with `scripts/flash-pebble.py`: 64-byte USB-JTAG packets, 4 KiB sectors, **in-process**, `scripts/esptool.cfg` timeout **2 s**. A 30 s timeout made old flashes take ~30 min (50 USB drops × 30 s). Do not spawn a new esptool process per sector.
+
+  ```bash
+  /tmp/piovenv/bin/pio run -e esp32s3_175c          # build, from pebble/
+  /tmp/espvenv/bin/python scripts/flash-pebble.py --port /dev/ttyACM0
+  ```
+
+  App-only default (`firmware.bin` @ `0x10000`, typically **287** 4 KiB sectors, ~1.1 MB). `--full` also rewrites bootloader/partitions. End of a good flash: `watchdog reset` / `Hard resetting` / `done`.
+- **EPROTO lock leak (most common stall):** USB drops with `No more data to read from the serial port`, then `[Errno 71] Protocol error`, then `Could not exclusively lock port … Resource temporarily unavailable`. The **same Python process** cannot reopen ACM. **Kill it**, wait until `ls /dev/ttyACM*` shows a port, chmod, resume at the **failed** address (the last line that did **not** print `Hash of data verified`):
+
+  ```bash
+  /tmp/espvenv/bin/python scripts/flash-pebble.py --port /dev/ttyACM0 --from-addr 0x0fa000
+  ```
+
+  If write succeeded but verify failed, rewrite that same address. Do not restart from `0x10000` unless you intend to.
+- A half-finished app write blacks the screen until `firmware.bin` at `0x10000` is complete. Bootloader can stay. Interrupted flash → black screen + USB crash-loop (ACM appears ~2s, then disconnect). Hold **BOOT** (GPIO0, not PWR) so ROM download mode stays up, then resume.
+- Factory dump of this unit did not complete; restore with Waveshare official image in `factory-firmware/official/` (`./scripts/restore-factory.sh /dev/ttyACM0`) — also needs the 64-byte wrapper.
+- After flash, CDC may re-enumerate and drop world-writable; chmod again. Confirm `test -w /dev/ttyACM0` (or ACM1) before the next write.
+
+## Firmware
+
+Arduino 3 via **pioarduino**, not stock PlatformIO `espressif32` 6.x (`ESP_I2S.h` needs Arduino 3).
+
+```ini
+platform = https://github.com/pioarduino/platform-espressif32/releases/download/stable/platform-espressif32.zip
+```
+
+- Env name cannot contain `.` → `[env:esp32s3_175c]`
+- `lib_ldf_mode = chain+` and `lib_compat_mode = off`. Still add `-I…/libraries/Network/src` or WiFi fails with `Network.h: No such file or directory`
+- PIO board `esp32-s3-devkitc-1` **lies**: it prints 8 MB flash / no PSRAM. Chip is 32 MB + 8 MB PSRAM. Keep `-DBOARD_HAS_PSRAM` and `qio_opi`.
+- PIO CLI: `/tmp/piovenv/bin/pio`. Packages in `~/.platformio`.
+- Drivers under `pebble/lib/` are copies of Waveshare 1.75C Arduino examples.
+- CO5300 QSPI: every update window x, y, w, h must be **even** or the panel tears/shifts. Do not `fillCircle()` (odd scanlines). `fillScreen` on 466×466 is even; the round glass already clips. Center text on even coordinates.
+- Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle; tap from idle restores that reply; hold from either records. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1. **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
+- WAV is 16 kHz 16-bit mono. xAI TTS WAV sometimes has a bogus `data` size (`0x7FFFFFFF`); Convex `pcmFromWav` clamps to file length. Pebble-recorded WAVs are a normal 44-byte header.
+
+**Provisioning:** never paste onto the round screen. After a blank-NVS flash the pebble shows `usb`. From the laptop:
+
+```bash
+python3 scripts/provision-pebble.py
+```
+
+Sends `P\tssid\tpassword\ttoken` over serial; stored in NVS. Optional compile-time `pebble/secrets.h` is **gitignored**. `secrets.example.h` is the public template. Convex site URL is `https://industrious-peacock-158.convex.site` (dev).
+
+If the parent UI token is gone, it is hashed in Convex and cannot be recovered — **Add pebble** again.
+
+## Web / Convex
+
+- App: `web/` Next.js on **localhost:3000**. Vercel later; the pebble does **not** need Vercel.
+- Convex project: `grok-pebble`, team `gsv`, **dev** deployment `industrious-peacock-158` (`CONVEX_DEPLOYMENT=dev:industrious-peacock-158`). No prod deployment yet. Env vars are per-deployment — `XAI_API_KEY` is on **dev only**.
+- Cloud URL: `https://industrious-peacock-158.convex.cloud`
+- HTTP (pebble): `https://industrious-peacock-158.convex.site` — `POST /v1/utter` with `Authorization: Bearer pb_…` and `audio/wav`
+- Auth: `@convex-dev/auth` Password. Requires Convex env:
+  - `SITE_URL=http://localhost:3000`
+  - `JWT_PRIVATE_KEY` (PEM, one line)
+  - `JWKS` (JSON)
+  Set with `npx convex env set NAME --from-file file` — a raw PEM on the CLI is parsed as flags.
+- Voice loop (Convex Node action, `"use node"` + `ws`): `wss://api.x.ai/v1/realtime?model=grok-voice-latest&reasoning.effort=none`. Session: voice `eve` (or settings `voiceId`), PCM 16 kHz in/out, `turn_detection: null` (PTT, not live VAD), `audio.input.transcription.model = grok-transcribe`. Append PCM, `input_audio_buffer.commit`, wait for `committed`, then `response.create`. Put prior turns in **instructions**, not `conversation.item.create` — seeding history as items raced an empty `response.done` and closed the socket before audio. Fallback if S2S fails: STT → `grok-4-fast-non-reasoning` chat → TTS wav 16 kHz.
+- Laptop check of S2S (after deploy): ~2.8 s for “what is two plus two?” → “Two plus two is four.” Device-side add recording + Wi-Fi upload.
+- `npx convex dev --once` from `web/` to push. Announce target first: `dev (industrious-peacock-158, personal dev)`. Do not `convex deploy` to prod without a fresh yes.
+
+## Do not
+
+- Flash firmware copied from ESP32-S3-Touch-AMOLED-**1.75** (non-C) — reset pins differ.
+- `pio run -t upload` on this USB-JTAG.
+- Put `XAI_API_KEY`, Wi-Fi password, or `DEVICE_TOKEN` in git.
+- Use PWR as hold-to-talk.
+- Commit `web/.env.local` or `pebble/secrets.h`.
+- Keep retrying flash in a process that already hit EPROTO — kill, chmod, `--from-addr`.
+- Assume GitHub `gh` or serial access without checking (`gh auth status`, `ls /dev/ttyACM*`, `test -w` that port).

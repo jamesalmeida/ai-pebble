@@ -1,0 +1,28 @@
+# Pebble firmware
+
+Arduino / PlatformIO firmware for the Waveshare **ESP32-S3-Touch-AMOLED-1.75C**.
+
+Hold **BOOT** to record. Release to POST a WAV to Convex (`/v1/utter`). Play the WAV reply. The last reply stays on screen; tap idle / tap back; hold to talk again.
+
+## Setup
+
+You never paste onto the round screen. The laptop sends Wi-Fi + token over USB.
+
+```bash
+# 1. Build
+/tmp/piovenv/bin/pio run -e esp32s3_175c
+
+# 2. Flash app only. Do NOT pio upload on this USB-JTAG.
+/tmp/espvenv/bin/python ../scripts/flash-pebble.py --port /dev/ttyACM0
+
+# If USB dies mid-write: kill the flasher, ls /dev/ttyACM*, chmod, resume:
+# /tmp/espvenv/bin/python ../scripts/flash-pebble.py --port /dev/ttyACM0 --from-addr 0xNNNNN
+
+# 3. Pebble shows "usb" on a blank NVS. On the laptop:
+python3 ../scripts/provision-pebble.py
+# Wi-Fi name, password, and the pb_ token from the parent page
+```
+
+USB-Serial/JTAG on this board is picky. Full gotchas: repo-root `AGENTS.md`.
+
+Drivers under `lib/` are copied from Waveshare’s 1.75C Arduino examples.

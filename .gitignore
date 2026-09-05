@@ -11,6 +11,12 @@ pebble/sdkconfig.old
 web/.next/
 web/dist/
 web/.venv/
+web/.env.local
+web/.env*.local
+web/convex/_generated/
+pebble/.pio/
+pebble/secrets.h
+*.pem
 .idea/
 .vscode/
 *.elf

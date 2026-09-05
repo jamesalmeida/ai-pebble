@@ -1,0 +1,213 @@
+"use client";
+
+import { useAuthActions } from "@convex-dev/auth/react";
+import { useMutation, useQuery } from "convex/react";
+import { useMemo, useState } from "react";
+import { api } from "../convex/_generated/api";
+import { Id } from "../convex/_generated/dataModel";
+
+export default function Home() {
+  const { signOut } = useAuthActions();
+  const devices = useQuery(api.devices.list);
+  const createDevice = useMutation(api.devices.create);
+  const [selected, setSelected] = useState<Id<"devices"> | null>(null);
+  const [newName, setNewName] = useState("Kitchen pebble");
+  const [shownToken, setShownToken] = useState<string | null>(null);
+
+  const deviceId = selected ?? devices?.[0]?._id ?? null;
+
+  return (
+    <main className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-6 py-10">
+      <header className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-sm tracking-[0.2em] text-amber-200/80">GROK PEBBLE</p>
+          <h1 className="mt-2 text-3xl font-semibold">Parent desk</h1>
+          <p className="mt-1 text-zinc-400">
+            Transcripts, pause, and the voice your kid hears.
+          </p>
+        </div>
+        <button
+          onClick={() => void signOut()}
+          className="rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300"
+        >
+          Sign out
+        </button>
+      </header>
+
+      <section className="rounded-3xl border border-zinc-800 bg-zinc-950/60 p-5">
+        <h2 className="text-lg font-medium">Devices</h2>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {devices?.map((d) => (
+            <button
+              key={d._id}
+              onClick={() => {
+                setSelected(d._id);
+                setShownToken(null);
+              }}
+              className={`rounded-full px-4 py-2 text-sm ${
+                d._id === deviceId
+                  ? "bg-amber-300 text-zinc-950"
+                  : "border border-zinc-700 text-zinc-300"
+              }`}
+            >
+              {d.name}
+            </button>
+          ))}
+        </div>
+        <form
+          className="mt-4 flex flex-wrap gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const result = await createDevice({ name: newName });
+            setSelected(result.deviceId);
+            setShownToken(result.token);
+          }}
+        >
+          <input
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            className="min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2"
+            placeholder="Device name"
+          />
+          <button className="rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950">
+            Add pebble
+          </button>
+        </form>
+        {shownToken ? (
+          <div className="mt-4 space-y-3 rounded-2xl bg-zinc-900 p-4 text-sm text-amber-50">
+            <p className="font-medium text-amber-200">
+              Do not type this on the pebble. After we flash firmware, you
+              paste it in a laptop terminal and USB sends it over.
+            </p>
+            <ol className="list-decimal space-y-1 pl-5 text-zinc-300">
+              <li>Keep this page open (the token is shown once)</li>
+              <li>We flash the pebble over USB</li>
+              <li>
+                On this computer run{" "}
+                <code className="text-amber-100">
+                  python3 scripts/provision-pebble.py
+                </code>{" "}
+                and paste the token when asked
+              </li>
+            </ol>
+            <p className="break-all font-mono text-xs text-amber-100">{shownToken}</p>
+          </div>
+        ) : null}
+      </section>
+
+      {deviceId ? <DevicePanel deviceId={deviceId} /> : null}
+    </main>
+  );
+}
+
+function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
+  const settings = useQuery(api.settings.getForDevice, { deviceId });
+  const messages = useQuery(api.messages.listForDevice, { deviceId });
+  const update = useMutation(api.settings.update);
+  const [draft, setDraft] = useState<null | {
+    childName: string;
+    systemPrompt: string;
+    voiceId: string;
+    paused: boolean;
+  }>(null);
+
+  const form = useMemo(() => {
+    if (draft) return draft;
+    if (!settings) return null;
+    return {
+      childName: settings.childName,
+      systemPrompt: settings.systemPrompt,
+      voiceId: settings.voiceId,
+      paused: settings.paused,
+    };
+  }, [draft, settings]);
+
+  if (!form || !settings) {
+    return <p className="text-zinc-500">Loading device…</p>;
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <section className="rounded-3xl border border-zinc-800 p-5">
+        <h2 className="text-lg font-medium">Settings</h2>
+        <label className="mt-4 block text-sm text-zinc-400">
+          Child&apos;s name
+          <input
+            value={form.childName}
+            onChange={(e) => setDraft({ ...form, childName: e.target.value })}
+            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+          />
+        </label>
+        <label className="mt-4 block text-sm text-zinc-400">
+          Voice
+          <select
+            value={form.voiceId}
+            onChange={(e) => setDraft({ ...form, voiceId: e.target.value })}
+            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+          >
+            <option value="eve">Eve</option>
+            <option value="ara">Ara</option>
+            <option value="leo">Leo</option>
+            <option value="rex">Rex</option>
+            <option value="sal">Sal</option>
+          </select>
+        </label>
+        <label className="mt-4 flex items-center gap-2 text-sm text-zinc-300">
+          <input
+            type="checkbox"
+            checked={form.paused}
+            onChange={(e) => setDraft({ ...form, paused: e.target.checked })}
+          />
+          Pause the pebble
+        </label>
+        <label className="mt-4 block text-sm text-zinc-400">
+          System prompt
+          <textarea
+            value={form.systemPrompt}
+            onChange={(e) =>
+              setDraft({ ...form, systemPrompt: e.target.value })
+            }
+            rows={8}
+            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100"
+          />
+        </label>
+        <button
+          className="mt-4 rounded-full bg-amber-300 px-4 py-2 text-sm font-medium text-zinc-950"
+          onClick={() =>
+            void update({
+              deviceId,
+              ...form,
+            })
+          }
+        >
+          Save
+        </button>
+      </section>
+
+      <section className="rounded-3xl border border-zinc-800 p-5">
+        <h2 className="text-lg font-medium">History</h2>
+        <ol className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
+          {messages?.map((m) => (
+            <li
+              key={m._id}
+              className={`rounded-2xl px-3 py-2 text-sm ${
+                m.role === "user"
+                  ? "bg-zinc-900 text-zinc-200"
+                  : "bg-amber-300/10 text-amber-50"
+              }`}
+            >
+              <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+                {m.role === "user" ? "Kid" : "Grok"} ·{" "}
+                {new Date(m.createdAt).toLocaleString()}
+              </p>
+              <p className="mt-1 whitespace-pre-wrap">{m.text}</p>
+            </li>
+          ))}
+          {messages?.length === 0 ? (
+            <p className="text-zinc-500">No questions yet.</p>
+          ) : null}
+        </ol>
+      </section>
+    </div>
+  );
+}

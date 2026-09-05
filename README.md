@@ -2,34 +2,86 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to talk, release to send, hear Grok answer on the speaker. Parents use the web app for chat history and settings. An iOS companion comes later.
+Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Tap BOOT to park on idle; tap again to bring that reply back. Hold BOOT from either screen to keep talking (same thread). Parents use the web app for history and settings. iOS comes later against the same Convex backend.
 
-This firmware **replaces** the stock ESP-Brookesia launcher. Stock is saved under `factory-firmware/` so we can restore it.
+Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
-## Hardware
+Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that file (and this README if a human needs it) **before** a long session is compacted.
 
-- Board: ESP32-S3-Touch-AMOLED-1.75C (CNC aluminum case)
-- MCU: ESP32-S3R8, 8 MB PSRAM, 32 MB flash
-- Display: 1.75" 466×466 AMOLED (CO5300)
-- Touch: CST9217
-- Audio: dual mics (ES7210) + speaker (ES8311)
-- IMU: QMI8658
-- PMU: AXP2101
-- USB: native Serial/JTAG (`/dev/ttyACM0`, VID:PID `303a:1001`)
+## Stack
+
+| Piece | Choice | Why |
+| --- | --- | --- |
+| Pebble | Arduino / PlatformIO on ESP32-S3 | Waveshare’s 1.75C examples, PSRAM WAV buffer |
+| Parent web | Next.js on **localhost** for now | Vercel later; not needed for the voice loop |
+| Database + API | **Convex** | Devices, settings, transcripts, parent accounts. Pebble POSTs WAV here. |
+| Voice | xAI Grok Voice (`grok-voice-latest`) | Speech-to-speech over WebSocket from Convex. Fallback: STT → chat → TTS. |
+
+The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), never on the toy and never in the Next.js bundle.
+
+```
+pebble --HTTPS WAV--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
+                         |
+                         +-- tables: devices, settings, messages
+                         |
+Next.js / iOS  <---------+  (parent login, history, pause)
+```
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `factory-firmware/` | Stock recovery image + a dump of this unit |
-| `pebble/` | Custom ESP32 firmware (PTT → Grok → speaker) |
-| `web/` | Parent web app (history, persona, quiet hours) |
-| `scripts/` | Flash, dump, and restore helpers |
+| `factory-firmware/` | Stock recovery image |
+| `pebble/` | ESP32 firmware |
+| `web/` | Next.js + Convex |
+| `scripts/` | Flash, provision, restore |
 
-## Restore stock firmware
+## Web
+
+```bash
+cd web
+npm install
+npx convex dev     # already using gsv / grok-pebble / industrious-peacock-158
+npx convex env set XAI_API_KEY xai-...   # dev deployment only for now
+npm run dev
+```
+
+Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
+
+```bash
+python3 scripts/provision-pebble.py
+```
+
+Optional compile-time copy: `pebble/secrets.h` (gitignored). Template: `pebble/secrets.example.h`.
+
+## Pebble — build and flash
+
+**Do not** `pio run -t upload` on this board. USB-JTAG dies and a half-written app blacks the screen.
+
+```bash
+# build
+cd pebble
+/tmp/piovenv/bin/pio run -e esp32s3_175c
+
+# flash app only (~1–2 min when USB stays up; ~287 4KiB sectors)
+/tmp/espvenv/bin/python ../scripts/flash-pebble.py --port /dev/ttyACM0
+```
+
+If the port drops mid-write:
+
+1. Kill the flasher (do not keep retrying in the same process — EPROTO leaks the exclusive lock).
+2. Wait for CDC: `ls /dev/ttyACM*` (often comes back as `ttyACM1`).
+3. `pkexec chmod a+rw /dev/ttyACM0` (or ACM1).
+4. Resume at the **failed** address printed in the log:
+
+```bash
+/tmp/espvenv/bin/python scripts/flash-pebble.py --port /dev/ttyACM0 --from-addr 0x0fa000
+```
+
+Recovery (bootloader too): add `--full`. Factory restore: `./scripts/restore-factory.sh /dev/ttyACM0`.
+
+## Restore stock
 
 ```bash
 ./scripts/restore-factory.sh /dev/ttyACM0
 ```
-
-That writes the official Waveshare factory image at flash offset `0x0`.
