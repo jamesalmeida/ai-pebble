@@ -2,9 +2,18 @@
 
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation, useQuery } from "convex/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../convex/_generated/api";
 import { Id } from "../convex/_generated/dataModel";
+
+type SettingsDraft = {
+  childName: string;
+  systemPrompt: string;
+  voiceId: string;
+  paused: boolean;
+};
+
+type SaveState = "idle" | "saving" | "saved" | "error";
 
 export default function Home() {
   const { signOut } = useAuthActions();
@@ -104,12 +113,19 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
   const messages = useQuery(api.messages.listForDevice, { deviceId });
   const update = useMutation(api.settings.update);
-  const [draft, setDraft] = useState<null | {
-    childName: string;
-    systemPrompt: string;
-    voiceId: string;
-    paused: boolean;
-  }>(null);
+  const [draft, setDraft] = useState<SettingsDraft | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+
+  useEffect(() => {
+    setDraft(null);
+    setSaveState("idle");
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (saveState !== "saved") return;
+    const t = window.setTimeout(() => setSaveState("idle"), 2000);
+    return () => window.clearTimeout(t);
+  }, [saveState]);
 
   const form = useMemo(() => {
     if (draft) return draft;
@@ -122,19 +138,61 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
     };
   }, [draft, settings]);
 
+  const dirty = useMemo(() => {
+    if (!draft || !settings) return false;
+    return (
+      draft.childName !== settings.childName ||
+      draft.systemPrompt !== settings.systemPrompt ||
+      draft.voiceId !== settings.voiceId ||
+      draft.paused !== settings.paused
+    );
+  }, [draft, settings]);
+
+  function edit(next: SettingsDraft) {
+    setDraft(next);
+    setSaveState((s) => (s === "saved" || s === "error" ? "idle" : s));
+  }
+
+  async function onSave() {
+    if (!form || !dirty || saveState === "saving") return;
+    setSaveState("saving");
+    try {
+      await update({ deviceId, ...form });
+      setDraft(null);
+      setSaveState("saved");
+    } catch {
+      setSaveState("error");
+    }
+  }
+
   if (!form || !settings) {
     return <p className="text-zinc-500">Loading device…</p>;
   }
+
+  const saveLabel =
+    saveState === "saving"
+      ? "Saving…"
+      : saveState === "saved"
+        ? "Saved"
+        : "Save";
+  const saveDisabled =
+    saveState === "saving" || (saveState !== "saved" && !dirty);
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="rounded-3xl border border-zinc-800 p-5">
         <h2 className="text-lg font-medium">Settings</h2>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void onSave();
+          }}
+        >
         <label className="mt-4 block text-sm text-zinc-400">
           Child&apos;s name
           <input
             value={form.childName}
-            onChange={(e) => setDraft({ ...form, childName: e.target.value })}
+            onChange={(e) => edit({ ...form, childName: e.target.value })}
             className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
           />
         </label>
@@ -142,7 +200,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           Voice
           <select
             value={form.voiceId}
-            onChange={(e) => setDraft({ ...form, voiceId: e.target.value })}
+            onChange={(e) => edit({ ...form, voiceId: e.target.value })}
             className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
           >
             <option value="eve">Eve</option>
@@ -156,7 +214,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           <input
             type="checkbox"
             checked={form.paused}
-            onChange={(e) => setDraft({ ...form, paused: e.target.checked })}
+            onChange={(e) => edit({ ...form, paused: e.target.checked })}
           />
           Pause the pebble
         </label>
@@ -164,24 +222,38 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           System prompt
           <textarea
             value={form.systemPrompt}
-            onChange={(e) =>
-              setDraft({ ...form, systemPrompt: e.target.value })
-            }
+            onChange={(e) => edit({ ...form, systemPrompt: e.target.value })}
             rows={8}
             className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100"
           />
         </label>
-        <button
-          className="mt-4 rounded-full bg-amber-300 px-4 py-2 text-sm font-medium text-zinc-950"
-          onClick={() =>
-            void update({
-              deviceId,
-              ...form,
-            })
-          }
-        >
-          Save
-        </button>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="submit"
+            disabled={saveDisabled}
+            className="rounded-full bg-amber-300 px-4 py-2 text-sm font-medium text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {saveLabel}
+          </button>
+          <p
+            className={`text-sm ${
+              saveState === "error" ? "text-red-400" : "text-zinc-500"
+            }`}
+            aria-live="polite"
+            role="status"
+          >
+            {saveState === "saving"
+              ? "Saving your changes…"
+              : saveState === "saved"
+                ? "Saved."
+                : saveState === "error"
+                  ? "Couldn’t save — try again."
+                  : dirty
+                    ? "Unsaved changes."
+                    : ""}
+          </p>
+        </div>
+        </form>
       </section>
 
       <section className="rounded-3xl border border-zinc-800 p-5">
