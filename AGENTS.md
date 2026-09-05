@@ -114,6 +114,7 @@ If the parent UI token is gone, it is hashed in Convex and cannot be recovered �
 - Voice loop (Convex Node action, `"use node"` + `ws`): `wss://api.x.ai/v1/realtime?model=grok-voice-latest&reasoning.effort=none`. Session: voice `eve` (or settings `voiceId`), PCM 16 kHz in/out, `turn_detection: null` (PTT, not live VAD), `audio.input.transcription.model = grok-transcribe`. Append PCM, `input_audio_buffer.commit`, wait for `committed`, then `response.create`. Put prior turns in **instructions**, not `conversation.item.create` — seeding history as items raced an empty `response.done` and closed the socket before audio. Fallback if S2S fails: STT → `grok-4-fast-non-reasoning` chat → TTS wav 16 kHz.
 - Laptop check of S2S (after deploy): ~2.8 s for “what is two plus two?” → “Two plus two is four.” Device-side add recording + Wi-Fi upload.
 - `npx convex dev --once` from `web/` to push. Announce target first: `dev (industrious-peacock-158, personal dev)`. Do not `convex deploy` to prod without a fresh yes.
+- Vercel Next build needs `web/convex/_generated/` (api/server/dataModel). Those files are **committed** so a git deploy works without `CONVEX_DEPLOY_KEY`. After changing Convex functions, run `npx convex codegen` (or `convex dev --once`) and commit the generated files. Ignore `web/convex/_generated/ai/`.
 
 ## Do not
 

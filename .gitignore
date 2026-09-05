@@ -13,7 +13,7 @@ web/dist/
 web/.venv/
 web/.env.local
 web/.env*.local
-web/convex/_generated/
+web/convex/_generated/ai/
 pebble/.pio/
 pebble/secrets.h
 *.pem
