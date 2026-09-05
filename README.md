@@ -13,7 +13,7 @@ Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that fil
 | Piece | Choice | Why |
 | --- | --- | --- |
 | Pebble | Arduino / PlatformIO on ESP32-S3 | Waveshare’s 1.75C examples, PSRAM WAV buffer |
-| Parent web | Next.js on **localhost** for now | Vercel later; not needed for the voice loop |
+| Parent web | Next.js on **Vercel** (GSV team) | Git-linked `web/` root. Pebble still talks to Convex, not Vercel. |
 | Database + API | **Convex** | Devices, settings, transcripts, parent accounts. Pebble POSTs WAV here. |
 | Voice | xAI Grok Voice (`grok-voice-latest`) | Speech-to-speech over WebSocket from Convex. Fallback: STT → chat → TTS. |
 
@@ -45,6 +45,8 @@ npx convex dev     # already using gsv / grok-pebble / industrious-peacock-158
 npx convex env set XAI_API_KEY xai-...   # dev deployment only for now
 npm run dev
 ```
+
+Parent app is git-linked on Vercel (team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
 
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 

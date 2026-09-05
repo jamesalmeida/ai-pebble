@@ -102,7 +102,7 @@ If the parent UI token is gone, it is hashed in Convex and cannot be recovered �
 
 ## Web / Convex
 
-- App: `web/` Next.js on **localhost:3000**. Vercel later; the pebble does **not** need Vercel.
+- App: `web/` Next.js. Local: `localhost:3000`. Hosted: Vercel team **GSV** (`team_gp1cUmGzNlWDjibIfMYzNqkJ` / slug `gsv-2`), project **grok-pebble** (`prj_2miLBZZYPg2CEs83w4LWiRxQmuQR`), GitHub `jamesalmeida/grok-pebble`, **root directory `web/`**. Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts` (`NEXT_PUBLIC_CONVEX_URL` / `SITE_URL`). The pebble does **not** go through Vercel — it still POSTs to `*.convex.site`.
 - Convex project: `grok-pebble`, team `gsv`, **dev** deployment `industrious-peacock-158` (`CONVEX_DEPLOYMENT=dev:industrious-peacock-158`). No prod deployment yet. Env vars are per-deployment — `XAI_API_KEY` is on **dev only**.
 - Cloud URL: `https://industrious-peacock-158.convex.cloud`
 - HTTP (pebble): `https://industrious-peacock-158.convex.site` — `POST /v1/utter` with `Authorization: Bearer pb_…` and `audio/wav`

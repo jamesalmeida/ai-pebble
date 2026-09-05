@@ -1,6 +1,6 @@
 # Parent web app
 
-Next.js + Convex. Hosted on Vercel later; Convex is the database and the pebble’s HTTPS API.
+Next.js + Convex. Hosted on Vercel (GSV team, project `grok-pebble`, this directory is the app root). Convex is the database and the pebble’s HTTPS API.
 
 ## Run
 
