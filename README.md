@@ -46,7 +46,7 @@ npx convex env set XAI_API_KEY xai-...   # dev deployment only for now
 npm run dev
 ```
 
-Parent app is git-linked on Vercel (team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
+Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
 
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
