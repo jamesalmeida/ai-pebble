@@ -193,6 +193,15 @@ export const persistUtterTurn = internalMutation({
         threadId,
       });
     }
+    // #55: enqueue only. Resend runs in notifyNewFlag — never on META/AUDIO.
+    if (args.flagged) {
+      await ctx.scheduler.runAfter(0, internal.flagNotify.notifyNewFlag, {
+        deviceId: args.deviceId,
+        threadId,
+        reason: args.flagReason ?? "ask a grown-up",
+        severity: args.flagSeverity ?? "medium",
+      });
+    }
     return threadId;
   },
 });

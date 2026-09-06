@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --test childName.test.ts assistantName.test.ts flag.test.ts utterStream.test.ts memory.test.ts replyLength.test.ts threadTitle.test.ts mathNotation.test.ts && vitest run"
+    "test": "node --experimental-strip-types --test childName.test.ts assistantName.test.ts flag.test.ts flagNotify.test.ts utterStream.test.ts memory.test.ts replyLength.test.ts threadTitle.test.ts mathNotation.test.ts && vitest run"
   },
   "dependencies": {
     "@auth/core": "^0.41.3",

@@ -2,6 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { mutation, query, QueryCtx, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
+import { deleteFlagNotifiesForDevice } from "./flagNotify";
 
 const flagSeverity = v.union(
   v.literal("low"),
@@ -171,6 +172,7 @@ export const markFlagsSeen = mutation({
         marked += 1;
       }
     }
+    await deleteFlagNotifiesForDevice(ctx, args.deviceId);
     return { marked };
   },
 });

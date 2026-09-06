@@ -15,6 +15,8 @@ import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
 import type * as firmware from "../firmware.js";
 import type * as flag from "../flag.js";
+import type * as flagNotify from "../flagNotify.js";
+import type * as flagNotifyLib from "../flagNotifyLib.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
 import type * as memories from "../memories.js";
@@ -40,6 +42,8 @@ declare const fullApi: ApiFromModules<{
   devices: typeof devices;
   firmware: typeof firmware;
   flag: typeof flag;
+  flagNotify: typeof flagNotify;
+  flagNotifyLib: typeof flagNotifyLib;
   http: typeof http;
   lib: typeof lib;
   memories: typeof memories;

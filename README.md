@@ -58,6 +58,22 @@ The example already has the public Convex URLs. Then add (or confirm `npx convex
 
 `npx convex env get FIRMWARE_PUBLISH_SECRET` (from `web/`, after link) is the source of truth. Never paste the real secret into git, chat, or this README.
 
+Flag emails (#55) are **Convex env** on the deployment (not Next / `.env.local`):
+
+| Key | Why |
+| --- | --- |
+| `RESEND_API_KEY` | Resend API key. Missing → log and skip the email (app still deploys). |
+| `FLAG_NOTIFY_FROM` | Verified Resend From, e.g. `Pebble <notify@your-domain>`. Required with the key. |
+| `PARENT_DESK_URL` | Optional. Default `https://grok-pebble.vercel.app`. Mail links to `/?device=…`. |
+
+```bash
+npx convex env set RESEND_API_KEY re_...          # from web/, after link
+npx convex env set FLAG_NOTIFY_FROM "Pebble <notify@your-verified-domain>"
+# optional: npx convex env set PARENT_DESK_URL https://grok-pebble.vercel.app
+```
+
+Do not invent or paste those values into git or chat. Verify the From domain in Resend first.
+
 ### `pebble/secrets.h` (gitignored)
 
 ```bash
@@ -92,7 +108,7 @@ On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus 
 
 **History titles:** after a successful turn, Convex may add a short 3–6 word title on that thread (kid-safe, topic only). Parent History shows the title first and keeps the timestamp underneath. Older threads without a title still look like today’s time-only list. Title generation runs after History is written — it does not delay puck audio.
 
-**Flags (v1, in-app only):** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. Email/push is v2.
+**Flags:** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. A new unread flag also emails the signed-in parent (Resend) with a link back to the desk for that pebble. One conversation does not spam: one email per thread, and at most one every 15 minutes per pebble until you mark flags seen. If Convex env `RESEND_API_KEY` or `FLAG_NOTIFY_FROM` is unset, the send is skipped and logged — History still works. No SMS in v1. iOS push comes with the companion app.
 
 **Memories:** the voice friend can `remember` a short stable fact (sibling name, pet, favorite color). Convex stores it per pebble, injects a compact **Known facts** list on the next `/v1/utter`, and caps the lot at about **2000 characters**. If the budget is full, it refuses out loud instead of dropping the oldest. Parents can **add**, list, and delete facts on the desk (add uses the same budget and safety checks). The kid can say “forget that” or “don’t remember X” to drop **one** fact — never the whole list. Child name and friend’s name stay their own settings — not memory rows. Passwords, addresses, school location, and health details are not stored.
 

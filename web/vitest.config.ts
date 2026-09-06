@@ -5,6 +5,7 @@ export default defineConfig({
     environment: "edge-runtime",
     include: [
       "flags.convex.test.ts",
+      "flagNotify.convex.test.ts",
       "assistantName.convex.test.ts",
       "devices.convex.test.ts",
       "memories.convex.test.ts",

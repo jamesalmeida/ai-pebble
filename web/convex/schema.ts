@@ -91,4 +91,14 @@ export default defineSchema({
     type: v.number(),
     payload: v.bytes(),
   }).index("by_request_seq", ["requestId", "seq"]),
+
+  // #55 parent flag email debounce. One row per notified thread until
+  // markFlagsSeen. Not parent History. Not firmware.
+  flagNotifies: defineTable({
+    deviceId: v.id("devices"),
+    threadId: v.id("threads"),
+    notifiedAt: v.number(),
+  })
+    .index("by_device", ["deviceId"])
+    .index("by_thread", ["threadId"]),
 });

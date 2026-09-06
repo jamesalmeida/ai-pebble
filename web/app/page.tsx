@@ -17,13 +17,38 @@ type SettingsDraft = {
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
+function readDeskDeviceParam(): string | null {
+  if (typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get("device");
+}
+
+function writeDeskDeviceParam(deviceId: Id<"devices">) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("device", deviceId);
+  window.history.replaceState(
+    null,
+    "",
+    `${url.pathname}${url.search}${url.hash}`,
+  );
+}
+
 export default function Home() {
   const { signOut } = useAuthActions();
   const devices = useQuery(api.devices.list);
   const [selected, setSelected] = useState<Id<"devices"> | null>(null);
+  const [urlDevice, setUrlDevice] = useState<string | null>(null);
   const [shownToken, setShownToken] = useState<string | null>(null);
 
-  const deviceId = selected ?? devices?.[0]?._id ?? null;
+  useEffect(() => {
+    setUrlDevice(readDeskDeviceParam());
+  }, []);
+
+  const fromUrl =
+    urlDevice && devices?.some((d: DeviceRow) => d._id === urlDevice)
+      ? (urlDevice as Id<"devices">)
+      : null;
+  const deviceId = selected ?? fromUrl ?? devices?.[0]?._id ?? null;
   const unreadFlags = useQuery(
     api.messages.unreadFlagCount,
     deviceId ? { deviceId } : "skip",
@@ -61,10 +86,12 @@ export default function Home() {
         onSelect={(id) => {
           setSelected(id);
           setShownToken(null);
+          writeDeskDeviceParam(id);
         }}
         onCreated={(id, token) => {
           setSelected(id);
           setShownToken(token);
+          writeDeskDeviceParam(id);
         }}
       />
 
