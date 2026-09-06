@@ -86,7 +86,7 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 
 **Flags (v1, in-app only):** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (WAV, or streamed PCM if it sent `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. Email/push is v2.
 
-**Streaming utter (#21):** new firmware may send `X-Pebble-Stream: 1` and receive framed PCM (`application/x-pebble-utter-v1`) as Grok speaks. Today’s firmware omits the header and still gets a full WAV plus `X-Transcript` / `X-Reply`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.
+**Streaming utter (#21):** new firmware may send `X-Pebble-Stream: 1` and receive framed PCM (`application/x-pebble-utter-v1`) as Grok speaks. Today’s firmware omits the header and still gets a full WAV plus `X-Transcript` / `X-Reply`. When mute is on, the puck also sends `X-Pebble-Mute: 1`; Convex still writes History and reply text but skips TTS / streamed `AUDIO`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.
 
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 

@@ -2,6 +2,7 @@
 
 export const UTTER_STREAM_CONTENT_TYPE = "application/x-pebble-utter-v1";
 export const UTTER_STREAM_HEADER = "X-Pebble-Stream";
+export const UTTER_MUTE_HEADER = "X-Pebble-Mute";
 export const UTTER_STREAM_HEADER_VALUE = "1";
 
 export const FRAME = {
@@ -27,6 +28,10 @@ export type DecodedFrame = {
 
 export function wantsPebbleStream(headers: Headers): boolean {
   return headers.get(UTTER_STREAM_HEADER)?.trim() === UTTER_STREAM_HEADER_VALUE;
+}
+
+export function wantsPebbleMute(headers: Headers): boolean {
+  return headers.get(UTTER_MUTE_HEADER)?.trim() === UTTER_STREAM_HEADER_VALUE;
 }
 
 export function encodeFrame(type: number, payload: Uint8Array): Uint8Array {
@@ -166,6 +171,32 @@ export class AudioChunker {
     this.#buf = this.#buf.subarray(n);
     return copy;
   }
+}
+
+export function wavFromPcmBytes(
+  pcm: Uint8Array,
+  sampleRate = SAMPLE_RATE,
+): ArrayBuffer {
+  const header = new Uint8Array(44);
+  const view = new DataView(header.buffer);
+  header.set([0x52, 0x49, 0x46, 0x46], 0);
+  view.setUint32(4, 36 + pcm.length, true);
+  header.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  header.set([0x64, 0x61, 0x74, 0x61], 36);
+  view.setUint32(40, pcm.length, true);
+  return bytesToArrayBuffer(concatBytes(header, pcm));
+}
+
+/** ~10 ms of silence so a muted legacy client still gets a valid WAV. */
+export function silentWav(sampleRate = SAMPLE_RATE): ArrayBuffer {
+  return wavFromPcmBytes(new Uint8Array(sampleRate / 100 * 2), sampleRate);
 }
 
 export function pcmFromWavBytes(wav: ArrayBuffer): Uint8Array {

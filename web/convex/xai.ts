@@ -823,6 +823,7 @@ export const voiceTurnStream = internalAction({
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
     wantNew: v.boolean(),
+    mute: v.boolean(),
   },
   returns: v.object({
     transcript: v.string(),
@@ -866,69 +867,73 @@ export const voiceTurnStream = internalAction({
     let nameNote: string | null = null;
     let toolFlag: FlagHit | null = null;
 
-    try {
-      const pcm = pcmFromWav(args.wav);
-      if (pcm.length < 100) throw new Error("empty pcm");
-      const turn = await speechToSpeech({
-        pcm,
-        instructions: voiceInstructions(args.systemPrompt, args.history),
-        voiceId: args.voiceId,
-        stream: countingSink,
-        onFunctionCall: async (toolName, argsJson) => {
-          if (isFlagTool(toolName)) {
-            toolFlag = parseFlagToolArgs(argsJson);
-            return flagToolPayload(args.autoPauseOnFlag);
-          }
-          const call = nameToolAction(toolName, argsJson);
-          const result: ChildNameSpeechResult = await ctx.runMutation(
-            internal.deviceInternal.applyChildNameFromSpeech,
-            {
-              deviceId: args.deviceId,
-              action: call.action,
-              name: call.name,
-            },
-          );
-          if (result.ok && result.note) nameNote = result.note;
-          return nameToolPayload(result);
-        },
-      });
-      userText = turn.transcript || "I didn't catch that.";
-      if (!nameNote) {
-        const inferred = inferChildNameIntent(userText);
-        if (inferred) {
-          const result = await ctx.runMutation(
-            internal.deviceInternal.applyChildNameFromSpeech,
-            {
-              deviceId: args.deviceId,
-              action: inferred.action,
-              name: inferred.action === "set" ? inferred.name : null,
-            },
-          );
-          if (result.ok && result.note) nameNote = result.note;
-        }
-      }
-      reply = turn.reply || "Hmm, I am not sure. Ask me again?";
-      if (!streamedAudio && turn.pcm.length >= 100) {
-        countingSink.audio(turn.pcm);
-      }
-    } catch (err) {
-      console.error("s2s stream failed", err);
-      if (streamedAudio) {
-        const message =
-          err instanceof Error ? err.message : "voice session failed";
-        await sink.error(message);
-        await ctx.runMutation(internal.utterStreamStore.finish, {
-          requestId: args.requestId,
-          status: "error",
-          errorMessage: message,
+    if (args.mute) {
+      streamedAudio = false;
+    } else {
+      try {
+        const pcm = pcmFromWav(args.wav);
+        if (pcm.length < 100) throw new Error("empty pcm");
+        const turn = await speechToSpeech({
+          pcm,
+          instructions: voiceInstructions(args.systemPrompt, args.history),
+          voiceId: args.voiceId,
+          stream: countingSink,
+          onFunctionCall: async (toolName, argsJson) => {
+            if (isFlagTool(toolName)) {
+              toolFlag = parseFlagToolArgs(argsJson);
+              return flagToolPayload(args.autoPauseOnFlag);
+            }
+            const call = nameToolAction(toolName, argsJson);
+            const result: ChildNameSpeechResult = await ctx.runMutation(
+              internal.deviceInternal.applyChildNameFromSpeech,
+              {
+                deviceId: args.deviceId,
+                action: call.action,
+                name: call.name,
+              },
+            );
+            if (result.ok && result.note) nameNote = result.note;
+            return nameToolPayload(result);
+          },
         });
-        return {
-          transcript: userText,
-          reply,
-          streamedAudio: true,
-          nameNote,
-          flag: toolFlag,
-        };
+        userText = turn.transcript || "I didn't catch that.";
+        if (!nameNote) {
+          const inferred = inferChildNameIntent(userText);
+          if (inferred) {
+            const result = await ctx.runMutation(
+              internal.deviceInternal.applyChildNameFromSpeech,
+              {
+                deviceId: args.deviceId,
+                action: inferred.action,
+                name: inferred.action === "set" ? inferred.name : null,
+              },
+            );
+            if (result.ok && result.note) nameNote = result.note;
+          }
+        }
+        reply = turn.reply || "Hmm, I am not sure. Ask me again?";
+        if (!streamedAudio && turn.pcm.length >= 100) {
+          countingSink.audio(turn.pcm);
+        }
+      } catch (err) {
+        console.error("s2s stream failed", err);
+        if (streamedAudio) {
+          const message =
+            err instanceof Error ? err.message : "voice session failed";
+          await sink.error(message);
+          await ctx.runMutation(internal.utterStreamStore.finish, {
+            requestId: args.requestId,
+            status: "error",
+            errorMessage: message,
+          });
+          return {
+            transcript: userText,
+            reply,
+            streamedAudio: true,
+            nameNote,
+            flag: toolFlag,
+          };
+        }
       }
     }
 
@@ -971,18 +976,20 @@ export const voiceTurnStream = internalAction({
       }
       sink.replyDelta(reply);
 
-      try {
-        const wav = await ttsWav(reply, args.voiceId);
-        countingSink.audio(pcmFromWavBytes(wav));
-      } catch (err) {
-        console.error(err);
-        await sink.error("tts failed");
-        await ctx.runMutation(internal.utterStreamStore.finish, {
-          requestId: args.requestId,
-          status: "error",
-          errorMessage: "tts failed",
-        });
-        throw err instanceof Error ? err : new Error("tts failed");
+      if (!args.mute) {
+        try {
+          const wav = await ttsWav(reply, args.voiceId);
+          countingSink.audio(pcmFromWavBytes(wav));
+        } catch (err) {
+          console.error(err);
+          await sink.error("tts failed");
+          await ctx.runMutation(internal.utterStreamStore.finish, {
+            requestId: args.requestId,
+            status: "error",
+            errorMessage: "tts failed",
+          });
+          throw err instanceof Error ? err : new Error("tts failed");
+        }
       }
     }
 
@@ -1004,14 +1011,16 @@ export const voiceTurnStream = internalAction({
         const spoken = withUnpauseAsk(reply);
         if (spoken !== reply) {
           reply = spoken;
-          try {
-            const extra = await ttsWav(UNPAUSE_ASK, args.voiceId);
-            countingSink.audio(pcmFromWavBytes(extra));
-          } catch (err) {
-            console.error(
-              "tts after auto-pause failed; keeping streamed audio",
-              err,
-            );
+          if (!args.mute) {
+            try {
+              const extra = await ttsWav(UNPAUSE_ASK, args.voiceId);
+              countingSink.audio(pcmFromWavBytes(extra));
+            } catch (err) {
+              console.error(
+                "tts after auto-pause failed; keeping streamed audio",
+                err,
+              );
+            }
           }
         }
       }

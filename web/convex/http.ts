@@ -18,6 +18,8 @@ import {
   encodeErrorFrame,
   encodeFrame,
   encodeMetaFrame,
+  silentWav,
+  wantsPebbleMute,
   wantsPebbleStream,
 } from "./utterStream";
 
@@ -81,6 +83,7 @@ http.route({
     );
 
     const stream = wantsPebbleStream(request.headers);
+    const mute = wantsPebbleMute(request.headers);
     if (stream) {
       return await streamUtter(ctx, {
         wav,
@@ -90,6 +93,7 @@ http.route({
         history: prior,
         voiceId: found.settings.voiceId,
         autoPauseOnFlag,
+        mute,
       });
     }
 
@@ -99,22 +103,24 @@ http.route({
     let nameNote: string | null = null;
     let toolFlag: FlagHit | null = null;
 
-    try {
-      const turn = await ctx.runAction(internal.xai.voiceTurn, {
-        wav,
-        systemPrompt,
-        history: prior,
-        voiceId: found.settings.voiceId,
-        deviceId: found.device._id,
-        autoPauseOnFlag,
-      });
-      userText = turn.transcript;
-      reply = turn.reply;
-      audio = turn.audio;
-      nameNote = turn.nameNote;
-      toolFlag = turn.flag;
-    } catch (err) {
-      console.error("s2s failed, falling back to stt/chat/tts", err);
+    if (!mute) {
+      try {
+        const turn = await ctx.runAction(internal.xai.voiceTurn, {
+          wav,
+          systemPrompt,
+          history: prior,
+          voiceId: found.settings.voiceId,
+          deviceId: found.device._id,
+          autoPauseOnFlag,
+        });
+        userText = turn.transcript;
+        reply = turn.reply;
+        audio = turn.audio;
+        nameNote = turn.nameNote;
+        toolFlag = turn.flag;
+      } catch (err) {
+        console.error("s2s failed, falling back to stt/chat/tts", err);
+      }
     }
 
     if (!audio) {
@@ -142,14 +148,18 @@ http.route({
         return new Response("chat failed", { status: 502 });
       }
 
-      try {
-        audio = await ctx.runAction(internal.xai.speak, {
-          text: reply,
-          voiceId: found.settings.voiceId,
-        });
-      } catch (err) {
-        console.error(err);
-        return new Response("tts failed", { status: 502 });
+      if (mute) {
+        audio = silentWav();
+      } else {
+        try {
+          audio = await ctx.runAction(internal.xai.speak, {
+            text: reply,
+            voiceId: found.settings.voiceId,
+          });
+        } catch (err) {
+          console.error(err);
+          return new Response("tts failed", { status: 502 });
+        }
       }
     }
 
@@ -167,13 +177,18 @@ http.route({
         const spoken = withUnpauseAsk(reply);
         if (spoken !== reply) {
           reply = spoken;
-          try {
-            audio = await ctx.runAction(internal.xai.speak, {
-              text: reply,
-              voiceId: found.settings.voiceId,
-            });
-          } catch (err) {
-            console.error("tts after auto-pause failed; keeping prior audio", err);
+          if (!mute) {
+            try {
+              audio = await ctx.runAction(internal.xai.speak, {
+                text: reply,
+                voiceId: found.settings.voiceId,
+              });
+            } catch (err) {
+              console.error(
+                "tts after auto-pause failed; keeping prior audio",
+                err,
+              );
+            }
           }
         }
       }
@@ -218,6 +233,7 @@ async function streamUtter(
     history: Array<{ role: "user" | "assistant"; text: string }>;
     voiceId: string;
     autoPauseOnFlag: boolean;
+    mute: boolean;
   },
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
@@ -232,6 +248,7 @@ async function streamUtter(
     deviceId: args.deviceId,
     autoPauseOnFlag: args.autoPauseOnFlag,
     wantNew: args.wantNew,
+    mute: args.mute,
   });
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();

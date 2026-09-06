@@ -15,7 +15,9 @@ import {
   encodeMetaFrame,
   encodeTextFrame,
   pcmFromWavBytes,
+  silentWav,
   utf8String,
+  wantsPebbleMute,
   wantsPebbleStream,
 } from "./convex/utterStream.ts";
 
@@ -29,6 +31,29 @@ function concat(...parts: Uint8Array[]): Uint8Array {
   }
   return out;
 }
+
+test("X-Pebble-Mute: 1 is independent of stream opt-in", () => {
+  assert.equal(wantsPebbleMute(new Headers()), false);
+  assert.equal(wantsPebbleMute(new Headers({ "X-Pebble-Mute": "1" })), true);
+  assert.equal(wantsPebbleMute(new Headers({ "x-pebble-mute": "1" })), true);
+  assert.equal(wantsPebbleMute(new Headers({ "X-Pebble-Mute": "0" })), false);
+  assert.equal(
+    wantsPebbleStream(new Headers({ "X-Pebble-Mute": "1" })),
+    false,
+  );
+  assert.equal(
+    wantsPebbleMute(
+      new Headers({ "X-Pebble-Stream": "1", "X-Pebble-Mute": "1" }),
+    ),
+    true,
+  );
+  assert.equal(
+    wantsPebbleStream(
+      new Headers({ "X-Pebble-Stream": "1", "X-Pebble-Mute": "1" }),
+    ),
+    true,
+  );
+});
 
 test("X-Pebble-Stream: 1 opts in; absent or other values stay legacy", () => {
   assert.equal(wantsPebbleStream(new Headers()), false);
@@ -137,6 +162,15 @@ test("REPLY_DELTA bytes never change AUDIO chunking", () => {
   const audio = chunker.push(new Uint8Array(64).fill(9));
   assert.equal(audio[0]?.length, 64);
   assert.notEqual(audio[0]?.[0], text[0]);
+});
+
+test("silentWav is a tiny valid PCM WAV with no audible samples", () => {
+  const wav = silentWav();
+  assert.ok(wav.byteLength < 512);
+  const pcm = pcmFromWavBytes(wav);
+  assert.ok(pcm.length > 0);
+  assert.ok(pcm.length % 2 === 0);
+  assert.ok(pcm.every((b) => b === 0));
 });
 
 test("pcmFromWavBytes strips a RIFF header and leaves raw PCM", () => {
