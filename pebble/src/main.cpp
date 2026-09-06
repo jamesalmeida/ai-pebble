@@ -3864,7 +3864,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   }
 
   String req;
-  req.reserve(320 + gToken.length());
+  req.reserve(360 + gToken.length());
   req += "POST /v1/utter HTTP/1.1\r\nHost: ";
   req += host;
   req += "\r\nAuthorization: Bearer ";
@@ -3872,6 +3872,8 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   req += "\r\nContent-Type: audio/wav\r\nX-Thread: ";
   req += newThread ? "new" : "continue";
   req += "\r\nX-Pebble-Stream: 1";
+  req += "\r\nX-Pebble-Firmware: ";
+  req += String(FW_VERSION);
   if (gMute) req += "\r\nX-Pebble-Mute: 1";
   req += "\r\nContent-Length: ";
   req += String(len);
