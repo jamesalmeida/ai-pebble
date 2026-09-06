@@ -27,6 +27,12 @@ import {
   DEFAULT_QUIET_HOURS_START,
   browserTimeZone,
 } from "../convex/quietHours";
+import {
+  DeskLock,
+  DeskPinErrorBoundary,
+  DeskPinSettings,
+  useDeskAutoLock,
+} from "./DeskPin";
 
 type SettingsDraft = {
   childName: string;
@@ -62,8 +68,28 @@ function writeDeskDeviceParam(deviceId: Id<"devices">) {
 }
 
 export default function Home() {
+  return (
+    <DeskPinErrorBoundary fallback={<Desk skipPin />}>
+      <Desk />
+    </DeskPinErrorBoundary>
+  );
+}
+
+function Desk({ skipPin = false }: { skipPin?: boolean }) {
   const { signOut } = useAuthActions();
-  const devices = useQuery(api.devices.list);
+  const pinStatus = useQuery(api.deskPin.status, skipPin ? "skip" : {});
+  const [unlocked, setUnlocked] = useState(false);
+  const pinEnabled = pinStatus?.enabled === true;
+  const locked = pinEnabled && !unlocked;
+
+  useDeskAutoLock({
+    enabled: pinEnabled,
+    unlocked,
+    onLock: () => setUnlocked(false),
+  });
+
+  const skipDesk = (!skipPin && pinStatus === undefined) || locked;
+  const devices = useQuery(api.devices.list, skipDesk ? "skip" : {});
   const [selected, setSelected] = useState<Id<"devices"> | null>(null);
   const [urlDevice, setUrlDevice] = useState<string | null>(null);
   const [shownToken, setShownToken] = useState<string | null>(null);
@@ -79,8 +105,25 @@ export default function Home() {
   const deviceId = selected ?? fromUrl ?? devices?.[0]?._id ?? null;
   const unreadFlags = useQuery(
     api.messages.unreadFlagCount,
-    deviceId ? { deviceId } : "skip",
+    !skipDesk && deviceId ? { deviceId } : "skip",
   );
+
+  if (!skipPin && pinStatus === undefined) {
+    return (
+      <main className="desk-gutter mx-auto flex w-full max-w-5xl flex-col gap-8">
+        <p className="text-zinc-500">Loading…</p>
+      </main>
+    );
+  }
+
+  if (locked) {
+    return (
+      <DeskLock
+        onUnlocked={() => setUnlocked(true)}
+        onSignOut={() => void signOut()}
+      />
+    );
+  }
 
   return (
     <main className="desk-gutter mx-auto flex w-full max-w-5xl flex-col gap-8">
@@ -106,6 +149,8 @@ export default function Home() {
           Sign out
         </button>
       </header>
+
+      {skipPin ? null : <DeskPinSettings />}
 
       <DevicesSection
         devices={devices}

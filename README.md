@@ -24,7 +24,7 @@ The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), n
 ```
 pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
                          |  (stream + mute are the product; fw 16 always sends the flag)
-                         +-- tables: devices, settings, threads, messages, memories, firmware
+                         +-- tables: devices, settings, threads, messages, memories, firmware, deskPins
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
 ```
@@ -89,6 +89,8 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus the iPhone safe area. Text fields stay at **16px** so Safari does not zoom in when you tap them.
 
 **Devices:** rename a pebble inline from the parent desk (pencil or click the selected chip). **Add pebble** opens a blank name field — there is no “Kitchen pebble” default. The one-time `pb_…` token is still shown once after you add a device.
+
+**Desk PIN:** optional 4–6 digit lock on the parent website (phone left unlocked). Convex stores a PBKDF2-SHA256 hash for the signed-in account — never the PIN, never on the pebble. The desk locks when you leave the tab or after 2 minutes idle. **Sign out** still works on the lock screen. This does not change firmware or `/v1/utter`.
 
 **Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
 

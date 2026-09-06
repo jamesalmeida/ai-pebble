@@ -11,6 +11,8 @@
 import type * as assistantName from "../assistantName.js";
 import type * as auth from "../auth.js";
 import type * as childName from "../childName.js";
+import type * as deskPin from "../deskPin.js";
+import type * as deskPinLib from "../deskPinLib.js";
 import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
 import type * as firmware from "../firmware.js";
@@ -38,6 +40,8 @@ declare const fullApi: ApiFromModules<{
   assistantName: typeof assistantName;
   auth: typeof auth;
   childName: typeof childName;
+  deskPin: typeof deskPin;
+  deskPinLib: typeof deskPinLib;
   deviceInternal: typeof deviceInternal;
   devices: typeof devices;
   firmware: typeof firmware;
