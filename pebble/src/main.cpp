@@ -2874,6 +2874,10 @@ static void applyMetaLevels(const String &json) {
   if (on != gRtt) Serial.printf("utter meta rtt %d\n", on ? 1 : 0);
   gRtt = on;
   gRttThisUtter = on;
+  // TODO(#89 tid): when App ships META `tid` with `rtt:1`, stash it
+  // here (string vs int TBD — GPA). Echo on POST /v1/latency as
+  // X-Pebble-Turn-Id and/or JSON (exact field TBD). Do not invent
+  // a shape. Off the I2S path. Absent `tid` = today's report.
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -2983,6 +2987,9 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
   http.addHeader("Authorization", String("Bearer ") + gToken);
   http.addHeader("X-Pebble-T-First-Audio", String(tFirstAudioMs));
   http.addHeader("X-Pebble-Firmware", String(FW_VERSION));
+  // TODO(#89 tid): if this utter's META had `tid`, add
+  // X-Pebble-Turn-Id and/or the matching JSON field (shape TBD —
+  // GPA). Still fire-and-forget; never on the utter/I2S path.
   http.addHeader("Content-Type", "application/json");
   http.setTimeout(3000);
   http.setReuse(false);
