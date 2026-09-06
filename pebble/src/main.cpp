@@ -4156,12 +4156,10 @@ static UtterStatus readUtterStream(UtterBody *b) {
         playPcm(gPendPcm, gPendPcmLen);
         pcmWritten = gPendPcmLen;
       }
-      // TODO #89 (App): no post-utter HTTP exists. This POST already
-      // closed (WAV sent before first AUDIO), so we cannot attach
-      // X-Pebble-T-First-Audio to the same request. Do not invent a
-      // follow-up poll. Serial logs `utter rtt N` when the toggle is
-      // on. When App defines an END ack or next-utter field, send
-      // gRttLastMs there.
+      // #89: WAV POST is already closed before first AUDIO, so
+      // X-Pebble-T-First-Audio cannot ride this request. Do not
+      // invent a follow-up poll. Serial logs `utter rtt N` when the
+      // toggle is on. Needs an END ack to send gRttLastMs.
       commitPendPcm();
       endTurnAudio();
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
