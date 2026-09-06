@@ -105,6 +105,10 @@ export function childNameInstruction(childName: string): string {
   return `No personal name is set for this child. Do not address them by a personal name, even if an older transcript mentioned one. Prefer "you".`;
 }
 
+export function isChildNameTool(name: string): boolean {
+  return name === "set_child_name" || name === "clear_child_name";
+}
+
 export function childNameToolInstructions(): string {
   return `If the child tells you their name (for example "my name is Sam" or "call me Sam"), call set_child_name. If they ask you not to use a name ("don't call me that", "I don't want a name", "forget my name"), call clear_child_name. After a successful set, use that name. If the tool refuses, do not use that name — say you cannot call them that and keep talking.`;
 }

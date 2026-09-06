@@ -8,6 +8,7 @@ import { Id } from "../convex/_generated/dataModel";
 
 type SettingsDraft = {
   childName: string;
+  assistantName: string;
   systemPrompt: string;
   voiceId: string;
   paused: boolean;
@@ -145,6 +146,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
     if (!settings) return null;
     return {
       childName: settings.childName,
+      assistantName: settings.assistantName ?? "",
       systemPrompt: settings.systemPrompt,
       voiceId: settings.voiceId,
       paused: settings.paused,
@@ -156,6 +158,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
     if (!draft || !settings) return false;
     return (
       draft.childName !== settings.childName ||
+      draft.assistantName !== (settings.assistantName ?? "") ||
       draft.systemPrompt !== settings.systemPrompt ||
       draft.voiceId !== settings.voiceId ||
       draft.paused !== settings.paused ||
@@ -176,6 +179,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
         deviceId,
         ...form,
         childName: form.childName.trim(),
+        assistantName: form.assistantName.trim(),
       });
       setDraft(null);
       setSaveState("saved");
@@ -215,6 +219,19 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
             placeholder="Optional — leave blank to not use a name"
           />
+        </label>
+        <label className="mt-4 block text-sm text-zinc-400">
+          Friend&apos;s name
+          <input
+            value={form.assistantName}
+            onChange={(e) => edit({ ...form, assistantName: e.target.value })}
+            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            placeholder="Ara"
+          />
+          <span className="mt-1 block text-xs text-zinc-500">
+            What the pebble answers to. Blank is Ara. This is not the child&apos;s
+            name.
+          </span>
         </label>
         <label className="mt-4 block text-sm text-zinc-400">
           Voice
@@ -348,6 +365,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
                     flagged={m.flagged}
                     flagReason={m.flagReason}
                     flagSeenAt={m.flagSeenAt}
+                    friendName={settings.assistantName}
                   />
                 ))}
               </ol>
@@ -368,6 +386,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
                     flagged={m.flagged}
                     flagReason={m.flagReason}
                     flagSeenAt={m.flagSeenAt}
+                    friendName={settings.assistantName}
                   />
                 ))}
               </ol>
@@ -391,6 +410,7 @@ function HistoryLine({
   flagged,
   flagReason,
   flagSeenAt,
+  friendName,
 }: {
   role: "user" | "assistant" | "system";
   text: string;
@@ -398,9 +418,14 @@ function HistoryLine({
   flagged?: boolean;
   flagReason?: string;
   flagSeenAt?: number;
+  friendName?: string;
 }) {
   const label =
-    role === "user" ? "Kid" : role === "system" ? "Note" : "Grok";
+    role === "user"
+      ? "Kid"
+      : role === "system"
+        ? "Note"
+        : friendName?.trim() || "Ara";
   const tone = flagged
     ? "border border-rose-500/40 bg-rose-950/40 text-rose-50"
     : role === "user"

@@ -17,6 +17,8 @@ export default defineSchema({
   settings: defineTable({
     deviceId: v.id("devices"),
     childName: v.string(),
+    // Unset or "" → spoken default Ara. Per device, not account-wide.
+    assistantName: v.optional(v.string()),
     systemPrompt: v.string(),
     voiceId: v.string(),
     paused: v.boolean(),
