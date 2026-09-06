@@ -108,4 +108,16 @@ export default defineSchema({
   })
     .index("by_device", ["deviceId"])
     .index("by_thread", ["threadId"]),
+
+  // #66 optional parent-desk PIN. Per signed-in user, not per device.
+  // hash is PBKDF2-SHA256 (salt + iterations). Never store the PIN.
+  deskPins: defineTable({
+    userId: v.id("users"),
+    salt: v.string(),
+    hash: v.string(),
+    iterations: v.number(),
+    failedAttempts: v.number(),
+    lockedUntil: v.optional(v.number()),
+    createdAt: v.number(),
+  }).index("by_user", ["userId"]),
 });

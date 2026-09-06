@@ -34,6 +34,10 @@ Convex agent skills for common tasks can be installed by running
 
 iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) because the default Next viewport allows scale > 1 and inputs under 16px trigger auto-zoom that can stick. Root `viewport` now locks `maximumScale: 1` / `userScalable: false` and sets `viewportFit: "cover"`. `.desk-gutter` is 32px plus `env(safe-area-inset-*)`. Text inputs / select / textarea are `text-base` (16px) with `min-h-11` tap targets. Do not ship a `<16px` form control. Firmware unchanged.
 
+## Parent desk / PIN lock (#66)
+
+Optional 4–6 digit PIN on the signed-in parent account (not per device, not on the puck). Convex `deskPins` stores PBKDF2-SHA256 (`salt` + `iterations` + `hash`) — never the PIN. `deskPin.status` returns `{ enabled }` only. Set / change / clear / verify are authenticated mutations; 5 failed tries lock for 30s. Desk locks on tab hide / window blur and after 2 minutes idle. Sign out stays on the lock screen. Skip History / device queries while locked. Firmware unchanged. Not on `/v1/utter`.
+
 ## Parent desk / quiet hours (#54)
 
 Optional per-device daily bedtime window. `settings.quietHoursEnabled` + `quietHoursStart` / `quietHoursEnd` (`HH:MM` 24h wall-clock) + `quietHoursTimeZone` (IANA, e.g. `America/Los_Angeles`). Desk shows local time pickers; times are stored as `HH:MM` in that zone (not UTC minutes). DST is the zone’s. One window; start later than end wraps midnight. `/v1/utter` 423 `quiet hours` **before** WAV / STT / TTS when now is inside the window — same settings row already loaded for pause, no extra query, no device heartbeat. Does not write `paused`. Manual pause still 423 `device paused` first. Firmware on-glass chrome later.

@@ -12,6 +12,7 @@ export default defineConfig({
       "threadTitle.convex.test.ts",
       "settings.convex.test.ts",
       "history.convex.test.ts",
+      "deskPin.convex.test.ts",
     ],
     server: {
       deps: {
