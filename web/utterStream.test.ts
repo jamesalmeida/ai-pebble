@@ -8,6 +8,7 @@ import {
   FRAME,
   SAMPLE_RATE,
   STREAM_META,
+  allocUtterSeq,
   decodeFrames,
   encodeEndFrame,
   encodeErrorFrame,
@@ -18,6 +19,8 @@ import {
   legacyWavFromFold,
   pcmFromWavBytes,
   silentWav,
+  streamWriter,
+  takeFreshUtterFrames,
   utf8String,
   wantsPebbleMute,
   wantsPebbleStream,
@@ -156,6 +159,113 @@ test("AudioChunker flushes first AUDIO immediately, then 1024–2048, max 4096",
   for (const c of tail) {
     assert.ok(c.length <= AUDIO_FRAME_MAX);
   }
+});
+
+test("allocUtterSeq is synchronous so concurrent pushes stay monotonic", async () => {
+  const counter = { next: 0 };
+  const assigned: number[] = [];
+  const work = async (delayMs: number) => {
+    const seq = allocUtterSeq(counter);
+    assigned.push(seq);
+    await new Promise((r) => setTimeout(r, delayMs));
+  };
+  await Promise.all([work(15), work(5), work(0)]);
+  assert.deepEqual(assigned, [0, 1, 2]);
+  assert.equal(counter.next, 3);
+});
+
+test("REPLY_DELTA enqueue is not chained behind AUDIO mutations", async () => {
+  const started: number[] = [];
+  const finished: number[] = [];
+  const release: Array<() => void> = [];
+  const push = (type: number, _payload: ArrayBuffer) => {
+    started.push(type);
+    return new Promise<void>((resolve) => {
+      release.push(() => {
+        finished.push(type);
+        resolve();
+      });
+    });
+  };
+
+  const sink = streamWriter(push);
+  sink.audio(new Uint8Array(80));
+  sink.replyDelta("he");
+  sink.replyDelta("llo");
+  await Promise.resolve();
+
+  assert.equal(started.filter((t) => t === FRAME.REPLY_DELTA).length, 2);
+  assert.equal(started.includes(FRAME.AUDIO), true);
+  assert.equal(finished.length, 0);
+
+  const textIdx = started
+    .map((t, i) => (t === FRAME.REPLY_DELTA ? i : -1))
+    .filter((i) => i >= 0);
+  const audioIdx = started.indexOf(FRAME.AUDIO);
+  for (const i of textIdx) release[i]!();
+  await Promise.resolve();
+  assert.deepEqual(finished, [FRAME.REPLY_DELTA, FRAME.REPLY_DELTA]);
+  assert.equal(finished.includes(FRAME.AUDIO), false);
+
+  release[audioIdx]!();
+  await sink.wait();
+  assert.equal(finished.at(-1), FRAME.AUDIO);
+});
+
+test("end waits for outstanding text before pushing END", async () => {
+  const order: string[] = [];
+  let releaseText: (() => void) | undefined;
+  const push = (type: number, _payload: ArrayBuffer) => {
+    if (type === FRAME.REPLY_DELTA) {
+      return new Promise<void>((resolve) => {
+        releaseText = () => {
+          order.push("delta");
+          resolve();
+        };
+      });
+    }
+    if (type === FRAME.END) {
+      order.push("end");
+      return Promise.resolve();
+    }
+    return Promise.resolve();
+  };
+
+  const sink = streamWriter(push);
+  sink.replyDelta("hi");
+  const ended = sink.end({ reply: "hi", transcript: "q" });
+  await Promise.resolve();
+  assert.equal(order.includes("end"), false);
+  releaseText!();
+  await ended;
+  assert.deepEqual(order, ["delta", "end"]);
+});
+
+test("HTTP pump emits REPLY_DELTA even when a lower AUDIO seq is still missing", () => {
+  const state = { contiguous: -1, seen: new Set<number>() };
+  const first = takeFreshUtterFrames(
+    [{ seq: 2, type: FRAME.REPLY_DELTA }],
+    state,
+  );
+  assert.deepEqual(
+    first.map((f) => f.seq),
+    [2],
+  );
+  assert.equal(state.contiguous, -1);
+
+  const second = takeFreshUtterFrames(
+    [
+      { seq: 0, type: FRAME.AUDIO },
+      { seq: 1, type: FRAME.AUDIO },
+      { seq: 2, type: FRAME.REPLY_DELTA },
+    ],
+    state,
+  );
+  assert.deepEqual(
+    second.map((f) => f.seq),
+    [0, 1],
+  );
+  assert.equal(state.contiguous, 2);
 });
 
 test("REPLY_DELTA bytes never change AUDIO chunking", () => {

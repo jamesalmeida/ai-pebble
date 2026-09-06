@@ -35,13 +35,7 @@ import {
   resolveTurnFlag,
   withUnpauseAsk,
 } from "./flag";
-import {
-  AudioChunker,
-  FRAME,
-  bytesToArrayBuffer,
-  pcmFromWavBytes,
-  utf8Bytes,
-} from "./utterStream";
+import { allocUtterSeq, pcmFromWavBytes, streamWriter } from "./utterStream";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
@@ -855,71 +849,6 @@ export const speak = internalAction({
   },
 });
 
-type StreamWriter = {
-  userTranscript: (text: string) => void;
-  replyDelta: (text: string) => void;
-  audio: (pcm: Uint8Array) => void;
-  flushAudio: () => Promise<void>;
-  end: (args: { reply: string; transcript: string }) => Promise<void>;
-  error: (message: string) => Promise<void>;
-  wait: () => Promise<void>;
-};
-
-function streamWriter(
-  push: (type: number, payload: ArrayBuffer) => Promise<void>,
-): StreamWriter {
-  const audio = new AudioChunker();
-  let chain = Promise.resolve();
-  let lastTranscript = "";
-
-  const enqueue = (type: number, payload: ArrayBuffer) => {
-    chain = chain.then(() => push(type, payload));
-  };
-
-  const emitAudioChunks = (chunks: Uint8Array[]) => {
-    for (const chunk of chunks) {
-      enqueue(FRAME.AUDIO, bytesToArrayBuffer(chunk));
-    }
-  };
-
-  return {
-    userTranscript: (text) => {
-      if (!text || text === lastTranscript) return;
-      lastTranscript = text;
-      enqueue(FRAME.USER_TRANSCRIPT, bytesToArrayBuffer(utf8Bytes(text)));
-    },
-    replyDelta: (text) => {
-      if (!text) return;
-      enqueue(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(text)));
-    },
-    audio: (pcm) => {
-      emitAudioChunks(audio.push(pcm));
-    },
-    flushAudio: async () => {
-      emitAudioChunks(audio.flush());
-      await chain;
-    },
-    end: async ({ reply, transcript }) => {
-      emitAudioChunks(audio.flush());
-      enqueue(
-        FRAME.END,
-        bytesToArrayBuffer(
-          utf8Bytes(JSON.stringify({ reply, transcript, ok: true })),
-        ),
-      );
-      await chain;
-    },
-    error: async (message) => {
-      enqueue(
-        FRAME.ERROR,
-        bytesToArrayBuffer(utf8Bytes(JSON.stringify({ message }))),
-      );
-      await chain;
-    },
-    wait: () => chain,
-  };
-}
-
 export const voiceTurnStream = internalAction({
   args: {
     requestId: v.string(),
@@ -950,11 +879,12 @@ export const voiceTurnStream = internalAction({
     nameNote: string | null;
     flag: FlagHit | null;
   }> => {
-    let seq = 0;
+    const seqCounter = { next: 0 };
     const push = async (type: number, payload: ArrayBuffer) => {
+      const seq = allocUtterSeq(seqCounter);
       await ctx.runMutation(internal.utterStreamStore.push, {
         requestId: args.requestId,
-        seq: seq++,
+        seq,
         type,
         payload,
       });
