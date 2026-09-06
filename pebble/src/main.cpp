@@ -158,6 +158,21 @@ static void fillEvenPill(int16_t x, int16_t y, int16_t w, int16_t h,
   if (midW >= 2) fillEven(x + r, y, midW, h, color);
 }
 
+// #59 — low-battery warn (≤15%) + critical sleep (≤5%). Charging
+// clears. Sticky flags with a little hysteresis so a coarse AXP
+// gauge does not flicker the chrome.
+static const int8_t kBatWarnPct = 15;
+static const int8_t kBatCritPct = 5;
+static const int8_t kBatWarnClearPct = 18;
+static const int8_t kBatCritClearPct = 8;
+static const uint32_t kCritGraceMs = 20000;
+static const size_t kCritStoryBytes = (size_t)16000 * 2 * 8;
+static volatile bool gOtaBusy = false;
+static volatile bool gBatWarn = false;
+static volatile bool gBatCrit = false;
+static uint32_t gCritGraceUntil = 0;
+static void drawLowWarnChrome();
+
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
 // Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
 static void beadRing(int16_t cx, int16_t cy, int16_t r, int n, int16_t s,
@@ -185,6 +200,7 @@ static void drawIdleFrame(uint32_t ms) {
   const int16_t r = (int16_t)(118 + breathe * 28) & ~1;
   beadRing(232, 232, r, 16, 18, gfx->color565(80, 160, 255));
   fillEvenDisc(232, 232, 10, gfx->color565(180, 220, 255));
+  drawLowWarnChrome();
   present();
 }
 
@@ -450,8 +466,6 @@ static const int16_t kBatBodyX = 128;
 static const int16_t kBatBodyY = 110;
 static const int16_t kBatBodyW = 48;
 static const int16_t kBatBodyH = 20;
-static const int16_t kBatNubX = 176;
-static const int16_t kBatNubY = 116;
 static const int16_t kBatNubW = 4;
 static const int16_t kBatNubH = 8;
 static const uint32_t kBatPollMs = 500;
@@ -467,9 +481,65 @@ struct BatSnap {
 static BatSnap gBat{};
 static uint32_t gBatMs = 0;
 
+// #69 — displayed % is filtered. Not a chem model: EMA + slew so a
+// coarse AXP gauge (100% on USB → ~60% in a pocket) does not snap
+// the chrome. Voltage is a soft rail only.
+static bool gBatFiltOn = false;
+static float gBatFilt = 0;
+static int8_t gBatShown = -1;
+static uint32_t gBatFiltMs = 0;
+
+static int8_t voltageToPct(uint16_t mv) {
+  if (mv < 3000 || mv > 4400) return -1;
+  int p = ((int)mv - 3300) * 100 / 900;
+  if (p < 0) p = 0;
+  if (p > 100) p = 100;
+  return (int8_t)p;
+}
+
+static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
+  if (raw < 0) {
+    gBatFiltOn = false;
+    gBatShown = -1;
+    return -1;
+  }
+  int target = raw;
+  if (vEst >= 0) {
+    const int d = raw - vEst;
+    if (!chg && d > 15) {
+      target = (raw + 2 * vEst) / 3;
+    } else if (!chg && d < -15) {
+      target = (2 * raw + vEst) / 3;
+    } else if (chg && d > 25) {
+      target = (2 * raw + vEst) / 3;
+    }
+  }
+  if (!gBatFiltOn) {
+    gBatFiltOn = true;
+    gBatFilt = (float)target;
+    gBatShown = (int8_t)target;
+    return gBatShown;
+  }
+  gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
+  int next = (int)(gBatFilt + 0.5f);
+  if (next < 0) next = 0;
+  if (next > 100) next = 100;
+  int maxStep = 2;
+  if (dtMs >= 1500) maxStep = 4;
+  if (gBatShown >= 0) {
+    const int d = next - (int)gBatShown;
+    if (d > maxStep) next = (int)gBatShown + maxStep;
+    else if (d < -maxStep) next = (int)gBatShown - maxStep;
+  }
+  gBatShown = (int8_t)next;
+  return gBatShown;
+}
+
 static BatSnap readBattery() {
   BatSnap s{};
   if (!gPmuOk) {
+    gBatFiltOn = false;
+    gBatShown = -1;
     s.pct = -1;
     return s;
   }
@@ -477,16 +547,79 @@ static BatSnap readBattery() {
   s.chg = gPmu.isCharging();
   s.vbus = gPmu.isVbusIn();
   const int p = gPmu.getBatteryPercent();
+  const uint32_t now = millis();
+  const uint32_t dt = gBatFiltMs ? now - gBatFiltMs : 0;
+  gBatFiltMs = now;
   if (!s.ok || p < 0) {
-    s.pct = -1;
-  } else {
-    s.pct = (int8_t)(p > 100 ? 100 : p);
+    s.pct = smoothPct(-1, -1, false, dt);
+    return s;
   }
+  const int raw = p > 100 ? 100 : p;
+  const uint16_t mv = gPmu.getBattVoltage();
+  s.pct = smoothPct(raw, (int)voltageToPct(mv), s.chg, dt);
   return s;
 }
 
 static bool batSame(const BatSnap &a, const BatSnap &b) {
   return a.ok == b.ok && a.chg == b.chg && a.vbus == b.vbus && a.pct == b.pct;
+}
+
+static bool batHasPct(const BatSnap &s) {
+  return gPmuOk && s.ok && s.pct >= 0;
+}
+
+// Charging (or no cell) clears warn + crit. Else latch at the
+// thresholds and drop only after hysteresis.
+static void applyBatFlags(const BatSnap &s) {
+  if (!batHasPct(s) || s.chg) {
+    gBatWarn = false;
+    gBatCrit = false;
+    return;
+  }
+  if (s.pct <= kBatWarnPct) gBatWarn = true;
+  else if (s.pct >= kBatWarnClearPct) gBatWarn = false;
+  if (s.pct <= kBatCritPct) gBatCrit = true;
+  else if (s.pct >= kBatCritClearPct) gBatCrit = false;
+}
+
+static uint8_t batLowLevel() {
+  if (gBatCrit) return 2;
+  if (gBatWarn) return 1;
+  return 0;
+}
+
+static const int16_t kLowPillX = 186;
+static const int16_t kLowPillY = 44;
+static const int16_t kLowPillW = 94;
+static const int16_t kLowPillH = 24;
+static_assert((kLowPillX & 1) == 0 && (kLowPillY & 1) == 0 &&
+                  (kLowPillW & 1) == 0 && (kLowPillH & 1) == 0,
+              "low-battery warn chrome must be even");
+
+// Compact even pill on idle + last-reply. Settings already paints
+// the meter red at ≤15%. Core 0 (orb) only reads the flag.
+static void drawLowWarnChrome() {
+  if (!gBatWarn) return;
+  fillEvenPill(kLowPillX, kLowPillY, kLowPillW, kLowPillH,
+               gfx->color565(90, 20, 20));
+  drawCentered("low", (kLowPillY + 4) & ~1, 2, gfx->color565(255, 160, 150));
+}
+
+static void drawLowFace() {
+  stopOrb();
+  panel->setBrightness(180);
+  gfx->fillScreen(gfx->color565(28, 8, 8));
+  fillEvenDisc(232, 200, 40, gfx->color565(120, 32, 32));
+  drawCentered("low", 248, 3, gfx->color565(255, 180, 170));
+  present();
+}
+
+// Mid-play: stop a long story if crit was already latched (idle poll).
+// No AXP / I2C here — record / stream / play stay off the battery path.
+static void noteCritPlay(size_t played) {
+  if (gOtaBusy || !gBatCrit || played < kCritStoryBytes) return;
+  Serial.println("bat crit stop story");
+  gStopPlay = true;
 }
 
 static void batLabel(const BatSnap &s, char *out, size_t n) {
@@ -501,7 +634,37 @@ static void batLabel(const BatSnap &s, char *out, size_t n) {
   }
 }
 
-// Even-rect icon + percent. Not a row — label only. Redraw this strip
+// Even-rect body + right nub + fill. scale 1 is the settings icon
+// (48×20); sleep chrome uses 2× so it reads at dim brightness.
+// x,y is body top-left. Never fillCircle.
+static void drawBatteryIcon(int16_t x, int16_t y, int16_t scale,
+                            const BatSnap &s, uint16_t bg, uint16_t outline) {
+  if (scale < 1) scale = 1;
+  x &= ~1;
+  y &= ~1;
+  const int16_t bw = (int16_t)(kBatBodyW * scale) & ~1;
+  const int16_t bh = (int16_t)(kBatBodyH * scale) & ~1;
+  const int16_t nw = (int16_t)(kBatNubW * scale) & ~1;
+  const int16_t nh = (int16_t)(kBatNubH * scale) & ~1;
+  const int16_t ny = (y + (bh - nh) / 2) & ~1;
+  const int16_t inset = (4 * scale) & ~1;
+  fillEven(x, y, bw, bh, outline);
+  fillEven(x + 2 * scale, y + 2 * scale, bw - 4 * scale, bh - 4 * scale, bg);
+  fillEven(x + bw, ny, nw < 2 ? 2 : nw, nh < 2 ? 2 : nh, outline);
+  if (s.ok && s.pct > 0) {
+    const int innerW = bw - 2 * inset;
+    int fw = ((int)s.pct * innerW) / 100;
+    fw &= ~1;
+    if (fw < 2) fw = 2;
+    if (fw > innerW) fw = innerW;
+    const uint16_t fill = s.pct <= kBatWarnPct ? gfx->color565(220, 70, 70)
+                        : s.chg                ? gfx->color565(80, 210, 140)
+                                               : gfx->color565(90, 180, 255);
+    fillEven(x + inset, y + inset, (int16_t)fw, bh - 2 * inset, fill);
+  }
+}
+
+// Settings strip: label + icon + percent. Not a row — redraw this
 // alone when the snap changes so settings does not flash.
 static void drawBatteryMeter(const BatSnap &s) {
   const uint16_t bg = gfx->color565(0, 8, 28);
@@ -513,21 +676,7 @@ static void drawBatteryMeter(const BatSnap &s) {
   gfx->setCursor(86, (kSetBatY + 4) & ~1);
   gfx->print("bat");
 
-  fillEven(kBatBodyX, kBatBodyY, kBatBodyW, kBatBodyH, outline);
-  fillEven(kBatBodyX + 2, kBatBodyY + 2, kBatBodyW - 4, kBatBodyH - 4, bg);
-  fillEven(kBatNubX, kBatNubY, kBatNubW, kBatNubH, outline);
-
-  if (s.ok && s.pct > 0) {
-    const int innerW = kBatBodyW - 8;
-    int fw = ((int)s.pct * innerW) / 100;
-    fw &= ~1;
-    if (fw < 2) fw = 2;
-    if (fw > innerW) fw = innerW;
-    const uint16_t fill = s.pct <= 15 ? gfx->color565(220, 70, 70)
-                        : s.chg     ? gfx->color565(80, 210, 140)
-                                    : gfx->color565(90, 180, 255);
-    fillEven(kBatBodyX + 4, kBatBodyY + 4, (int16_t)fw, kBatBodyH - 8, fill);
-  }
+  drawBatteryIcon(kBatBodyX, kBatBodyY, 1, s, bg, outline);
 
   char right[12];
   batLabel(s, right, sizeof(right));
@@ -541,12 +690,8 @@ static void drawBatteryMeter(const BatSnap &s) {
   gfx->print(right);
 }
 
-static void pollSettingsBattery() {
+static void presentSettingsBat(const BatSnap &s) {
   if (gScreen != Screen::Settings || gSetPane != SetPane::Main) return;
-  const uint32_t now = millis();
-  if (now - gBatMs < kBatPollMs) return;
-  gBatMs = now;
-  const BatSnap s = readBattery();
   if (batSame(s, gBat)) return;
   gBat = s;
   drawBatteryMeter(s);
@@ -615,6 +760,7 @@ static void showSettings() {
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
   drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
   gBat = readBattery();
+  applyBatFlags(gBat);
   gBatMs = millis();
   drawBatteryMeter(gBat);
   present();
@@ -812,9 +958,10 @@ static void armChordIfPwrHeld() {
   if (gPwrHeld && digitalRead(BOOT_PIN) == LOW) gChordArmed = true;
 }
 
-// #52 — asleep + charging: dim even disc + percent. Asleep and not
-// charging: fully off (displayOff). Plug/unplug while asleep show/hide
-// this chrome. Slow poll — do not present() unless the snap changes.
+// #52 / #69 — asleep + charging: dim settings-style battery icon +
+// percent under it (no disc). Asleep and not charging: fully off.
+// Plug/unplug while asleep show/hide. Slow poll — present() only
+// when the snap changes.
 static void sleepPanelOff() {
   gfx->fillScreen(RGB565_BLACK);
   present();
@@ -823,23 +970,22 @@ static void sleepPanelOff() {
   gSleepChg = false;
 }
 
-static const int16_t kSleepChgCx = 232;
-static const int16_t kSleepChgCy = 200;
-static const int16_t kSleepChgR = 56;
-static const int16_t kSleepChgInnerR = 40;
+static const int16_t kSleepBatScale = 2;
+static const int16_t kSleepBatY = 190;
 static const int16_t kSleepChgPctY = 248;
-static_assert((kSleepChgCx & 1) == 0 && (kSleepChgCy & 1) == 0 &&
-                  (kSleepChgR & 1) == 0 && (kSleepChgInnerR & 1) == 0 &&
+static_assert((kSleepBatScale & 1) == 0 && (kSleepBatY & 1) == 0 &&
                   (kSleepChgPctY & 1) == 0,
               "sleep charge chrome must be even");
 
 static void drawSleepCharge(const BatSnap &s) {
   gfx->fillScreen(RGB565_BLACK);
-  const uint16_t ring = gfx->color565(12, 48, 32);
-  const uint16_t fill = s.pct <= 15 ? gfx->color565(90, 28, 28)
-                                    : gfx->color565(20, 90, 56);
-  fillEvenDisc(kSleepChgCx, kSleepChgCy, kSleepChgR, ring);
-  fillEvenDisc(kSleepChgCx, kSleepChgCy, kSleepChgInnerR, fill);
+  const uint16_t bg = RGB565_BLACK;
+  const uint16_t outline = s.pct <= kBatWarnPct ? gfx->color565(180, 70, 70)
+                                                : gfx->color565(80, 200, 140);
+  const int16_t bw = (int16_t)(kBatBodyW * kSleepBatScale) & ~1;
+  const int16_t nw = (int16_t)(kBatNubW * kSleepBatScale) & ~1;
+  const int16_t x = ((LCD_WIDTH - (bw + nw)) / 2) & ~1;
+  drawBatteryIcon(x, kSleepBatY, kSleepBatScale, s, bg, outline);
   char pct[8];
   if (!gPmuOk) {
     snprintf(pct, sizeof(pct), "pmu?");
@@ -864,6 +1010,7 @@ static void showSleepCharge(const BatSnap &s) {
 
 static void applySleepFace(bool force) {
   const BatSnap s = readBattery();
+  applyBatFlags(s);
   gSleepBatMs = millis();
   if (s.chg) {
     if (force || !gSleepChg || !batSame(s, gBat)) showSleepCharge(s);
@@ -882,8 +1029,8 @@ static void pollSleepBattery() {
 
 // Display suspend, not ESP deep sleep — PEK is not a wake GPIO.
 // stopOrb first (gfx is core 0). Keep gScreen so wake restores the face.
-// #52: if the cell is charging, stay dim with charge chrome instead of
-// displayOff. Unplug while asleep still goes fully off.
+// #52 / #69: if the cell is charging, stay dim with the battery-icon
+// chrome instead of displayOff. Unplug while asleep still goes fully off.
 static void enterSleep() {
   if (gAsleep) return;
   gStopPlay = true;
@@ -897,6 +1044,7 @@ static void enterSleep() {
 static void wakeFromSleep() {
   if (!gAsleep) return;
   ensureAwake();
+  gCritGraceUntil = millis() + kCritGraceMs;
   if (gScreen == Screen::Settings) {
     showSettings();
   } else if (gScreen == Screen::Reply && gLastReply.length()) {
@@ -925,6 +1073,51 @@ static void handlePwrAct(PwrAct act) {
   }
   if (gAsleep) wakeFromSleep();
   else enterSleep();
+}
+
+// #59 — auto-sleep only from idle / last-reply. Settings stays so they
+// can read the meter and plug in. Mid-listen / think / play / OTA
+// must not sleep (OTA especially — do not brick a half-write).
+static bool canCritSleep() {
+  if (!gBatCrit || gAsleep || gOtaBusy) return false;
+  if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
+  if (gAudioPlaying || gReplaying || gTurnLive) return false;
+  if (gScreen == Screen::Settings) return false;
+  if (gCritGraceUntil && (int32_t)(millis() - gCritGraceUntil) < 0) {
+    return false;
+  }
+  return true;
+}
+
+static void showLowThenSleep() {
+  drawLowFace();
+  delay(700);
+  discardPwrEvents();
+  enterSleep();
+}
+
+static void pollAwakeBattery() {
+  if (gAsleep || gOtaBusy) return;
+  const uint32_t now = millis();
+  if (now - gBatMs < kBatPollMs) return;
+  gBatMs = now;
+  const BatSnap s = readBattery();
+  const bool wasWarn = gBatWarn;
+  applyBatFlags(s);
+  if (gScreen == Screen::Settings && gSetPane == SetPane::Main) {
+    presentSettingsBat(s);
+    gBat = s;
+  } else {
+    gBat = s;
+    if (gBatWarn != wasWarn && gScreen == Screen::Reply && !gTurnLive &&
+        !gAudioPlaying && !gReplaying) {
+      paintSpeech(false, true);
+    }
+  }
+  if (canCritSleep()) {
+    Serial.println("bat crit");
+    showLowThenSleep();
+  }
 }
 
 static void showLastReply() {
@@ -1473,7 +1666,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
     y += kSpeechLineH;
   }
 
-  if (gSpeechScroll > 0) {
+  if (gSpeechScroll > 0 && !gBatWarn) {
     fillEven(228, 52, 10, 6, gfx->color565(80, 140, 220));
   }
   if (gSpeechN > first + kSpeechVis) {
@@ -1488,6 +1681,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
       drawPlayTriangle(kBtnCx, kBtnCy, gfx->color565(180, 220, 255));
     }
   }
+  drawLowWarnChrome();
   present();
 }
 
@@ -1520,6 +1714,14 @@ static bool inRepeatHit(int16_t x, int16_t y) {
 
 static void playKeptPcm() {
   if (gReplaying || !canReplay() || gTurnLive) return;
+  if (gBatCrit && gLastPcmLen > kCritStoryBytes) {
+    Serial.println("bat crit refuse story");
+    drawLowFace();
+    delay(700);
+    gCritGraceUntil = millis() + kCritGraceMs;
+    if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
+    return;
+  }
   gReplaying = true;
   gStopPlay = false;
   gAudioPlaying = true;
@@ -1540,6 +1742,7 @@ static void playKeptPcm() {
     if (n > 512) n = 512;
     i2s.write(gLastPcm + off, n);
     off += n;
+    noteCritPlay(off);
     if (gScreen == Screen::Reply) pollReplyTouch();
   }
   gAudioPlaying = false;
@@ -1999,7 +2202,7 @@ static void confirmFwOta() {
 }
 
 // Returns false if skipped or failed (old app still running). Success reboots.
-static bool runOta(bool force) {
+static bool runOtaWork(bool force) {
   OtaMan man;
   int code = 0;
   const ManSt st = fetchManifest(&man, &code);
@@ -2158,12 +2361,28 @@ static bool runOta(bool force) {
   return true;
 }
 
+// Refuse a new write when already critical. Once Update.begin has
+// run, finish (or the existing hash/write abort) — do not enterSleep
+// mid-flash. gOtaBusy gates #59 auto-sleep for the whole attempt.
+static bool runOta(bool force) {
+  const BatSnap pre = readBattery();
+  applyBatFlags(pre);
+  if (gBatCrit) {
+    Serial.println("ERR ota low bat");
+    return false;
+  }
+  gOtaBusy = true;
+  const bool ok = runOtaWork(force);
+  gOtaBusy = false;
+  return ok;
+}
+
 // USB lines (never echo passwords):
 //   P<TAB>ssid<TAB>password<TAB>token[TAB>site]  — upsert wifi + identity
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw + rot + mute + bat + sleep
+//   VER                                          — print fw + rot + mute + bat + sleep + low
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
@@ -2174,9 +2393,10 @@ bool pollProvisionLine() {
     const BatSnap bat = readBattery();
     char batTxt[12];
     batLabel(bat, batTxt, sizeof(batTxt));
-    Serial.printf("OK fw %d %s rot %s mute %d bat %s sleep %d\n", FW_VERSION,
-                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0, batTxt,
-                  gAsleep ? 1 : 0);
+    applyBatFlags(bat);
+    Serial.printf("OK fw %d %s rot %s mute %d bat %s sleep %d low %d\n",
+                  FW_VERSION, p ? p->label : "?", rotPrefLabel(),
+                  gMute ? 1 : 0, batTxt, gAsleep ? 1 : 0, (int)batLowLevel());
     return false;
   }
   if (line == "ROT") {
@@ -2735,6 +2955,7 @@ static void playPcm(const uint8_t *data, size_t len) {
     if (n > 512) n = 512;
     i2s.write(data + off, n);
     off += n;
+    noteCritPlay(off);
   }
 }
 
@@ -3173,6 +3394,9 @@ void setup() {
     return;
   }
   gTouchOk = initTouch();
+  gBat = readBattery();
+  applyBatFlags(gBat);
+  gBatMs = millis();
   runOta(false);
   startOrb(OrbMode::Idle);
 }
@@ -3193,9 +3417,13 @@ void loop() {
     delay(20);
     return;
   }
+  pollAwakeBattery();
+  if (gAsleep) {
+    delay(20);
+    return;
+  }
   if (gScreen == Screen::Settings) {
     pollSettingsTouch();
-    pollSettingsBattery();
   } else if (gScreen == Screen::Reply) {
     pollReplyTouch();
   }
@@ -3251,6 +3479,17 @@ void loop() {
 
   const bool newThread = (baseScreen() == Screen::Idle);
   discardPwrEvents();
+  if (gBatCrit) {
+    Serial.println("bat crit refuse talk");
+    drawLowFace();
+    delay(800);
+    waitBootReleased();
+    discardPwrEvents();
+    gCritGraceUntil = millis() + kCritGraceMs;
+    if (gLastReply.length()) showLastReply();
+    else goIdle();
+    return;
+  }
   startOrb(OrbMode::Listening);
   size_t samples = 0;
   uint8_t chunk[1024];
