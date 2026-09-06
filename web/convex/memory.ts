@@ -315,13 +315,15 @@ export function classifyForgetTopic(raw: string): ForgetMatch {
   return { kind: "topic", topic };
 }
 
-export function pickForgetTarget<T extends { text: string; createdAt: number }>(
-  rows: readonly T[],
-  match: ForgetMatch,
-): T | null {
+export function pickForgetTarget<
+  T extends { text: string; createdAt: number; _creationTime?: number },
+>(rows: readonly T[], match: ForgetMatch): T | null {
   if (rows.length === 0) return null;
   if (match.kind !== "last" && match.kind !== "topic") return null;
-  const newestFirst = rows.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const newestFirst = rows.slice().sort((a, b) => {
+    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    return (b._creationTime ?? 0) - (a._creationTime ?? 0);
+  });
   if (match.kind === "last") return newestFirst[0] ?? null;
   const needle = match.topic.toLowerCase();
   if (needle.length < 3) return null;

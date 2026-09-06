@@ -238,6 +238,16 @@ test("forget picks last row or one substring match, never all", () => {
   );
   assert.equal(pickForgetTarget(rows, { kind: "all_refused" }), null);
   assert.equal(pickForgetTarget([], { kind: "last" }), null);
+  assert.equal(
+    pickForgetTarget(
+      [
+        { text: "older insert", createdAt: 5, _creationTime: 1 },
+        { text: "newer insert", createdAt: 5, _creationTime: 2 },
+      ],
+      { kind: "last" },
+    )?.text,
+    "newer insert",
+  );
 });
 
 test("speech forget intent covers forget that / don't remember X", () => {
