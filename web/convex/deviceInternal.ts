@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { validateSpokenChildName } from "./childName";
 
 export const getByTokenHash = internalQuery({
   args: { tokenHash: v.string() },
@@ -54,8 +55,15 @@ export const recentInThread = internalQuery({
       .query("messages")
       .withIndex("by_thread", (q) => q.eq("threadId", args.threadId))
       .order("desc")
-      .take(6);
-    return rows.reverse().map((m) => ({ role: m.role, text: m.text }));
+      .take(12);
+    return rows
+      .filter(
+        (m): m is typeof m & { role: "user" | "assistant" } =>
+          m.role === "user" || m.role === "assistant",
+      )
+      .slice(0, 6)
+      .reverse()
+      .map((m) => ({ role: m.role, text: m.text }));
   },
 });
 
@@ -92,7 +100,11 @@ export const appendMessage = internalMutation({
   args: {
     deviceId: v.id("devices"),
     threadId: v.id("threads"),
-    role: v.union(v.literal("user"), v.literal("assistant")),
+    role: v.union(
+      v.literal("user"),
+      v.literal("assistant"),
+      v.literal("system"),
+    ),
     text: v.string(),
   },
   returns: v.null(),
@@ -105,5 +117,60 @@ export const appendMessage = internalMutation({
       createdAt: Date.now(),
     });
     return null;
+  },
+});
+
+const childNameSpeechResult = v.object({
+  ok: v.boolean(),
+  childName: v.string(),
+  note: v.union(v.string(), v.null()),
+  reason: v.union(v.string(), v.null()),
+});
+
+export const applyChildNameFromSpeech = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    action: v.union(v.literal("set"), v.literal("clear")),
+    name: v.union(v.string(), v.null()),
+  },
+  returns: childNameSpeechResult,
+  handler: async (ctx, args) => {
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    if (!settings) {
+      return {
+        ok: false,
+        childName: "",
+        note: null,
+        reason: "missing_settings",
+      };
+    }
+    if (args.action === "clear") {
+      await ctx.db.patch(settings._id, { childName: "" });
+      return {
+        ok: true,
+        childName: "",
+        note: "Kid asked not to be called by a name.",
+        reason: null,
+      };
+    }
+    const checked = validateSpokenChildName(args.name ?? "");
+    if (!checked.ok) {
+      return {
+        ok: false,
+        childName: settings.childName,
+        note: null,
+        reason: checked.reason,
+      };
+    }
+    await ctx.db.patch(settings._id, { childName: checked.name });
+    return {
+      ok: true,
+      childName: checked.name,
+      note: `Kid asked to be called ${checked.name}.`,
+      reason: null,
+    };
   },
 });

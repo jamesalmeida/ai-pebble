@@ -48,6 +48,8 @@ npm run dev
 
 Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
 
+**Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
+
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
 ```bash

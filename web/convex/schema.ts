@@ -32,7 +32,11 @@ export default defineSchema({
   messages: defineTable({
     deviceId: v.id("devices"),
     threadId: v.optional(v.id("threads")),
-    role: v.union(v.literal("user"), v.literal("assistant")),
+    role: v.union(
+      v.literal("user"),
+      v.literal("assistant"),
+      v.literal("system"),
+    ),
     text: v.string(),
     createdAt: v.number(),
   })

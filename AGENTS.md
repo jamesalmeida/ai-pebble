@@ -22,7 +22,7 @@ On-device firmware is **5** (`-DFW_VERSION=5` in `pebble/platformio.ini`), publi
 
 | Closed | Open (suggested next) |
 | --- | --- |
-| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1 | **#9 PWR tap settings** (writes the same NVS `rot`; AXP2101 — do not mix with unrelated gfx). Then #13 child-name clear, #1 scroll+repeat, #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. #11 v1.1 web Wi-Fi manager still later. |
+| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1 | **#13 child-name** (this change: parent empty Save + speech set/clear + History notes). Then **#9 PWR tap settings** (same NVS `rot`; AXP2101 — do not mix with unrelated gfx). Then #1 scroll+repeat, #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. #11 v1.1 web Wi-Fi manager still later. |
 
 Serial (app alive, DTR/RTS off; open may still USB-reset): `VER`, `OTA` / `OTA FORCE`, `ROT` / `ROT 0-3`, `P`/`W`/`WDEL`. Provision/flash: `/tmp/espvenv/bin/python` (pyserial). Build: `/tmp/piovenv/bin/pio`.
 
@@ -151,6 +151,7 @@ First OTA-capable image still needs **one USB flash**. After that, prefer OTA. K
 - Convex project: `grok-pebble`, team `gsv`, **dev** deployment `industrious-peacock-158` (`CONVEX_DEPLOYMENT=dev:industrious-peacock-158`). No prod deployment yet. Env vars are per-deployment — `XAI_API_KEY` is on **dev only**.
 - Cloud URL: `https://industrious-peacock-158.convex.cloud`
 - HTTP (pebble): `https://industrious-peacock-158.convex.site` — `POST /v1/utter` with `Authorization: Bearer pb_…`, `audio/wav`, and `X-Thread: new` (hold from idle, no restore) or `continue` (reply still up, or tap-idle then restore). Same calendar **UTC** day continues unless `new`. Parent History is threads titled with `startedAt` in the browser timezone. Recap for Grok is that thread only. Old messages without `threadId` show under **Earlier**.
+- **Child name (#13):** `settings.childName` is a required string; empty `""` means no name. Parent desk Save **trims** and persists empty (whitespace-only is a real clear — same Saved feedback as #3). `/v1/utter` injects `childNameInstruction`: if set, “The child's name is X” and settings wins over history; if empty, **do not** use a personal name even if older turns mentioned one. Speech tools `set_child_name` / `clear_child_name` on S2S (and chat fallback) patch the same field in Convex (`applyChildNameFromSpeech`). Allowed spoken names: 1–2 words, letters/spaces/hyphens, max 20 chars; adult/violent/insult/impersonation tokens are refused and not written. Successful kid set/clear inserts a `messages.role = "system"` Note in that thread (visible in parent History). Voice recap skips system notes. Firmware unchanged.
 - OTA: `GET /v1/firmware` (HMAC manifest) and `GET /v1/firmware.bin` (same device token). `PUT /v1/firmware` is the laptop publish path (`FIRMWARE_PUBLISH_SECRET`, header `X-Firmware-Version`).
 - Auth: `@convex-dev/auth` Password. Requires Convex env:
   - `SITE_URL=http://localhost:3000`

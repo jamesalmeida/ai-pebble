@@ -1,13 +1,21 @@
 "use node";
 
 import { internalAction } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import WebSocket from "ws";
+import {
+  CHILD_NAME_CHAT_TOOLS,
+  CHILD_NAME_VOICE_TOOLS,
+  childNameToolInstructions,
+  inferChildNameIntent,
+  toolResultMessage,
+} from "./childName";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
 const VOICE_MODEL = "grok-voice-latest";
-const VOICE_TIMEOUT_MS = 20_000;
+const VOICE_TIMEOUT_MS = 28_000;
 const APPEND_CHUNK = 3200;
 
 function apiKey(): string {
@@ -97,9 +105,27 @@ Give no medical, legal, or adult advice. If the topic is unsafe, tell them to as
 - Respond only in English.
 - If the input is empty, garbled, or clearly incomplete, ask a short clarification instead of guessing.
 
+## Name
+${childNameToolInstructions()}
+
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
 ALWAYS keep answers short enough to speak in a few seconds.`;
+}
+
+type NameToolHandler = (
+  toolName: string,
+  argsJson: string,
+) => Promise<Record<string, unknown>>;
+
+function parseToolNameArg(argsJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(argsJson || "{}");
+    const rec = asRecord(parsed);
+    return typeof rec?.name === "string" ? rec.name : "";
+  } catch {
+    return "";
+  }
 }
 
 type VoiceTurn = {
@@ -118,6 +144,7 @@ async function speechToSpeech(args: {
   pcm: Buffer;
   instructions: string;
   voiceId: string;
+  onFunctionCall?: NameToolHandler;
 }): Promise<VoiceTurn> {
   const url = `wss://api.x.ai/v1/realtime?model=${VOICE_MODEL}&reasoning.effort=none`;
   const started = Date.now();
@@ -133,6 +160,13 @@ async function speechToSpeech(args: {
     let settled = false;
     let startedTurn = false;
     let awaitingResponse = false;
+    let toolsInFlight = false;
+    let expectSpokenAfterTools = false;
+    const pendingCalls: Array<{
+      callId: string;
+      name: string;
+      arguments: string;
+    }> = [];
     const eventTypes: string[] = [];
 
     const timer = setTimeout(() => {
@@ -192,6 +226,7 @@ async function speechToSpeech(args: {
           instructions: args.instructions,
           reasoning: { effort: "none" },
           turn_detection: null,
+          tools: CHILD_NAME_VOICE_TOOLS,
           audio: {
             input: {
               format: { type: "audio/pcm", rate: SAMPLE_RATE },
@@ -258,13 +293,81 @@ async function speechToSpeech(args: {
           }
           break;
         }
+        case "response.function_call_arguments.done": {
+          const callId =
+            typeof event.call_id === "string" ? event.call_id : "";
+          const name = typeof event.name === "string" ? event.name : "";
+          const argumentsJson =
+            typeof event.arguments === "string" ? event.arguments : "{}";
+          if (callId && name) {
+            pendingCalls.push({ callId, name, arguments: argumentsJson });
+          }
+          break;
+        }
+        case "response.output_item.done": {
+          const item = asRecord(event.item);
+          if (item?.type === "function_call") {
+            const callId =
+              typeof item.call_id === "string" ? item.call_id : "";
+            const name = typeof item.name === "string" ? item.name : "";
+            const argumentsJson =
+              typeof item.arguments === "string" ? item.arguments : "{}";
+            if (
+              callId &&
+              name &&
+              !pendingCalls.some((c) => c.callId === callId)
+            ) {
+              pendingCalls.push({ callId, name, arguments: argumentsJson });
+            }
+          }
+          break;
+        }
         case "response.created":
           awaitingResponse = true;
           break;
         case "response.done":
+          if (toolsInFlight) break;
+          if (pendingCalls.length > 0 && args.onFunctionCall) {
+            const calls = pendingCalls.splice(0, pendingCalls.length);
+            toolsInFlight = true;
+            expectSpokenAfterTools = true;
+            audioChunks.length = 0;
+            reply = "";
+            void (async () => {
+              try {
+                for (const call of calls) {
+                  const result = await args.onFunctionCall!(
+                    call.name,
+                    call.arguments,
+                  );
+                  send({
+                    type: "conversation.item.create",
+                    item: {
+                      type: "function_call_output",
+                      call_id: call.callId,
+                      output: JSON.stringify(result),
+                    },
+                  });
+                }
+                awaitingResponse = true;
+                send({ type: "response.create" });
+              } catch (err) {
+                fail(
+                  err instanceof Error
+                    ? err
+                    : new Error("child name tool failed"),
+                );
+              } finally {
+                toolsInFlight = false;
+              }
+            })();
+            break;
+          }
           if (
             awaitingResponse &&
-            (audioChunks.length > 0 || reply.trim() || transcript.trim())
+            (audioChunks.length > 0 ||
+              reply.trim() ||
+              (!expectSpokenAfterTools && transcript.trim()))
           ) {
             succeed();
           }
@@ -312,35 +415,102 @@ async function ttsWav(text: string, voiceId: string): Promise<ArrayBuffer> {
   return await res.arrayBuffer();
 }
 
+const nameNoteReturn = v.union(v.string(), v.null());
+
+type ChildNameSpeechResult = {
+  ok: boolean;
+  childName: string;
+  note: string | null;
+  reason: string | null;
+};
+
+function nameToolAction(
+  toolName: string,
+  argsJson: string,
+): { action: "set" | "clear"; name: string | null } {
+  const rawName = parseToolNameArg(argsJson);
+  if (toolName === "clear_child_name" || !rawName.trim()) {
+    return { action: "clear", name: null };
+  }
+  return { action: "set", name: rawName };
+}
+
+function nameToolPayload(result: ChildNameSpeechResult): Record<string, unknown> {
+  return {
+    ok: result.ok,
+    childName: result.childName,
+    reason: result.reason,
+    message: toolResultMessage(result),
+  };
+}
+
 export const voiceTurn = internalAction({
   args: {
     wav: v.bytes(),
     systemPrompt: v.string(),
     history: historyValidator,
     voiceId: v.string(),
+    deviceId: v.id("devices"),
   },
   returns: v.object({
     transcript: v.string(),
     reply: v.string(),
     audio: v.bytes(),
+    nameNote: nameNoteReturn,
   }),
-  handler: async (_ctx, args) => {
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    transcript: string;
+    reply: string;
+    audio: ArrayBuffer;
+    nameNote: string | null;
+  }> => {
     const pcm = pcmFromWav(args.wav);
     if (pcm.length < 100) {
       throw new Error("empty pcm");
     }
+    let nameNote: string | null = null;
     const turn = await speechToSpeech({
       pcm,
       instructions: voiceInstructions(args.systemPrompt, args.history),
       voiceId: args.voiceId,
+      onFunctionCall: async (toolName, argsJson) => {
+        const call = nameToolAction(toolName, argsJson);
+        const result: ChildNameSpeechResult = await ctx.runMutation(
+          internal.deviceInternal.applyChildNameFromSpeech,
+          {
+            deviceId: args.deviceId,
+            action: call.action,
+            name: call.name,
+          },
+        );
+        if (result.ok && result.note) nameNote = result.note;
+        return nameToolPayload(result);
+      },
     });
     const transcript = turn.transcript || "I didn't catch that.";
+    if (!nameNote) {
+      const inferred = inferChildNameIntent(transcript);
+      if (inferred) {
+        const result = await ctx.runMutation(
+          internal.deviceInternal.applyChildNameFromSpeech,
+          {
+            deviceId: args.deviceId,
+            action: inferred.action,
+            name: inferred.action === "set" ? inferred.name : null,
+          },
+        );
+        if (result.ok && result.note) nameNote = result.note;
+      }
+    }
     const reply = turn.reply || "Hmm, I am not sure. Ask me again?";
     const audio =
       turn.pcm.length >= 100
         ? wavFromPcm(turn.pcm, SAMPLE_RATE)
         : await ttsWav(reply, args.voiceId);
-    return { transcript, reply, audio };
+    return { transcript, reply, audio, nameNote };
   },
 });
 
@@ -368,43 +538,122 @@ export const transcribe = internalAction({
   },
 });
 
+type ChatMessage = {
+  role: string;
+  content?: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type?: string;
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+};
+
 export const chat = internalAction({
   args: {
     systemPrompt: v.string(),
     history: historyValidator,
     userText: v.string(),
+    deviceId: v.id("devices"),
   },
-  returns: v.string(),
-  handler: async (_ctx, args) => {
-    const messages = [
-      { role: "system", content: args.systemPrompt },
+  returns: v.object({
+    reply: v.string(),
+    nameNote: nameNoteReturn,
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ reply: string; nameNote: string | null }> => {
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content: `${args.systemPrompt}\n${childNameToolInstructions()}`,
+      },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
         content: m.text,
       })),
       { role: "user", content: args.userText },
     ];
-    const res = await fetch(`${XAI}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey()}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "grok-4-fast-non-reasoning",
-        messages,
-        max_tokens: 120,
-        temperature: 0.7,
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Chat failed ${res.status}: ${await res.text()}`);
+    let nameNote: string | null = null;
+
+    for (let step = 0; step < 3; step++) {
+      const res = await fetch(`${XAI}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "grok-4-fast-non-reasoning",
+          messages,
+          tools: CHILD_NAME_CHAT_TOOLS,
+          tool_choice: "auto",
+          max_tokens: 120,
+          temperature: 0.7,
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(`Chat failed ${res.status}: ${await res.text()}`);
+      }
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: ChatMessage }>;
+      };
+      const message = json.choices?.[0]?.message;
+      const toolCalls = message?.tool_calls ?? [];
+      if (toolCalls.length > 0) {
+        messages.push({
+          role: "assistant",
+          content: message?.content ?? "",
+          tool_calls: toolCalls,
+        });
+        for (const call of toolCalls) {
+          const parsed = nameToolAction(
+            call.function.name,
+            call.function.arguments,
+          );
+          const result: ChildNameSpeechResult = await ctx.runMutation(
+            internal.deviceInternal.applyChildNameFromSpeech,
+            {
+              deviceId: args.deviceId,
+              action: parsed.action,
+              name: parsed.name,
+            },
+          );
+          if (result.ok && result.note) nameNote = result.note;
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: JSON.stringify(nameToolPayload(result)),
+          });
+        }
+        continue;
+      }
+      const text = (message?.content ?? "").trim();
+      return {
+        reply: text || "Hmm, I am not sure. Ask me again?",
+        nameNote,
+      };
     }
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+
+    if (!nameNote) {
+      const inferred = inferChildNameIntent(args.userText);
+      if (inferred) {
+        const result = await ctx.runMutation(
+          internal.deviceInternal.applyChildNameFromSpeech,
+          {
+            deviceId: args.deviceId,
+            action: inferred.action,
+            name: inferred.action === "set" ? inferred.name : null,
+          },
+        );
+        if (result.ok && result.note) nameNote = result.note;
+      }
+    }
+    return {
+      reply: "Hmm, I am not sure. Ask me again?",
+      nameNote,
     };
-    const text = (json.choices?.[0]?.message?.content ?? "").trim();
-    return text || "Hmm, I am not sure. Ask me again?";
   },
 });
 

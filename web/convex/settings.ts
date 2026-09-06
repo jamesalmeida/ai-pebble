@@ -1,9 +1,23 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { normalizeStoredChildName } from "./childName";
+
+const settingsDoc = v.object({
+  _id: v.id("settings"),
+  _creationTime: v.number(),
+  deviceId: v.id("devices"),
+  childName: v.string(),
+  systemPrompt: v.string(),
+  voiceId: v.string(),
+  paused: v.boolean(),
+  quietHoursStart: v.optional(v.string()),
+  quietHoursEnd: v.optional(v.string()),
+});
 
 export const getForDevice = query({
   args: { deviceId: v.id("devices") },
+  returns: v.union(settingsDoc, v.null()),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
@@ -26,6 +40,7 @@ export const update = mutation({
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
   },
+  returns: v.object({ childName: v.string() }),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not signed in");
@@ -38,13 +53,17 @@ export const update = mutation({
       .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
       .unique();
     if (!existing) throw new Error("Settings missing");
+    // Whitespace-only is a real clear — persist "" so the next utter
+    // does not keep injecting the previous name.
+    const childName = normalizeStoredChildName(args.childName);
     await ctx.db.patch(existing._id, {
-      childName: args.childName,
+      childName,
       systemPrompt: args.systemPrompt,
       voiceId: args.voiceId,
       paused: args.paused,
       quietHoursStart: args.quietHoursStart,
       quietHoursEnd: args.quietHoursEnd,
     });
+    return { childName };
   },
 });
