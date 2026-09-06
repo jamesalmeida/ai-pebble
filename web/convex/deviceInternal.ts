@@ -102,6 +102,81 @@ const flagSeverity = v.union(
   v.literal("high"),
 );
 
+export const persistUtterTurn = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    wantNew: v.boolean(),
+    userText: v.string(),
+    reply: v.string(),
+    nameNote: v.union(v.string(), v.null()),
+    flagged: v.optional(v.boolean()),
+    flagReason: v.optional(v.string()),
+    flagSeverity: v.optional(flagSeverity),
+  },
+  returns: v.id("threads"),
+  handler: async (ctx, args) => {
+    const latest = await ctx.db
+      .query("threads")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .order("desc")
+      .first();
+    let threadId = latest?._id;
+    if (!args.wantNew && latest) {
+      const last = await ctx.db
+        .query("messages")
+        .withIndex("by_thread", (q) => q.eq("threadId", latest._id))
+        .order("desc")
+        .first();
+      if (!last || utcDay(last.createdAt) !== utcDay(Date.now())) {
+        threadId = undefined;
+      }
+    } else {
+      threadId = undefined;
+    }
+    if (!threadId) {
+      threadId = await ctx.db.insert("threads", {
+        deviceId: args.deviceId,
+        startedAt: Date.now(),
+      });
+    }
+    const createdAt = Date.now();
+    const flagFields = args.flagged
+      ? {
+          flagged: true as const,
+          flagReason: args.flagReason,
+          flagSeverity: args.flagSeverity,
+          flaggedAt: createdAt,
+        }
+      : {};
+    await ctx.db.insert("messages", {
+      deviceId: args.deviceId,
+      threadId,
+      role: "user",
+      text: args.userText,
+      createdAt,
+      ...flagFields,
+    });
+    if (args.nameNote) {
+      await ctx.db.insert("messages", {
+        deviceId: args.deviceId,
+        threadId,
+        role: "system",
+        text: args.nameNote,
+        createdAt,
+      });
+    }
+    await ctx.db.insert("messages", {
+      deviceId: args.deviceId,
+      threadId,
+      role: "assistant",
+      text: args.reply,
+      createdAt,
+      ...flagFields,
+    });
+    return threadId;
+  },
+});
+
 export const appendMessage = internalMutation({
   args: {
     deviceId: v.id("devices"),

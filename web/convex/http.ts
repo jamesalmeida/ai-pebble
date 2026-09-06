@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
-import { httpAction } from "./_generated/server";
+import { httpAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { auth } from "./auth";
 import {
   firmwareHmacMessage,
@@ -11,6 +12,14 @@ import {
 import { childNameInstruction } from "./childName";
 import { resolveTurnFlag, withUnpauseAsk } from "./flag";
 import type { FlagHit } from "./flag";
+import {
+  FRAME,
+  UTTER_STREAM_CONTENT_TYPE,
+  encodeErrorFrame,
+  encodeFrame,
+  encodeMetaFrame,
+  wantsPebbleStream,
+} from "./utterStream";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -70,6 +79,19 @@ http.route({
         text: m.text,
       }),
     );
+
+    const stream = wantsPebbleStream(request.headers);
+    if (stream) {
+      return await streamUtter(ctx, {
+        wav,
+        deviceId: found.device._id,
+        wantNew,
+        systemPrompt,
+        history: prior,
+        voiceId: found.settings.voiceId,
+        autoPauseOnFlag,
+      });
+    }
 
     let userText = "";
     let reply = "";
@@ -157,41 +179,19 @@ http.route({
       }
     }
 
-    const threadId = await ctx.runMutation(
-      internal.deviceInternal.resolveThread,
-      {
-        deviceId: found.device._id,
-        wantNew,
-      },
-    );
-    const flagFields = flag
-      ? {
-          flagged: true as const,
-          flagReason: flag.reason,
-          flagSeverity: flag.severity,
-        }
-      : {};
-    await ctx.runMutation(internal.deviceInternal.appendMessage, {
+    await ctx.runMutation(internal.deviceInternal.persistUtterTurn, {
       deviceId: found.device._id,
-      threadId,
-      role: "user",
-      text: userText,
-      ...flagFields,
-    });
-    if (nameNote) {
-      await ctx.runMutation(internal.deviceInternal.appendMessage, {
-        deviceId: found.device._id,
-        threadId,
-        role: "system",
-        text: nameNote,
-      });
-    }
-    await ctx.runMutation(internal.deviceInternal.appendMessage, {
-      deviceId: found.device._id,
-      threadId,
-      role: "assistant",
-      text: reply,
-      ...flagFields,
+      wantNew,
+      userText,
+      reply,
+      nameNote,
+      ...(flag
+        ? {
+            flagged: true as const,
+            flagReason: flag.reason,
+            flagSeverity: flag.severity,
+          }
+        : {}),
     });
 
     return new Response(audio, {
@@ -204,6 +204,116 @@ http.route({
     });
   }),
 });
+
+const STREAM_POLL_MS = 20;
+const STREAM_TIMEOUT_MS = 40_000;
+
+async function streamUtter(
+  ctx: ActionCtx,
+  args: {
+    wav: ArrayBuffer;
+    deviceId: Id<"devices">;
+    wantNew: boolean;
+    systemPrompt: string;
+    history: Array<{ role: "user" | "assistant"; text: string }>;
+    voiceId: string;
+    autoPauseOnFlag: boolean;
+  },
+): Promise<Response> {
+  const requestId = crypto.randomUUID();
+  await ctx.runMutation(internal.utterStreamStore.open, { requestId });
+
+  const actionPromise = ctx.runAction(internal.xai.voiceTurnStream, {
+    requestId,
+    wav: args.wav,
+    systemPrompt: args.systemPrompt,
+    history: args.history,
+    voiceId: args.voiceId,
+    deviceId: args.deviceId,
+    autoPauseOnFlag: args.autoPauseOnFlag,
+    wantNew: args.wantNew,
+  });
+
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+
+  void (async () => {
+    let lastSeq = -1;
+    const started = Date.now();
+    try {
+      await writer.write(encodeMetaFrame());
+      let sawTerminal = false;
+      while (!sawTerminal) {
+        if (Date.now() - started > STREAM_TIMEOUT_MS) {
+          await writer.write(encodeErrorFrame("stream timed out"));
+          break;
+        }
+        const batch = await ctx.runQuery(internal.utterStreamStore.takeAfter, {
+          requestId,
+          afterSeq: lastSeq,
+        });
+        for (const frame of batch) {
+          lastSeq = frame.seq;
+          const payload = new Uint8Array(frame.payload);
+          await writer.write(encodeFrame(frame.type, payload));
+          if (frame.type === FRAME.END || frame.type === FRAME.ERROR) {
+            sawTerminal = true;
+          }
+        }
+        if (sawTerminal) break;
+        const status = await ctx.runQuery(internal.utterStreamStore.getStatus, {
+          requestId,
+        });
+        if (status?.status === "error" && batch.length === 0) {
+          await writer.write(
+            encodeErrorFrame(status.errorMessage || "stream failed"),
+          );
+          break;
+        }
+        if (status?.status === "done" && batch.length === 0) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, STREAM_POLL_MS));
+      }
+      try {
+        await actionPromise;
+      } catch (err) {
+        console.error("voiceTurnStream rejected", err);
+      }
+    } catch (err) {
+      console.error("utter stream pump failed", err);
+      try {
+        await writer.write(
+          encodeErrorFrame(
+            err instanceof Error ? err.message : "stream failed",
+          ),
+        );
+      } catch {
+        // writer may already be closed
+      }
+    } finally {
+      try {
+        await writer.close();
+      } catch {
+        // already closed
+      }
+      try {
+        await ctx.runMutation(internal.utterStreamStore.cleanup, { requestId });
+      } catch (err) {
+        console.error("utter stream cleanup failed", err);
+      }
+    }
+  })();
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "Content-Type": UTTER_STREAM_CONTENT_TYPE,
+      "X-Pebble-Stream": "1",
+      "Cache-Control": "no-store",
+    },
+  });
+}
 
 http.route({
   path: "/v1/health",

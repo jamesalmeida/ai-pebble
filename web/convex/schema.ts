@@ -60,4 +60,23 @@ export default defineSchema({
     storageId: v.id("_storage"),
     publishedAt: v.number(),
   }),
+
+  // Ephemeral /v1/utter stream glue (#21). HTTP action polls; Node S2S pushes.
+  // Cleaned up when the stream ends. Not parent History.
+  utterStreams: defineTable({
+    requestId: v.string(),
+    status: v.union(
+      v.literal("open"),
+      v.literal("done"),
+      v.literal("error"),
+    ),
+    errorMessage: v.optional(v.string()),
+  }).index("by_requestId", ["requestId"]),
+
+  utterStreamFrames: defineTable({
+    requestId: v.string(),
+    seq: v.number(),
+    type: v.number(),
+    payload: v.bytes(),
+  }).index("by_request_seq", ["requestId", "seq"]),
 });

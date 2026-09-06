@@ -1,0 +1,197 @@
+/** Framed /v1/utter stream (#21). Pure helpers — no Convex functions, no Node. */
+
+export const UTTER_STREAM_CONTENT_TYPE = "application/x-pebble-utter-v1";
+export const UTTER_STREAM_HEADER = "X-Pebble-Stream";
+export const UTTER_STREAM_HEADER_VALUE = "1";
+
+export const FRAME = {
+  META: 1,
+  USER_TRANSCRIPT: 2,
+  REPLY_DELTA: 3,
+  AUDIO: 4,
+  END: 5,
+  ERROR: 6,
+} as const;
+
+export type FrameType = (typeof FRAME)[keyof typeof FRAME];
+
+export const SAMPLE_RATE = 16000;
+export const AUDIO_FRAME_MAX = 4096;
+export const AUDIO_FLUSH_HOT = 2048;
+export const AUDIO_FLUSH_MIN = 1024;
+
+export type DecodedFrame = {
+  type: number;
+  payload: Uint8Array;
+};
+
+export function wantsPebbleStream(headers: Headers): boolean {
+  return headers.get(UTTER_STREAM_HEADER)?.trim() === UTTER_STREAM_HEADER_VALUE;
+}
+
+export function encodeFrame(type: number, payload: Uint8Array): Uint8Array {
+  if (!Number.isInteger(type) || type < 0 || type > 255) {
+    throw new Error("frame type must be a byte");
+  }
+  const out = new Uint8Array(5 + payload.length);
+  out[0] = type;
+  new DataView(out.buffer, out.byteOffset, out.byteLength).setUint32(
+    1,
+    payload.length,
+    false,
+  );
+  out.set(payload, 5);
+  return out;
+}
+
+export function decodeFrames(bytes: Uint8Array): {
+  frames: DecodedFrame[];
+  rest: Uint8Array;
+} {
+  const frames: DecodedFrame[] = [];
+  let offset = 0;
+  while (offset + 5 <= bytes.length) {
+    const type = bytes[offset] ?? 0;
+    const len = new DataView(
+      bytes.buffer,
+      bytes.byteOffset + offset + 1,
+      4,
+    ).getUint32(0, false);
+    if (offset + 5 + len > bytes.length) break;
+    frames.push({
+      type,
+      payload: bytes.subarray(offset + 5, offset + 5 + len),
+    });
+    offset += 5 + len;
+  }
+  return { frames, rest: bytes.subarray(offset) };
+}
+
+export function utf8Bytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+export function utf8String(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
+}
+
+export function encodeJsonFrame(type: number, value: unknown): Uint8Array {
+  return encodeFrame(type, utf8Bytes(JSON.stringify(value)));
+}
+
+export const STREAM_META = {
+  v: 1,
+  sampleRate: SAMPLE_RATE,
+  channels: 1,
+  encoding: "pcm_s16le",
+} as const;
+
+export function encodeMetaFrame(): Uint8Array {
+  return encodeJsonFrame(FRAME.META, STREAM_META);
+}
+
+export function encodeTextFrame(type: number, text: string): Uint8Array {
+  return encodeFrame(type, utf8Bytes(text));
+}
+
+export function encodeEndFrame(args: {
+  reply: string;
+  transcript: string;
+  ok?: boolean;
+}): Uint8Array {
+  return encodeJsonFrame(FRAME.END, {
+    reply: args.reply,
+    transcript: args.transcript,
+    ok: args.ok !== false,
+  });
+}
+
+export function encodeErrorFrame(message: string): Uint8Array {
+  return encodeJsonFrame(FRAME.ERROR, { message });
+}
+
+export function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(new ArrayBuffer(a.length + b.length));
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+export function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
+
+/** Coalesce PCM into AUDIO payloads: first flush ASAP, then ~1024–2048, max 4096. */
+export class AudioChunker {
+  #buf: Uint8Array = new Uint8Array(0);
+  #emitted = false;
+
+  push(pcm: Uint8Array): Uint8Array[] {
+    if (pcm.length === 0) return [];
+    this.#buf = concatBytes(this.#buf, pcm);
+    return this.#drain(false);
+  }
+
+  flush(): Uint8Array[] {
+    return this.#drain(true);
+  }
+
+  #drain(force: boolean): Uint8Array[] {
+    const out: Uint8Array[] = [];
+    if (!this.#emitted && this.#buf.length > 0) {
+      out.push(this.#shift(Math.min(this.#buf.length, AUDIO_FRAME_MAX)));
+      this.#emitted = true;
+    }
+    while (this.#buf.length >= AUDIO_FRAME_MAX) {
+      out.push(this.#shift(AUDIO_FRAME_MAX));
+    }
+    while (this.#buf.length >= AUDIO_FLUSH_MIN) {
+      out.push(this.#shift(Math.min(this.#buf.length, AUDIO_FLUSH_HOT)));
+    }
+    if (force && this.#buf.length > 0) {
+      while (this.#buf.length > 0) {
+        out.push(this.#shift(Math.min(this.#buf.length, AUDIO_FRAME_MAX)));
+      }
+    }
+    return out;
+  }
+
+  #shift(n: number): Uint8Array {
+    const chunk = this.#buf.subarray(0, n);
+    const copy = new Uint8Array(new ArrayBuffer(chunk.length));
+    copy.set(chunk);
+    this.#buf = this.#buf.subarray(n);
+    return copy;
+  }
+}
+
+export function pcmFromWavBytes(wav: ArrayBuffer): Uint8Array {
+  const bytes = new Uint8Array(wav);
+  if (bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF") {
+    let offset = 12;
+    while (offset + 8 <= bytes.length) {
+      const id = ascii(bytes, offset, 4);
+      const size = new DataView(
+        bytes.buffer,
+        bytes.byteOffset + offset + 4,
+        4,
+      ).getUint32(0, true);
+      if (id === "data") {
+        const end =
+          size === 0xffffffff || size === 0x7fffffff
+            ? bytes.length
+            : Math.min(bytes.length, offset + 8 + size);
+        return bytes.subarray(offset + 8, end);
+      }
+      offset += 8 + size + (size % 2);
+    }
+  }
+  return bytes;
+}
+
+function ascii(bytes: Uint8Array, start: number, len: number): string {
+  return String.fromCharCode(...bytes.subarray(start, start + len));
+}
