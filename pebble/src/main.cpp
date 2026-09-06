@@ -45,6 +45,7 @@ Arduino_Canvas *gfx = new Arduino_Canvas(
     LCD_WIDTH, LCD_HEIGHT, panel, 0, 0, 0);
 
 static uint8_t gRot = 1; // default 90° CW so BOOT/PWR sit at the top when reading
+static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
 
 static void present() { gfx->flush(); }
 
@@ -316,7 +317,8 @@ static const int16_t kSetRowH = 40;
 static const int16_t kSetBackY = 140;
 static const int16_t kSetWifiY = 188;
 static const int16_t kSetRotY = 236;
-static const int16_t kSetFwY = 284;
+static const int16_t kSetMuteY = 284;
+static const int16_t kSetFwY = 332;
 
 static void drawSettingRow(int16_t y, const char *left, const char *right) {
   fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
@@ -369,6 +371,7 @@ static void showSettings() {
   drawSettingRow(kSetBackY, "back", "pwr");
   drawSettingRow(kSetWifiY, "wifi", wifi);
   drawSettingRow(kSetRotY, "rotate", deg);
+  drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
   drawSettingRow(kSetFwY, "fw", fw);
   present();
   gScreen = Screen::Settings;
@@ -454,6 +457,7 @@ static void goIdle() {
 }
 
 static void persistRot() { prefs.putUChar("rot", gRot); }
+static void persistMute() { prefs.putBool("mute", gMute); }
 
 static void applyRot() {
   stopOrb();
@@ -499,6 +503,13 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     gfx->setRotation(gRot);
     showSettings();
     Serial.printf("OK rot %d tap\n", gRot);
+    return;
+  }
+  if (inSettingRow(x, y, kSetMuteY)) {
+    gMute = !gMute;
+    persistMute();
+    showSettings();
+    Serial.printf("OK mute %d tap\n", gMute ? 1 : 0);
     return;
   }
   if (inSettingRow(x, y, kSetWifiY) || inSettingRow(x, y, kSetFwY)) {
@@ -626,6 +637,7 @@ void loadConfig() {
   gRot = prefs.isKey("rot") ? prefs.getUChar("rot", 1) : 1;
   if (gRot > 3) gRot = 1;
   if (!prefs.isKey("rot")) prefs.putUChar("rot", gRot);
+  gMute = prefs.isKey("mute") ? prefs.getBool("mute", false) : false;
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -978,7 +990,8 @@ bool pollProvisionLine() {
   line.trim();
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
-    Serial.printf("OK fw %d %s rot %d\n", FW_VERSION, p ? p->label : "?", gRot);
+    Serial.printf("OK fw %d %s rot %d mute %d\n", FW_VERSION,
+                  p ? p->label : "?", gRot, gMute ? 1 : 0);
     return false;
   }
   if (line == "ROT") {
@@ -1358,13 +1371,14 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
   }
 
   String req;
-  req.reserve(256 + gToken.length());
+  req.reserve(288 + gToken.length());
   req += "POST /v1/utter HTTP/1.1\r\nHost: ";
   req += host;
   req += "\r\nAuthorization: Bearer ";
   req += gToken;
   req += "\r\nContent-Type: audio/wav\r\nX-Thread: ";
   req += newThread ? "new" : "continue";
+  if (gMute) req += "\r\nX-Pebble-Mute: 1";
   req += "\r\nContent-Length: ";
   req += String(len);
   req += "\r\nConnection: close\r\n\r\n";
@@ -1605,7 +1619,7 @@ void loop() {
     return;
   }
   showLastReply();
-  playWav(reply, replyLen);
+  if (!gMute) playWav(reply, replyLen);
   free(reply);
   discardPwrEvents();
 }

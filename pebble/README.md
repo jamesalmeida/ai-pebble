@@ -2,7 +2,7 @@
 
 Arduino / PlatformIO firmware for the Waveshare **ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to record. Release to POST a WAV to Convex (`/v1/utter`). On success, show the assistant reply and play the WAV immediately — do not paint the kid’s question. The last reply stays on screen; tap idle / tap back; hold to talk again. During Thinking, any BOOT press cancels that in-flight send (no reply plays; a History row may still appear if Convex already finished). Cancel must not reboot — the watch task only sets a flag; the HTTP task tears down the socket. **PWR short tap** opens settings; tap the **rotate** row on the glass to cycle orientation (same NVS `rot` as serial `ROT`). Tap back / empty chrome or PWR again to leave. Wi-Fi and fw rows are labels. **PWR long hold** (~4 s) is still AXP2101 power-off.
+Hold **BOOT** to record. Release to POST a WAV to Convex (`/v1/utter`). On success, show the assistant reply and play the WAV immediately — do not paint the kid’s question. The last reply stays on screen; tap idle / tap back; hold to talk again. During Thinking, any BOOT press cancels that in-flight send (no reply plays; a History row may still appear if Convex already finished). Cancel must not reboot — the watch task only sets a flag; the HTTP task tears down the socket. **PWR short tap** opens settings; tap the **rotate** row on the glass to cycle orientation (same NVS `rot` as serial `ROT`). Tap **mute** to toggle speaker-off (NVS `mute`; reply text still shows, no I2S). Tap back / empty chrome or PWR again to leave. Wi-Fi and fw rows are labels. **PWR long hold** (~4 s) is still AXP2101 power-off.
 
 ## Setup
 
