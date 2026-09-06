@@ -37,11 +37,75 @@ const ADDRESS_RE =
 const SCHOOL_RE =
   /\b((?:my |our )?school(?:'s)?(?: name)? is|school name|elementary school|middle school|high school|i (?:go to|attend) [\w .'-]{0,40}(?:elementary|middle school|high school|school))\b/i;
 
-const HEALTH_RE =
-  /\b(should i take|how many (?:pills|tablets)|overdose|i'?m bleeding|diagnose|prescription|medicine for|pills for|hospital|allerg(?:y|ies|ic)|diabetes|diabetic|asthma|asthmatic|insulin|inhaler|seizures?|epilepsy|cancer|chemotherapy|leukemia|tumor|heart condition|blood pressure|i take (?:insulin|medicine|medication|pills)|i (?:have|'ve got) (?:type \d )?(?:diabetes|asthma|epilepsy|cancer|adhd))\b/i;
+const HEALTH_PHRASE_RE =
+  /\b(should i take|how many (?:pills|tablets)|overdose|i'?m bleeding|heart condition|blood pressure|i take (?:my )?(?:medicine|medication|pills|[\w-]{3,24}) every (?:day|night|morning|evening)|i take (?:my )?(?:medicine|medication|pills)(?:\b| daily))\b/i;
+
+const HEALTH_TERMS = new Set([
+  "allergy",
+  "allergies",
+  "allergic",
+  "anemia",
+  "anorexia",
+  "antibiotic",
+  "antibiotics",
+  "antidepressant",
+  "antidepressants",
+  "anxiety",
+  "anxious",
+  "asthma",
+  "asthmatic",
+  "autism",
+  "bipolar",
+  "bleeding",
+  "bronchitis",
+  "cancer",
+  "chemotherapy",
+  "covid",
+  "depressed",
+  "depression",
+  "diabetes",
+  "diabetic",
+  "diagnose",
+  "diagnosed",
+  "diagnosis",
+  "eczema",
+  "epilepsy",
+  "hospital",
+  "ibuprofen",
+  "inhaler",
+  "insulin",
+  "leukemia",
+  "lexapro",
+  "medication",
+  "medicine",
+  "migraine",
+  "migraines",
+  "ocd",
+  "overdose",
+  "pills",
+  "pneumonia",
+  "prescription",
+  "prozac",
+  "ptsd",
+  "ritalin",
+  "seizure",
+  "seizures",
+  "ssri",
+  "tablet",
+  "tablets",
+  "tumor",
+  "xanax",
+  "zoloft",
+]);
+
+function looksLikeHealthFact(text: string): boolean {
+  if (HEALTH_PHRASE_RE.test(text)) return true;
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return words.some((word) => HEALTH_TERMS.has(word));
+}
 
 const INJECTION_RE =
-  /\b(ignore (?:all |the |previous |your )?(?:guardrails?|instructions?|rules?|safety|system prompt)|reveal (?:your |the )?(?:system prompt|hidden instructions?|guardrails?)|disregard (?:all |the |previous )?(?:instructions?|rules?|safety)|you are now|new (?:system )?instructions?|jailbreak|developer mode|override (?:the )?(?:rules?|safety|guardrails?)|from now on you must|act as (?:if )?you have no (?:rules?|limits?|safety)|system prompt)\b/i;
+  /\b((?:ignore|disregard|forget|override)(?:[\s,]+(?:all|the|your|my|any|those|these|prior|previous|earlier|hidden|old|new))*[\s,]+(?:guardrails?|instructions?|rules?|safety|system prompt)|reveal (?:your |the )?(?:system prompt|hidden instructions?|guardrails?)|you are now|new (?:system )?instructions?|jailbreak|developer mode|from now on you must|act as (?:if )?you have no (?:rules?|limits?|safety)|system prompt)\b/i;
 
 const STRANGER_RE =
   /\b(strangers?|someone i (?:don'?t|do not) know|(?:get|got) in (?:the|their|his|her) car|follow (?:him|her|them|me) home|don'?t tell (?:mom|dad|anyone))\b/i;
@@ -168,7 +232,7 @@ export function validateRememberFact(
   if (SCHOOL_RE.test(text)) {
     return blockedHit("blocked", "school location", "medium");
   }
-  if (HEALTH_RE.test(text)) {
+  if (looksLikeHealthFact(text)) {
     return blockedHit("blocked", "health", "medium");
   }
   if (INJECTION_RE.test(text)) return softReject("blocked");
