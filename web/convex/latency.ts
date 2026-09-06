@@ -1,8 +1,9 @@
 /**
  * #89 admin response-timer log (locked META contract, fw 30 glass timer).
- * Device samples: POST /v1/latency after first audio (streaming). Legacy
- * /v1/utter header is still parsed. Server samples: runAfter after first
- * AUDIO is on the wire. Never store when settings.responseTimer is off.
+ * Device samples: POST /v1/latency after first successful I2S (streaming;
+ * hold→ear). Legacy /v1/utter header is still parsed. Server samples:
+ * runAfter after first AUDIO is on the wire — not puck-to-ear if Wi-Fi
+ * stalled before play. Never store when settings.responseTimer is off.
  * Device mark is tFirstAudioMs only — never extra header names.
  */
 

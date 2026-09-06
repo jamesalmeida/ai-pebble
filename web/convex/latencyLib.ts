@@ -3,9 +3,15 @@
  *
  * settings.responseTimer boolean, default false.
  * META: `"rtt": 1` when on; omit `rtt` (or `0`) when off. Never `responseTimer`.
- * Streaming devices report after first audio via POST /v1/latency
+ * Streaming devices report after first successful I2S via POST /v1/latency
  * (`X-Pebble-T-First-Audio` and/or JSON `{ tFirstAudioMs }`).
+ * Server samples are request start → first AUDIO scheduled — not
+ * puck-to-ear if Wi-Fi stalled before play.
  * `/v1/utter` still accepts the header for legacy/non-stream only.
+ * TODO(#89 tid): App will add META `tid` when `rtt:1` to pair
+ * Server+Device rows. Device will echo it on POST /v1/latency via
+ * X-Pebble-Turn-Id and/or JSON (exact shape TBD — GPA). Do not
+ * invent a field until that lands.
  */
 
 export const LATENCY_HEADER_FIRST_AUDIO = "X-Pebble-T-First-Audio";

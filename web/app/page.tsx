@@ -867,8 +867,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show time-to-first-audio. After first audio the device
-              reports{" "}
+              puck can show hold-to-talk → first I2S (what the kid hears). After
+              that I2S the device reports{" "}
               <span className="font-mono text-zinc-400">POST /v1/latency</span>{" "}
               (
               <span className="font-mono text-zinc-400">
@@ -1481,11 +1481,13 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
         <p className="mt-1 text-xs text-zinc-500">
           Debug samples for this pebble.{" "}
           <span className="text-zinc-400">Device</span> is{" "}
-          <span className="font-mono">POST /v1/latency</span> after first audio
-          (<span className="font-mono">X-Pebble-T-First-Audio</span> /{" "}
+          <span className="font-mono">POST /v1/latency</span> after the first
+          successful I2S write (hold→ear;{" "}
+          <span className="font-mono">X-Pebble-T-First-Audio</span> /{" "}
           <span className="font-mono">tFirstAudioMs</span>).{" "}
           <span className="text-zinc-400">Server</span> is Convex request start
-          → first AUDIO frame scheduled. Off the audio path — no poll.
+          → first AUDIO frame scheduled — not puck-to-ear if Wi-Fi stalled
+          before play. Off the audio path — no poll.
         </p>
       </div>
       {samples === undefined ? (
