@@ -216,6 +216,17 @@ static volatile bool gBatWarn = false;
 static volatile bool gBatCrit = false;
 static uint32_t gCritGraceUntil = 0;
 static void drawLowWarnChrome();
+// #89 puck half — META `rtt` 1 paints an on-glass timer from
+// hold-to-talk start until first I2S / AUDIO. 0 / absent = off.
+// Cached from the last META so listen/think of the next turn can
+// paint before this turn's META. No NVS. App owns the desk toggle.
+static volatile bool gRtt = false;
+static volatile uint32_t gRttStartMs = 0;
+static volatile uint32_t gRttHoldMs = 0;
+static volatile uint32_t gRttLastMs = 0;
+static void drawRttChrome();
+static void startRttClock();
+static void stopRttClock();
 
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
 // Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
@@ -258,6 +269,7 @@ static void drawListeningFrame(uint32_t ms) {
     beadRing(232, 232, r < 20 ? 20 : r, 18, 12, gfx->color565(40, v, 255));
   }
   fillEvenDisc(232, 232, 12, gfx->color565(255, 255, 255));
+  drawRttChrome();
   present();
 }
 
@@ -273,6 +285,7 @@ static void drawThinkingFrame(uint32_t ms) {
     fillEvenDisc(x, y, 16, gfx->color565(255, 170, 40));
   }
   fillEvenDisc(232, 232, 8, gfx->color565(255, 220, 120));
+  drawRttChrome();
   present();
 }
 
@@ -339,10 +352,27 @@ static void wakeWifiOn() {
   if (!gWifiSleeping) return;
   gWifiSleeping = false;
   if (gWifiN <= 0) return;
-  // Off the utter path: begin only. postUtterance already handles
-  // WL_DISCONNECTED (wifi?/net?). Do not scan or wait here.
+  // Off the utter path: begin only. Do not scan or wait here.
+  // postUtterance waits briefly for WL_CONNECTED (fw 30 / #88).
   WiFi.mode(WIFI_STA);
   WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
+}
+
+// Kick a join if sleep dropped the radio. Non-blocking. Overlaps
+// hold-to-talk so the POST wait is usually already done.
+static void kickWifiJoin() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  if (gWifiN <= 0) return;
+  if (gWifiSleeping) {
+    wakeWifiOn();
+    return;
+  }
+  if (WiFi.getMode() == WIFI_OFF) {
+    WiFi.setSleep(false);
+    WiFi.setAutoReconnect(true);
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
+  }
 }
 
 static void ensureAwake() {
@@ -508,6 +538,51 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
   gfx->getTextBounds(s, 0, 0, &x1, &y1, &tw, &th);
   gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, y & ~1);
   gfx->print(s);
+}
+
+// #89 — listen/think only (core 0 orb). Flag check is free when off.
+static const int16_t kRttPillX = 158;
+static const int16_t kRttPillY = 368;
+static const int16_t kRttPillW = 150;
+static const int16_t kRttPillH = 36;
+static_assert((kRttPillX & 1) == 0 && (kRttPillY & 1) == 0 &&
+                  (kRttPillW & 1) == 0 && (kRttPillH & 1) == 0,
+              "rtt chrome must be even");
+
+static void drawRttChrome() {
+  if (!gRtt || !gRttStartMs) return;
+  uint32_t elapsed = gRttHoldMs;
+  if (!elapsed) {
+    const uint32_t now = millis();
+    elapsed = now >= gRttStartMs ? now - gRttStartMs : 0;
+  }
+  char buf[12];
+  const uint32_t tenths = elapsed / 100;
+  snprintf(buf, sizeof(buf), "%lu.%lus", (unsigned long)(tenths / 10),
+           (unsigned long)(tenths % 10));
+  fillEvenPill(kRttPillX, kRttPillY, kRttPillW, kRttPillH, RGB565_BLACK);
+  drawCentered(buf, 374, 3, gfx->color565(240, 240, 240));
+}
+
+static void startRttClock() {
+  gRttStartMs = millis();
+  gRttHoldMs = 0;
+}
+
+static void stopRttClock() {
+  if (!gRttStartMs) return;
+  if (!gRttHoldMs) {
+    const uint32_t now = millis();
+    gRttHoldMs = now >= gRttStartMs ? now - gRttStartMs : 0;
+    gRttLastMs = gRttHoldMs;
+    if (gRtt) Serial.printf("utter rtt %lu\n", (unsigned long)gRttLastMs);
+  }
+  gRttStartMs = 0;
+}
+
+static void clearRttClock() {
+  gRttStartMs = 0;
+  gRttHoldMs = 0;
 }
 
 static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
@@ -2314,6 +2389,7 @@ static bool showTransport() { return showStopBtn() || showReplayBtn(); }
 static void endTurnAudio() {
   gAudioPlaying = false;
   gTurnLive = false;
+  stopRttClock();
 }
 
 static void pushSpeechLine(const String &line) {
@@ -2775,6 +2851,12 @@ static void applyMetaLevels(const String &json) {
       Serial.printf("utter meta vol %d\n", (int)gVol);
     }
   }
+  // #89 puck: `rtt` 1 = on-glass timer. 0 / absent = off (App owns
+  // the desk toggle). No extra network. Do not stall AUDIO.
+  long rtt = 0;
+  const bool on = jsonLong(json, "rtt", &rtt) && rtt != 0;
+  if (on != gRtt) Serial.printf("utter meta rtt %d\n", on ? 1 : 0);
+  gRtt = on;
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -3617,6 +3699,15 @@ static const uint32_t kTextFrameMax = 8192;
 static const size_t kReplyMax = 4096;
 // First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
 static const size_t kPaintAfterPcm = 3200;
+// fw 30 / #88: do not start I2S on the first AUDIO packet.
+// Replay is smooth because it drains a complete PSRAM keep. Live
+// stream used to write the first ~1–4 KiB immediately; if the next
+// HTTP frame is late (post-WIFI_OFF join, TLS, Convex ~20 ms table
+// poll) the DMA underruns and the reply stutters. Accumulate
+// ~200 ms @ 16 kHz s16le, then start. END / mute flush whatever is
+// queued. Karaoke firstPcmMs starts when I2S starts, not on the
+// first packet. Prefer this over starting early and glitching.
+static const size_t kPlayPrebuf = 6400;
 // fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
 // coalesce type=3 (each xAI transcript.delta is its own frame) but a
 // hot stream never goes idle, so firmware painted late sentence blobs.
@@ -3920,7 +4011,10 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
   gStopPlay = false;
   gAudioPlaying = !gMute;
   showLastReply();
-  if (!gMute) playWav(buf, got);
+  if (!gMute) {
+    stopRttClock();
+    playWav(buf, got);
+  }
   endTurnAudio();
   size_t off = 0;
   if (got > 44 && memcmp(buf, "RIFF", 4) == 0) off = 44;
@@ -3942,6 +4036,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
   size_t pcmWritten = 0;
   uint32_t firstPcmMs = 0;
   bool ended = false;
+  bool playStarted = false;
   uint32_t lastPaint = 0;
   const unsigned long t0 = millis();
 
@@ -4002,29 +4097,38 @@ static UtterStatus readUtterStream(UtterBody *b) {
     } else if (type == kFrmDelta) {
       appendDelta(&live, pay, take);
     } else if (type == kFrmAudio) {
-      // Start I2S on the first PCM chunk. Poll latency may precede this;
-      // never wait on REPLY_DELTA / END / gfx before writing.
-      const bool firstAudio = (pcmWritten == 0 && take);
-      if (firstAudio) {
-        firstPcmMs = millis();
-        gTurnLive = true;
-        gStopPlay = false;
-        gAudioPlaying = !gMute;
-        gScreen = Screen::Reply;
-        resetReplyTouch();
-        Serial.printf("utter audio first %u\n", (unsigned)take);
-      }
+      // fw 30 / #88: queue into the pending keep until kPlayPrebuf,
+      // then start I2S. First packet alone is ~32–128 ms — not enough
+      // DMA cushion when the next frame is late. Never wait on
+      // REPLY_DELTA / END / gfx before the first real write.
       appendPendPcm(pay, take);
-      playPcm(pay, take);
-      pcmWritten += take;
-      // gfx after the first i2s.write — never invert that order.
-      if (firstAudio) {
-        if (live.length()) {
-          paintLiveReply(live);
-        } else {
-          wrapSpeech("", "");
-          paintSpeech(true, true);
+      if (!playStarted) {
+        // Keep-alloc fail: start on this frame so we still speak.
+        const size_t queued = gPendPcmLen ? gPendPcmLen : take;
+        if (queued >= kPlayPrebuf || !gPendPcm) {
+          playStarted = true;
+          firstPcmMs = millis();
+          gTurnLive = true;
+          gStopPlay = false;
+          gAudioPlaying = !gMute;
+          gScreen = Screen::Reply;
+          resetReplyTouch();
+          stopRttClock();
+          Serial.printf("utter audio first %u\n", (unsigned)queued);
+          if (gPendPcmLen) playPcm(gPendPcm, gPendPcmLen);
+          else playPcm(pay, take);
+          pcmWritten = queued;
+          // gfx after the first i2s.write — never invert that order.
+          if (live.length()) {
+            paintLiveReply(live);
+          } else {
+            wrapSpeech("", "");
+            paintSpeech(true, true);
+          }
         }
+      } else {
+        playPcm(pay, take);
+        pcmWritten += take;
       }
     } else if (type == kFrmEnd) {
       String json;
@@ -4038,6 +4142,26 @@ static UtterStatus readUtterStream(UtterBody *b) {
       }
       gLastReply = live;
       ended = true;
+      if (!playStarted && gPendPcmLen) {
+        // Short reply / mute-with-AUDIO: flush whatever we queued.
+        playStarted = true;
+        firstPcmMs = millis();
+        gTurnLive = true;
+        gStopPlay = false;
+        gAudioPlaying = !gMute;
+        gScreen = Screen::Reply;
+        resetReplyTouch();
+        stopRttClock();
+        Serial.printf("utter audio first %u\n", (unsigned)gPendPcmLen);
+        playPcm(gPendPcm, gPendPcmLen);
+        pcmWritten = gPendPcmLen;
+      }
+      // TODO #89 (App): no post-utter HTTP exists. This POST already
+      // closed (WAV sent before first AUDIO), so we cannot attach
+      // X-Pebble-T-First-Audio to the same request. Do not invent a
+      // follow-up poll. Serial logs `utter rtt N` when the toggle is
+      // on. When App defines an END ack or next-utter field, send
+      // gRttLastMs there.
       commitPendPcm();
       endTurnAudio();
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
@@ -4082,10 +4206,36 @@ static UtterStatus readUtterStream(UtterBody *b) {
   return UtterStatus::Ok;
 }
 
+// fw 30 / #88: after WIFI_OFF sleep, wake only begin()s. A short
+// hold can finish before WL_CONNECTED; TLS then races the join
+// (slow TTFB + jittery first AUDIO). Wait here — thinking orb is
+// already up; record is done. Already-associated is a no-op.
+static const uint32_t kWifiReadyMs = 5000;
+
+static bool waitWifiReady(uint32_t ms) {
+  kickWifiJoin();
+  if (WiFi.status() == WL_CONNECTED) return true;
+  Serial.println("wifi wait");
+  const uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < ms) {
+    if (gCancelUtter) return false;
+    delay(20);
+  }
+  const bool ok = WiFi.status() == WL_CONNECTED;
+  Serial.printf("wifi ready %d %lu\n", ok ? 1 : 0,
+                (unsigned long)(millis() - t0));
+  return ok;
+}
+
 static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread) {
   if (gCancelUtter) {
     utterTeardown();
     return UtterStatus::Canceled;
+  }
+
+  if (!waitWifiReady(kWifiReadyMs)) {
+    utterTeardown();
+    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
 
   const String host = utterHost();
@@ -4362,6 +4512,8 @@ void loop() {
     return;
   }
   startOrb(OrbMode::Listening);
+  startRttClock();
+  kickWifiJoin();
   size_t samples = 0;
   uint8_t chunk[1024];
   while (digitalRead(BOOT_PIN) == LOW && samples < MAX_SAMPLES) {
@@ -4372,6 +4524,7 @@ void loop() {
     samples += add;
   }
   if (samples < SAMPLE_RATE / 4) {
+    clearRttClock();
     discardPwrEvents();
     if (gLastReply.length()) {
       showLastReply();
