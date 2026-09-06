@@ -23,8 +23,12 @@ export default defineSchema({
     voiceId: v.string(),
     paused: v.boolean(),
     autoPauseOnFlag: v.optional(v.boolean()),
+    // #54 quiet hours / bedtime. Wall-clock HH:MM in quietHoursTimeZone (IANA).
+    // Unset / enabled≠true → off. Does not write `paused`. Convex 423 only.
+    quietHoursEnabled: v.optional(v.boolean()),
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
+    quietHoursTimeZone: v.optional(v.string()),
     // #58 parent desk + META. Unset → firmware NVS defaults (70 / 80).
     brightness: v.optional(v.number()),
     volume: v.optional(v.number()),

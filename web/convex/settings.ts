@@ -4,6 +4,7 @@ import { mutation, query } from "./_generated/server";
 import { normalizeStoredAssistantName } from "./assistantName";
 import { normalizeStoredChildName } from "./childName";
 import { clampBrightness, clampVolume } from "./deviceLevels";
+import { normalizeQuietHoursInput } from "./quietHours";
 
 const settingsDoc = v.object({
   _id: v.id("settings"),
@@ -15,8 +16,10 @@ const settingsDoc = v.object({
   voiceId: v.string(),
   paused: v.boolean(),
   autoPauseOnFlag: v.optional(v.boolean()),
+  quietHoursEnabled: v.optional(v.boolean()),
   quietHoursStart: v.optional(v.string()),
   quietHoursEnd: v.optional(v.string()),
+  quietHoursTimeZone: v.optional(v.string()),
   brightness: v.optional(v.number()),
   volume: v.optional(v.number()),
 });
@@ -45,8 +48,10 @@ export const update = mutation({
     voiceId: v.string(),
     paused: v.boolean(),
     autoPauseOnFlag: v.optional(v.boolean()),
+    quietHoursEnabled: v.optional(v.boolean()),
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
+    quietHoursTimeZone: v.optional(v.string()),
     brightness: v.optional(v.number()),
     volume: v.optional(v.number()),
   },
@@ -78,6 +83,24 @@ export const update = mutation({
     const volume = clampVolume(
       args.volume !== undefined ? args.volume : existing.volume,
     );
+    const quietHours = normalizeQuietHoursInput({
+      enabled:
+        args.quietHoursEnabled !== undefined
+          ? args.quietHoursEnabled
+          : existing.quietHoursEnabled === true,
+      start:
+        args.quietHoursStart !== undefined
+          ? args.quietHoursStart
+          : existing.quietHoursStart,
+      end:
+        args.quietHoursEnd !== undefined
+          ? args.quietHoursEnd
+          : existing.quietHoursEnd,
+      timeZone:
+        args.quietHoursTimeZone !== undefined
+          ? args.quietHoursTimeZone
+          : existing.quietHoursTimeZone,
+    });
     await ctx.db.patch(existing._id, {
       childName,
       assistantName,
@@ -85,8 +108,10 @@ export const update = mutation({
       voiceId: args.voiceId,
       paused: args.paused,
       autoPauseOnFlag: args.autoPauseOnFlag ?? existing.autoPauseOnFlag ?? false,
-      quietHoursStart: args.quietHoursStart,
-      quietHoursEnd: args.quietHoursEnd,
+      quietHoursEnabled: quietHours.quietHoursEnabled,
+      quietHoursStart: quietHours.quietHoursStart,
+      quietHoursEnd: quietHours.quietHoursEnd,
+      quietHoursTimeZone: quietHours.quietHoursTimeZone,
       brightness,
       volume,
     });

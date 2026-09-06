@@ -16,6 +16,11 @@ import {
   stepBrightness,
   stepVolume,
 } from "../convex/deviceLevels";
+import {
+  DEFAULT_QUIET_HOURS_END,
+  DEFAULT_QUIET_HOURS_START,
+  browserTimeZone,
+} from "../convex/quietHours";
 
 type SettingsDraft = {
   childName: string;
@@ -24,6 +29,10 @@ type SettingsDraft = {
   voiceId: string;
   paused: boolean;
   autoPauseOnFlag: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  quietHoursTimeZone: string;
   brightness: number;
   volume: number;
 };
@@ -81,7 +90,7 @@ export default function Home() {
             ) : null}
           </h1>
           <p className="mt-1 text-zinc-400">
-            Transcripts, pause, memories, and the voice your kid hears.
+            Transcripts, pause, bedtime, memories, and the voice your kid hears.
           </p>
         </div>
         <button
@@ -466,6 +475,11 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const markFlagsSeen = useMutation(api.messages.markFlagsSeen);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [deskTimeZone, setDeskTimeZone] = useState("");
+
+  useEffect(() => {
+    setDeskTimeZone(browserTimeZone());
+  }, []);
 
   useEffect(() => {
     setDraft(null);
@@ -488,6 +502,10 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       voiceId: settings.voiceId,
       paused: settings.paused,
       autoPauseOnFlag: settings.autoPauseOnFlag === true,
+      quietHoursEnabled: settings.quietHoursEnabled === true,
+      quietHoursStart: settings.quietHoursStart ?? "",
+      quietHoursEnd: settings.quietHoursEnd ?? "",
+      quietHoursTimeZone: settings.quietHoursTimeZone ?? "",
       brightness: clampBrightness(settings.brightness),
       volume: clampVolume(settings.volume),
     };
@@ -502,6 +520,10 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       draft.voiceId !== settings.voiceId ||
       draft.paused !== settings.paused ||
       draft.autoPauseOnFlag !== (settings.autoPauseOnFlag === true) ||
+      draft.quietHoursEnabled !== (settings.quietHoursEnabled === true) ||
+      draft.quietHoursStart !== (settings.quietHoursStart ?? "") ||
+      draft.quietHoursEnd !== (settings.quietHoursEnd ?? "") ||
+      draft.quietHoursTimeZone !== (settings.quietHoursTimeZone ?? "") ||
       draft.brightness !== clampBrightness(settings.brightness) ||
       draft.volume !== clampVolume(settings.volume)
     );
@@ -643,6 +665,93 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             </span>
           </span>
         </label>
+        <div className="mt-4">
+          <label className="flex items-start gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={form.quietHoursEnabled}
+              onChange={(e) => {
+                const on = e.target.checked;
+                edit({
+                  ...form,
+                  quietHoursEnabled: on,
+                  quietHoursStart:
+                    form.quietHoursStart || DEFAULT_QUIET_HOURS_START,
+                  quietHoursEnd: form.quietHoursEnd || DEFAULT_QUIET_HOURS_END,
+                  quietHoursTimeZone:
+                    form.quietHoursTimeZone ||
+                    deskTimeZone ||
+                    browserTimeZone(),
+                });
+              }}
+            />
+            <span>
+              Quiet hours
+              <span className="mt-0.5 block text-xs text-zinc-500">
+                One daily bedtime window. The pebble refuses new questions
+                during it (same as pause). Manual pause still works anytime.
+              </span>
+            </span>
+          </label>
+          {form.quietHoursEnabled ? (
+            <div className="mt-3 space-y-3 pl-6">
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-sm text-zinc-400">
+                  Start
+                  <input
+                    type="time"
+                    step={60}
+                    value={form.quietHoursStart}
+                    onChange={(e) =>
+                      edit({ ...form, quietHoursStart: e.target.value })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+                  />
+                </label>
+                <label className="block text-sm text-zinc-400">
+                  End
+                  <input
+                    type="time"
+                    step={60}
+                    value={form.quietHoursEnd}
+                    onChange={(e) =>
+                      edit({ ...form, quietHoursEnd: e.target.value })
+                    }
+                    className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+                  />
+                </label>
+              </div>
+              <p className="text-xs text-zinc-500">
+                {form.quietHoursStart || DEFAULT_QUIET_HOURS_START}–
+                {form.quietHoursEnd || DEFAULT_QUIET_HOURS_END} every day, in{" "}
+                <span className="text-zinc-400">
+                  {form.quietHoursTimeZone || "this browser's time zone"}
+                </span>
+                . Wraps midnight if start is later than end.
+                {deskTimeZone &&
+                form.quietHoursTimeZone &&
+                form.quietHoursTimeZone !== deskTimeZone ? (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        edit({
+                          ...form,
+                          quietHoursTimeZone: deskTimeZone,
+                        })
+                      }
+                      className="text-amber-200/90 underline-offset-2 hover:underline"
+                    >
+                      Use {deskTimeZone}
+                    </button>
+                  </>
+                ) : null}
+              </p>
+            </div>
+          ) : null}
+        </div>
         <label className="mt-4 block text-sm text-zinc-400">
           System prompt
           <textarea

@@ -124,3 +124,52 @@ test("other users cannot write brightness or volume", async () => {
   expect(row?.brightness).toBe(40);
   expect(row?.volume).toBe(50);
 });
+
+test("parent Save stores quiet hours HH:MM + IANA; disable keeps times", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerDevice(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+    quietHoursEnabled: true,
+    quietHoursStart: "8:00",
+    quietHoursEnd: "7:00",
+    quietHoursTimeZone: "America/Los_Angeles",
+  });
+  const on = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(on?.quietHoursEnabled).toBe(true);
+  expect(on?.quietHoursStart).toBe("08:00");
+  expect(on?.quietHoursEnd).toBe("07:00");
+  expect(on?.quietHoursTimeZone).toBe("America/Los_Angeles");
+  expect(on?.paused).toBe(false);
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+    quietHoursEnabled: false,
+    quietHoursStart: "08:00",
+    quietHoursEnd: "07:00",
+    quietHoursTimeZone: "America/Los_Angeles",
+  });
+  const off = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(off?.quietHoursEnabled).toBe(false);
+  expect(off?.quietHoursStart).toBe("08:00");
+  expect(off?.quietHoursEnd).toBe("07:00");
+  expect(off?.quietHoursTimeZone).toBe("America/Los_Angeles");
+  expect(off?.paused).toBe(false);
+});
+
+test("quiet hours enable without a time zone is rejected", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerDevice(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  await expect(
+    asOwner.mutation(api.settings.update, {
+      ...baseUpdate(deviceId),
+      quietHoursEnabled: true,
+      quietHoursStart: "20:00",
+      quietHoursEnd: "07:00",
+    }),
+  ).rejects.toThrow(/time zone/);
+});
