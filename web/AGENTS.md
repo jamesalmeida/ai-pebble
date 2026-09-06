@@ -22,6 +22,10 @@ Convex agent skills for common tasks can be installed by running
 
 <!-- convex-ai-end -->
 
+## Parent desk / mobile
+
+iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) because the default Next viewport allows scale > 1 and inputs under 16px trigger auto-zoom that can stick. Root `viewport` now locks `maximumScale: 1` / `userScalable: false` and sets `viewportFit: "cover"`. `.desk-gutter` is 28px (32px from `sm`) plus `env(safe-area-inset-*)`. Text inputs / select / textarea are `text-base` (16px) with `min-h-11` tap targets. Do not ship a `<16px` form control. Firmware unchanged.
+
 ## Parent desk / devices (#26)
 
 `devices.rename` is owner-only; trim; empty → `"Pebble"` (same as create). Parent Devices: selected chip + inline rename (pencil / click-to-edit + Save). **Add pebble** expands a blank name form — no always-on input, no “Kitchen pebble” default. One-time token provision copy is unchanged. This is **not** the voice friend's name (`assistantName`).
