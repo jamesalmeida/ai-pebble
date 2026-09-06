@@ -237,10 +237,17 @@ static void orbTask(void *) {
 }
 
 static bool gAsleep = false;
+// #52 — charge chrome is up while asleep (panel on + dim). Distinct from
+// gAsleep: unplug hides the chrome and displayOff()s without waking.
+static bool gSleepChg = false;
+static uint32_t gSleepBatMs = 0;
+static const uint32_t kSleepBatPollMs = 2000;
+static const uint8_t kSleepChgBright = 28;
 
 static void ensureAwake() {
   if (!gAsleep) return;
   gAsleep = false;
+  gSleepChg = false;
   panel->displayOn();
   panel->setBrightness(180);
 }
@@ -805,25 +812,91 @@ static void armChordIfPwrHeld() {
   if (gPwrHeld && digitalRead(BOOT_PIN) == LOW) gChordArmed = true;
 }
 
-// Display suspend, not ESP deep sleep — PEK is not a wake GPIO.
-// stopOrb first (gfx is core 0). Keep gScreen so wake restores the face.
-static void enterSleep() {
-  if (gAsleep) return;
-  gStopPlay = true;
-  stopOrb();
+// #52 — asleep + charging: dim even disc + percent. Asleep and not
+// charging: fully off (displayOff). Plug/unplug while asleep show/hide
+// this chrome. Slow poll — do not present() unless the snap changes.
+static void sleepPanelOff() {
   gfx->fillScreen(RGB565_BLACK);
   present();
   panel->setBrightness(0);
   panel->displayOff();
+  gSleepChg = false;
+}
+
+static const int16_t kSleepChgCx = 232;
+static const int16_t kSleepChgCy = 200;
+static const int16_t kSleepChgR = 56;
+static const int16_t kSleepChgInnerR = 40;
+static const int16_t kSleepChgPctY = 248;
+static_assert((kSleepChgCx & 1) == 0 && (kSleepChgCy & 1) == 0 &&
+                  (kSleepChgR & 1) == 0 && (kSleepChgInnerR & 1) == 0 &&
+                  (kSleepChgPctY & 1) == 0,
+              "sleep charge chrome must be even");
+
+static void drawSleepCharge(const BatSnap &s) {
+  gfx->fillScreen(RGB565_BLACK);
+  const uint16_t ring = gfx->color565(12, 48, 32);
+  const uint16_t fill = s.pct <= 15 ? gfx->color565(90, 28, 28)
+                                    : gfx->color565(20, 90, 56);
+  fillEvenDisc(kSleepChgCx, kSleepChgCy, kSleepChgR, ring);
+  fillEvenDisc(kSleepChgCx, kSleepChgCy, kSleepChgInnerR, fill);
+  char pct[8];
+  if (!gPmuOk) {
+    snprintf(pct, sizeof(pct), "pmu?");
+  } else if (!s.ok || s.pct < 0) {
+    snprintf(pct, sizeof(pct), "--");
+  } else {
+    snprintf(pct, sizeof(pct), "%d%%", (int)s.pct);
+  }
+  drawCentered(pct, kSleepChgPctY, 3, gfx->color565(160, 230, 190));
+  present();
+}
+
+static void showSleepCharge(const BatSnap &s) {
+  if (!gSleepChg) {
+    panel->displayOn();
+    panel->setBrightness(kSleepChgBright);
+  }
+  drawSleepCharge(s);
+  gSleepChg = true;
+  gBat = s;
+}
+
+static void applySleepFace(bool force) {
+  const BatSnap s = readBattery();
+  gSleepBatMs = millis();
+  if (s.chg) {
+    if (force || !gSleepChg || !batSame(s, gBat)) showSleepCharge(s);
+    return;
+  }
+  if (force || gSleepChg) sleepPanelOff();
+  gBat = s;
+}
+
+static void pollSleepBattery() {
+  if (!gAsleep) return;
+  const uint32_t now = millis();
+  if (now - gSleepBatMs < kSleepBatPollMs) return;
+  applySleepFace(false);
+}
+
+// Display suspend, not ESP deep sleep — PEK is not a wake GPIO.
+// stopOrb first (gfx is core 0). Keep gScreen so wake restores the face.
+// #52: if the cell is charging, stay dim with charge chrome instead of
+// displayOff. Unplug while asleep still goes fully off.
+static void enterSleep() {
+  if (gAsleep) return;
+  gStopPlay = true;
+  stopOrb();
   gAsleep = true;
+  gSleepChg = false;
+  applySleepFace(true);
   Serial.println("sleep");
 }
 
 static void wakeFromSleep() {
   if (!gAsleep) return;
-  gAsleep = false;
-  panel->displayOn();
-  panel->setBrightness(180);
+  ensureAwake();
   if (gScreen == Screen::Settings) {
     showSettings();
   } else if (gScreen == Screen::Reply && gLastReply.length()) {
@@ -839,11 +912,7 @@ static void wakeFromSleep() {
 static void handlePwrAct(PwrAct act) {
   if (act == PwrAct::None) return;
   if (act == PwrAct::Settings) {
-    if (gAsleep) {
-      gAsleep = false;
-      panel->displayOn();
-      panel->setBrightness(180);
-    }
+    ensureAwake();
     gStopPlay = true;
     if (gScreen == Screen::Settings) {
       hideSettings();
@@ -3120,6 +3189,7 @@ void loop() {
     if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
   }
   if (gAsleep) {
+    pollSleepBattery();
     delay(20);
     return;
   }
