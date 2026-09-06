@@ -11,6 +11,7 @@ import {
   SAMPLE_RATE,
   STREAM_META,
   STREAM_PCM_SOFT_CAP_BYTES,
+  streamMetaPayload,
   WAV_HEADER_BYTES,
   allocUtterSeq,
   clampFullWavPcm,
@@ -31,6 +32,7 @@ import {
   wantsPebbleMute,
   wantsPebbleStream,
 } from "./convex/utterStream.ts";
+import { BRT_DEFAULT, VOL_DEFAULT } from "./convex/deviceLevels.ts";
 
 function concat(...parts: Uint8Array[]): Uint8Array {
   const n = parts.reduce((sum, p) => sum + p.length, 0);
@@ -105,13 +107,18 @@ test("decodeFrames walks a concatenated META / REPLY_DELTA / AUDIO / END stream"
   assert.equal(rest.length, 0);
   assert.equal(frames.length, 4);
   assert.equal(frames[0]?.type, FRAME.META);
-  const parsed = JSON.parse(utf8String(frames[0]!.payload)) as typeof STREAM_META;
+  const parsed = JSON.parse(utf8String(frames[0]!.payload)) as ReturnType<
+    typeof streamMetaPayload
+  >;
   assert.deepEqual(parsed, {
     v: 1,
     sampleRate: SAMPLE_RATE,
     channels: 1,
     encoding: "pcm_s16le",
+    brt: BRT_DEFAULT,
+    vol: VOL_DEFAULT,
   });
+  assert.equal(parsed.v, STREAM_META.v);
   assert.equal(frames[1]?.type, FRAME.REPLY_DELTA);
   assert.equal(utf8String(frames[1]!.payload), "hello");
   assert.equal(frames[2]?.type, FRAME.AUDIO);
@@ -122,6 +129,29 @@ test("decodeFrames walks a concatenated META / REPLY_DELTA / AUDIO / END stream"
     transcript: "hi",
     ok: true,
   });
+});
+
+test("META includes clamped brt/vol from already-loaded settings", () => {
+  const custom = encodeMetaFrame({ brt: 40, vol: 20 });
+  const { frames } = decodeFrames(custom);
+  assert.deepEqual(JSON.parse(utf8String(frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 40,
+    vol: 20,
+  });
+
+  const unset = encodeMetaFrame();
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(unset).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: BRT_DEFAULT,
+    vol: VOL_DEFAULT,
+  });
+
+  const outOfRange = encodeMetaFrame({ brt: 1, vol: 200 });
+  assert.deepEqual(
+    JSON.parse(utf8String(decodeFrames(outOfRange).frames[0]!.payload)),
+    { ...STREAM_META, brt: 10, vol: 100 },
+  );
 });
 
 test("decodeFrames holds a partial trailing frame in rest", () => {

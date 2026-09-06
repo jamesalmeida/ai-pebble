@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { normalizeStoredAssistantName } from "./assistantName";
 import { normalizeStoredChildName } from "./childName";
+import { clampBrightness, clampVolume } from "./deviceLevels";
 
 const settingsDoc = v.object({
   _id: v.id("settings"),
@@ -16,6 +17,8 @@ const settingsDoc = v.object({
   autoPauseOnFlag: v.optional(v.boolean()),
   quietHoursStart: v.optional(v.string()),
   quietHoursEnd: v.optional(v.string()),
+  brightness: v.optional(v.number()),
+  volume: v.optional(v.number()),
 });
 
 export const getForDevice = query({
@@ -44,10 +47,14 @@ export const update = mutation({
     autoPauseOnFlag: v.optional(v.boolean()),
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
+    brightness: v.optional(v.number()),
+    volume: v.optional(v.number()),
   },
   returns: v.object({
     childName: v.string(),
     assistantName: v.string(),
+    brightness: v.number(),
+    volume: v.number(),
   }),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -65,6 +72,12 @@ export const update = mutation({
     // does not keep injecting the previous name.
     const childName = normalizeStoredChildName(args.childName);
     const assistantName = normalizeStoredAssistantName(args.assistantName ?? "");
+    const brightness = clampBrightness(
+      args.brightness !== undefined ? args.brightness : existing.brightness,
+    );
+    const volume = clampVolume(
+      args.volume !== undefined ? args.volume : existing.volume,
+    );
     await ctx.db.patch(existing._id, {
       childName,
       assistantName,
@@ -74,7 +87,9 @@ export const update = mutation({
       autoPauseOnFlag: args.autoPauseOnFlag ?? existing.autoPauseOnFlag ?? false,
       quietHoursStart: args.quietHoursStart,
       quietHoursEnd: args.quietHoursEnd,
+      brightness,
+      volume,
     });
-    return { childName, assistantName };
+    return { childName, assistantName, brightness, volume };
   },
 });

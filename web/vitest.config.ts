@@ -10,6 +10,7 @@ export default defineConfig({
       "devices.convex.test.ts",
       "memories.convex.test.ts",
       "threadTitle.convex.test.ts",
+      "settings.convex.test.ts",
     ],
     server: {
       deps: {

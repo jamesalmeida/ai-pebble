@@ -1,5 +1,7 @@
 /** Framed /v1/utter stream (#21). Pure helpers — no Convex functions, no Node. */
 
+import { clampBrightness, clampVolume } from "./deviceLevels";
+
 export const UTTER_STREAM_CONTENT_TYPE = "application/x-pebble-utter-v1";
 export const UTTER_STREAM_HEADER = "X-Pebble-Stream";
 export const UTTER_MUTE_HEADER = "X-Pebble-Mute";
@@ -142,8 +144,22 @@ export const STREAM_META = {
   encoding: "pcm_s16le",
 } as const;
 
-export function encodeMetaFrame(): Uint8Array {
-  return encodeJsonFrame(FRAME.META, STREAM_META);
+/** Desk / NVS levels already loaded with settings — no extra I/O. */
+export type StreamMetaLevels = {
+  brt?: number | null;
+  vol?: number | null;
+};
+
+export function streamMetaPayload(levels?: StreamMetaLevels) {
+  return {
+    ...STREAM_META,
+    brt: clampBrightness(levels?.brt),
+    vol: clampVolume(levels?.vol),
+  };
+}
+
+export function encodeMetaFrame(levels?: StreamMetaLevels): Uint8Array {
+  return encodeJsonFrame(FRAME.META, streamMetaPayload(levels));
 }
 
 export function encodeTextFrame(type: number, text: string): Uint8Array {

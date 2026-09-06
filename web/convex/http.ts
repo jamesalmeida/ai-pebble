@@ -101,6 +101,8 @@ http.route({
       autoPauseOnFlag,
       assistantName: found.settings.assistantName,
       mute,
+      brightness: found.settings.brightness,
+      volume: found.settings.volume,
     };
     // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
     if (wantsPebbleStream(request.headers)) {
@@ -146,6 +148,8 @@ type UtterArgs = {
   autoPauseOnFlag: boolean;
   assistantName?: string;
   mute: boolean;
+  brightness?: number;
+  volume?: number;
 };
 
 async function pumpUtterFrames(
@@ -229,7 +233,12 @@ async function streamUtter(
 
   void (async () => {
     try {
-      await writer.write(encodeMetaFrame());
+      await writer.write(
+        encodeMetaFrame({
+          brt: args.brightness,
+          vol: args.volume,
+        }),
+      );
       await pumpUtterFrames(ctx, args, async (type, payload) => {
         await writer.write(encodeFrame(type, payload));
       });
