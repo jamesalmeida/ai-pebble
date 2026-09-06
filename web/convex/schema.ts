@@ -25,6 +25,9 @@ export default defineSchema({
     autoPauseOnFlag: v.optional(v.boolean()),
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
+    // #58 parent desk + META. Unset → firmware NVS defaults (70 / 80).
+    brightness: v.optional(v.number()),
+    volume: v.optional(v.number()),
   }).index("by_device", ["deviceId"]),
 
   threads: defineTable({

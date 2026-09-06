@@ -1,6 +1,7 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { BRT_DEFAULT, VOL_DEFAULT } from "./deviceLevels";
 import { DEFAULT_SYSTEM_PROMPT, newDeviceToken, sha256Hex } from "./lib";
 
 const deviceDoc = v.object({
@@ -53,6 +54,8 @@ export const create = mutation({
       voiceId: "eve",
       paused: false,
       autoPauseOnFlag: false,
+      brightness: BRT_DEFAULT,
+      volume: VOL_DEFAULT,
     });
     return { deviceId, token };
   },

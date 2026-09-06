@@ -43,3 +43,40 @@ textarea {
   padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
   padding-left: calc(2rem + env(safe-area-inset-left, 0px));
 }
+
+/* Brightness / volume (#58). Thumb ≥44px-adjacent for mobile; font 16px via input rule. */
+.desk-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.desk-slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #3f3f46;
+}
+
+.desk-slider::-moz-range-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #3f3f46;
+}
+
+.desk-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -10px;
+  border-radius: 999px;
+  background: #fcd34d;
+}
+
+.desk-slider::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: #fcd34d;
+}

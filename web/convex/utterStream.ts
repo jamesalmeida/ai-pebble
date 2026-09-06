@@ -142,8 +142,33 @@ export const STREAM_META = {
   encoding: "pcm_s16le",
 } as const;
 
-export function encodeMetaFrame(): Uint8Array {
-  return encodeJsonFrame(FRAME.META, STREAM_META);
+/** Desk / NVS levels already loaded with settings — no extra I/O. */
+export type StreamMetaLevels = {
+  brt?: number | null;
+  vol?: number | null;
+};
+
+/** Same ranges as `deviceLevels.ts` / firmware NVS. Kept local so node tests stay import-free. */
+function clampMetaLevel(
+  n: number | null | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+export function streamMetaPayload(levels?: StreamMetaLevels) {
+  return {
+    ...STREAM_META,
+    brt: clampMetaLevel(levels?.brt, 10, 100, 70),
+    vol: clampMetaLevel(levels?.vol, 0, 100, 80),
+  };
+}
+
+export function encodeMetaFrame(levels?: StreamMetaLevels): Uint8Array {
+  return encodeJsonFrame(FRAME.META, streamMetaPayload(levels));
 }
 
 export function encodeTextFrame(type: number, text: string): Uint8Array {

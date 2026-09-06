@@ -5,6 +5,17 @@ import { useMutation, useQuery } from "convex/react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import { Id } from "../convex/_generated/dataModel";
+import {
+  BRT_MAX,
+  BRT_MIN,
+  LEVEL_STEP,
+  VOL_MAX,
+  VOL_MIN,
+  clampBrightness,
+  clampVolume,
+  stepBrightness,
+  stepVolume,
+} from "../convex/deviceLevels";
 
 type SettingsDraft = {
   childName: string;
@@ -13,6 +24,8 @@ type SettingsDraft = {
   voiceId: string;
   paused: boolean;
   autoPauseOnFlag: boolean;
+  brightness: number;
+  volume: number;
 };
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -375,6 +388,77 @@ function DevicesSection({
   );
 }
 
+function LevelRow({
+  label,
+  hint,
+  value,
+  min,
+  max,
+  step,
+  onStep,
+  onChange,
+  decLabel,
+  incLabel,
+}: {
+  label: string;
+  hint: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onStep: (dir: -1 | 1) => void;
+  onChange: (n: number) => void;
+  decLabel: string;
+  incLabel: string;
+}) {
+  const id = `desk-${label.toLowerCase()}`;
+  return (
+    <div className="mt-4">
+      <label htmlFor={id} className="block text-sm text-zinc-400">
+        {label}
+      </label>
+      <div className="mt-1 flex items-center gap-2">
+        <button
+          type="button"
+          aria-label={decLabel}
+          disabled={value <= min}
+          onClick={() => onStep(-1)}
+          className="min-h-11 min-w-11 shrink-0 rounded-xl border border-zinc-700 text-base text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          −
+        </button>
+        <input
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          aria-valuemin={min}
+          aria-valuemax={max}
+          aria-valuenow={value}
+          aria-valuetext={`${value} percent`}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="desk-slider min-h-11 min-w-0 flex-1"
+        />
+        <button
+          type="button"
+          aria-label={incLabel}
+          disabled={value >= max}
+          onClick={() => onStep(1)}
+          className="min-h-11 min-w-11 shrink-0 rounded-xl border border-zinc-700 text-base text-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          +
+        </button>
+        <span className="w-12 shrink-0 text-right text-base tabular-nums text-zinc-100">
+          {value}%
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-zinc-500">{hint}</p>
+    </div>
+  );
+}
+
 function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
   const history = useQuery(api.messages.listHistory, { deviceId });
@@ -404,6 +488,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       voiceId: settings.voiceId,
       paused: settings.paused,
       autoPauseOnFlag: settings.autoPauseOnFlag === true,
+      brightness: clampBrightness(settings.brightness),
+      volume: clampVolume(settings.volume),
     };
   }, [draft, settings]);
 
@@ -415,7 +501,9 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       draft.systemPrompt !== settings.systemPrompt ||
       draft.voiceId !== settings.voiceId ||
       draft.paused !== settings.paused ||
-      draft.autoPauseOnFlag !== (settings.autoPauseOnFlag === true)
+      draft.autoPauseOnFlag !== (settings.autoPauseOnFlag === true) ||
+      draft.brightness !== clampBrightness(settings.brightness) ||
+      draft.volume !== clampVolume(settings.volume)
     );
   }, [draft, settings]);
 
@@ -500,6 +588,36 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <option value="sal">Sal</option>
           </select>
         </label>
+        <LevelRow
+          label="Brightness"
+          hint="Glass brightness. The pebble applies this the next time it talks — no always-on sync."
+          value={form.brightness}
+          min={BRT_MIN}
+          max={BRT_MAX}
+          step={LEVEL_STEP}
+          onStep={(dir) =>
+            edit({ ...form, brightness: stepBrightness(form.brightness, dir) })
+          }
+          onChange={(n) =>
+            edit({ ...form, brightness: clampBrightness(n) })
+          }
+          decLabel="Dimmer"
+          incLabel="Brighter"
+        />
+        <LevelRow
+          label="Volume"
+          hint="Speaker gain. 0 is silent (not the same as Mute on the puck). Applies on the next utterance."
+          value={form.volume}
+          min={VOL_MIN}
+          max={VOL_MAX}
+          step={LEVEL_STEP}
+          onStep={(dir) =>
+            edit({ ...form, volume: stepVolume(form.volume, dir) })
+          }
+          onChange={(n) => edit({ ...form, volume: clampVolume(n) })}
+          decLabel="Quieter"
+          incLabel="Louder"
+        />
         <label className="mt-4 flex items-center gap-2 text-sm text-zinc-300">
           <input
             type="checkbox"
