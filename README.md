@@ -82,6 +82,8 @@ npm run dev
 
 Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
 
+**Devices:** rename a pebble inline from the parent desk (pencil or click the selected chip). **Add pebble** opens a blank name field — there is no “Kitchen pebble” default. The one-time `pb_…` token is still shown once after you add a device.
+
 **Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
 
 **Friend's name:** the pebble answers to **Ara** unless the parent (or the kid, out loud) sets a different display name. That lives in Convex `settings.assistantName` on that device — not on the puck. A blocked kid rename is refused and flagged for the parent; a normal rename just updates the field.

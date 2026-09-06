@@ -3,7 +3,11 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "edge-runtime",
-    include: ["flags.convex.test.ts", "assistantName.convex.test.ts"],
+    include: [
+      "flags.convex.test.ts",
+      "assistantName.convex.test.ts",
+      "devices.convex.test.ts",
+    ],
     server: {
       deps: {
         inline: ["convex-test"],
