@@ -2,7 +2,7 @@
 
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation, useQuery } from "convex/react";
-import { useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import { Id } from "../convex/_generated/dataModel";
 
@@ -20,9 +20,7 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 export default function Home() {
   const { signOut } = useAuthActions();
   const devices = useQuery(api.devices.list);
-  const createDevice = useMutation(api.devices.create);
   const [selected, setSelected] = useState<Id<"devices"> | null>(null);
-  const [newName, setNewName] = useState("Kitchen pebble");
   const [shownToken, setShownToken] = useState<string | null>(null);
 
   const deviceId = selected ?? devices?.[0]?._id ?? null;
@@ -56,69 +54,297 @@ export default function Home() {
         </button>
       </header>
 
-      <section className="rounded-3xl border border-zinc-800 bg-zinc-950/60 p-5">
-        <h2 className="text-lg font-medium">Devices</h2>
-        <div className="mt-4 flex flex-wrap gap-2">
-          {devices?.map((d) => (
-            <button
-              key={d._id}
-              onClick={() => {
-                setSelected(d._id);
-                setShownToken(null);
-              }}
-              className={`rounded-full px-4 py-2 text-sm ${
-                d._id === deviceId
-                  ? "bg-amber-300 text-zinc-950"
-                  : "border border-zinc-700 text-zinc-300"
-              }`}
-            >
-              {d.name}
-            </button>
-          ))}
-        </div>
-        <form
-          className="mt-4 flex flex-wrap gap-2"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const result = await createDevice({ name: newName });
-            setSelected(result.deviceId);
-            setShownToken(result.token);
-          }}
-        >
-          <input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            className="min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2"
-            placeholder="Device name"
-          />
-          <button className="rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950">
-            Add pebble
-          </button>
-        </form>
-        {shownToken ? (
-          <div className="mt-4 space-y-3 rounded-2xl bg-zinc-900 p-4 text-sm text-amber-50">
-            <p className="font-medium text-amber-200">
-              Do not type this on the pebble. After we flash firmware, you
-              paste it in a laptop terminal and USB sends it over.
-            </p>
-            <ol className="list-decimal space-y-1 pl-5 text-zinc-300">
-              <li>Keep this page open (the token is shown once)</li>
-              <li>We flash the pebble over USB</li>
-              <li>
-                On this computer run{" "}
-                <code className="text-amber-100">
-                  python3 scripts/provision-pebble.py
-                </code>{" "}
-                and paste the token when asked
-              </li>
-            </ol>
-            <p className="break-all font-mono text-xs text-amber-100">{shownToken}</p>
-          </div>
-        ) : null}
-      </section>
+      <DevicesSection
+        devices={devices}
+        deviceId={deviceId}
+        shownToken={shownToken}
+        onSelect={(id) => {
+          setSelected(id);
+          setShownToken(null);
+        }}
+        onCreated={(id, token) => {
+          setSelected(id);
+          setShownToken(token);
+        }}
+      />
 
       {deviceId ? <DevicePanel deviceId={deviceId} /> : null}
     </main>
+  );
+}
+
+type DeviceRow = {
+  _id: Id<"devices">;
+  name: string;
+};
+
+function PencilIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="h-3.5 w-3.5"
+      fill="currentColor"
+      aria-hidden
+    >
+      <path d="M11.53 1.47a1.75 1.75 0 0 1 2.47 2.48l-.22.22-2.47-2.48.22-.22Zm-1.16 1.16 2.48 2.47-7.4 7.4a.75.75 0 0 1-.31.18l-2.72.73a.4.4 0 0 1-.49-.49l.73-2.72a.75.75 0 0 1 .18-.31l7.53-7.26Z" />
+    </svg>
+  );
+}
+
+function DevicesSection({
+  devices,
+  deviceId,
+  shownToken,
+  onSelect,
+  onCreated,
+}: {
+  devices: DeviceRow[] | undefined;
+  deviceId: Id<"devices"> | null;
+  shownToken: string | null;
+  onSelect: (id: Id<"devices">) => void;
+  onCreated: (id: Id<"devices">, token: string) => void;
+}) {
+  const createDevice = useMutation(api.devices.create);
+  const renameDevice = useMutation(api.devices.rename);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState(false);
+  const [renamingId, setRenamingId] = useState<Id<"devices"> | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameState, setRenameState] = useState<SaveState>("idle");
+  const renameSkipBlur = useRef(false);
+  const addNameRef = useRef<HTMLInputElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (adding) addNameRef.current?.focus();
+  }, [adding]);
+
+  useEffect(() => {
+    if (renamingId) renameInputRef.current?.focus();
+  }, [renamingId]);
+
+  useEffect(() => {
+    if (renameState !== "saved") return;
+    const t = window.setTimeout(() => setRenameState("idle"), 2000);
+    return () => window.clearTimeout(t);
+  }, [renameState]);
+
+  function startRename(id: Id<"devices">, currentName: string) {
+    renameSkipBlur.current = false;
+    setRenamingId(id);
+    setRenameDraft(currentName);
+    setRenameState("idle");
+    onSelect(id);
+  }
+
+  function cancelRename() {
+    renameSkipBlur.current = true;
+    setRenamingId(null);
+    setRenameDraft("");
+    setRenameState((s) => (s === "saving" ? s : "idle"));
+  }
+
+  async function commitRename() {
+    if (!renamingId || renameState === "saving") return;
+    setRenameState("saving");
+    try {
+      await renameDevice({ deviceId: renamingId, name: renameDraft });
+      setRenamingId(null);
+      setRenameDraft("");
+      setRenameState("saved");
+    } catch {
+      setRenameState("error");
+    }
+  }
+
+  function collapseAdd() {
+    setAdding(false);
+    setNewName("");
+    setCreateError(false);
+    setCreating(false);
+  }
+
+  async function onCreate(e: FormEvent) {
+    e.preventDefault();
+    if (creating) return;
+    setCreating(true);
+    setCreateError(false);
+    try {
+      const result = await createDevice({ name: newName });
+      onCreated(result.deviceId, result.token);
+      collapseAdd();
+    } catch {
+      setCreateError(true);
+      setCreating(false);
+    }
+  }
+
+  return (
+    <section className="rounded-3xl border border-zinc-800 bg-zinc-950/60 p-5">
+      <h2 className="text-lg font-medium">Devices</h2>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {devices === undefined ? (
+          <p className="text-sm text-zinc-500">Loading devices…</p>
+        ) : devices.length === 0 ? (
+          <p className="text-sm text-zinc-500">No pebbles yet.</p>
+        ) : (
+          devices.map((d) =>
+            renamingId === d._id ? (
+              <form
+                key={d._id}
+                className="flex flex-wrap items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void commitRename();
+                }}
+              >
+                <input
+                  ref={renameInputRef}
+                  value={renameDraft}
+                  onChange={(e) => {
+                    setRenameDraft(e.target.value);
+                    setRenameState((s) =>
+                      s === "saved" || s === "error" ? "idle" : s,
+                    );
+                  }}
+                  onBlur={() => {
+                    if (renameSkipBlur.current) return;
+                    void commitRename();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      cancelRename();
+                    }
+                  }}
+                  aria-label="Pebble name"
+                  className="min-w-40 rounded-full border border-amber-300/70 bg-zinc-900 px-4 py-2 text-sm text-zinc-100"
+                />
+                <button
+                  type="submit"
+                  disabled={renameState === "saving"}
+                  className="rounded-full bg-amber-300 px-4 py-2 text-sm font-medium text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {renameState === "saving" ? "Saving…" : "Save"}
+                </button>
+              </form>
+            ) : (
+              <span
+                key={d._id}
+                className={`inline-flex items-center rounded-full ${
+                  d._id === deviceId
+                    ? "bg-amber-300 text-zinc-950"
+                    : "border border-zinc-700 text-zinc-300"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (d._id === deviceId) {
+                      startRename(d._id, d.name);
+                      return;
+                    }
+                    onSelect(d._id);
+                  }}
+                  className="rounded-full px-4 py-2 text-sm"
+                >
+                  {d.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startRename(d._id, d.name)}
+                  aria-label={`Rename ${d.name}`}
+                  title="Rename"
+                  className={`-ml-1 mr-1 rounded-full p-2 ${
+                    d._id === deviceId
+                      ? "text-zinc-950/80 hover:bg-amber-200/80"
+                      : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                  }`}
+                >
+                  <PencilIcon />
+                </button>
+              </span>
+            ),
+          )
+        )}
+      </div>
+      {renameState === "error" ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t rename — try again.
+        </p>
+      ) : renameState === "saved" ? (
+        <p className="mt-2 text-sm text-zinc-500" role="status">
+          Saved.
+        </p>
+      ) : null}
+
+      {adding ? (
+        <form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => void onCreate(e)}>
+          <input
+            ref={addNameRef}
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            className="min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2"
+            placeholder="Name this pebble"
+            aria-label="Name this pebble"
+          />
+          <button
+            type="submit"
+            disabled={creating}
+            className="rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {creating ? "Adding…" : "Add"}
+          </button>
+          <button
+            type="button"
+            onClick={collapseAdd}
+            className="rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300"
+          >
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setNewName("");
+            setCreateError(false);
+            setAdding(true);
+          }}
+          className="mt-4 rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950"
+        >
+          Add pebble
+        </button>
+      )}
+      {createError ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t add this pebble — try again.
+        </p>
+      ) : null}
+
+      {shownToken ? (
+        <div className="mt-4 space-y-3 rounded-2xl bg-zinc-900 p-4 text-sm text-amber-50">
+          <p className="font-medium text-amber-200">
+            Do not type this on the pebble. After we flash firmware, you
+            paste it in a laptop terminal and USB sends it over.
+          </p>
+          <ol className="list-decimal space-y-1 pl-5 text-zinc-300">
+            <li>Keep this page open (the token is shown once)</li>
+            <li>We flash the pebble over USB</li>
+            <li>
+              On this computer run{" "}
+              <code className="text-amber-100">
+                python3 scripts/provision-pebble.py
+              </code>{" "}
+              and paste the token when asked
+            </li>
+          </ol>
+          <p className="break-all font-mono text-xs text-amber-100">{shownToken}</p>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

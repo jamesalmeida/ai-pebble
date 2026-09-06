@@ -1,0 +1,95 @@
+/**
+ * Device rename (#26): owner-only, trim, empty → "Pebble".
+ * Run with: npx vitest run devices.convex.test.ts
+ */
+import { convexTest } from "convex-test";
+import { expect, test } from "vitest";
+import { api } from "./convex/_generated/api";
+import schema from "./convex/schema";
+import { normalizeDeviceName } from "./convex/devices";
+
+const modules = import.meta.glob("./convex/**/*.ts");
+
+function identity(userId: string) {
+  return {
+    subject: `${userId}|testsession`,
+    issuer: "https://example.test",
+    tokenIdentifier: `https://example.test|${userId}|testsession`,
+  };
+}
+
+async function seedOwnerAndOther(t: ReturnType<typeof convexTest>) {
+  return await t.run(async (ctx) => {
+    const ownerId = await ctx.db.insert("users", {
+      email: "owner@example.test",
+    });
+    const otherId = await ctx.db.insert("users", {
+      email: "other@example.test",
+    });
+    const deviceId = await ctx.db.insert("devices", {
+      ownerUserId: ownerId,
+      name: "Kitchen",
+      tokenHash: "hash",
+      createdAt: Date.now(),
+    });
+    return { ownerId, otherId, deviceId };
+  });
+}
+
+test("normalizeDeviceName trims and falls back to Pebble", () => {
+  expect(normalizeDeviceName("  Porch pebble  ")).toBe("Porch pebble");
+  expect(normalizeDeviceName("")).toBe("Pebble");
+  expect(normalizeDeviceName("   ")).toBe("Pebble");
+});
+
+test("owner can rename; list shows the new name", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerAndOther(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  const result = await asOwner.mutation(api.devices.rename, {
+    deviceId,
+    name: "  Backpack pebble  ",
+  });
+  expect(result.name).toBe("Backpack pebble");
+
+  const listed = await asOwner.query(api.devices.list, {});
+  expect(listed).toHaveLength(1);
+  expect(listed[0]?.name).toBe("Backpack pebble");
+});
+
+test("empty rename falls back to Pebble", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerAndOther(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  const result = await asOwner.mutation(api.devices.rename, {
+    deviceId,
+    name: "   ",
+  });
+  expect(result.name).toBe("Pebble");
+
+  const row = await t.run(async (ctx) => ctx.db.get(deviceId));
+  expect(row?.name).toBe("Pebble");
+});
+
+test("other users and anonymous cannot rename", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, otherId, deviceId } = await seedOwnerAndOther(t);
+
+  await expect(
+    t.withIdentity(identity(String(otherId))).mutation(api.devices.rename, {
+      deviceId,
+      name: "Nope",
+    }),
+  ).rejects.toThrow(/Device not found/);
+
+  await expect(
+    t.mutation(api.devices.rename, { deviceId, name: "Nope" }),
+  ).rejects.toThrow(/Not signed in/);
+
+  const still = await t
+    .withIdentity(identity(String(ownerId)))
+    .query(api.devices.list, {});
+  expect(still[0]?.name).toBe("Kitchen");
+});

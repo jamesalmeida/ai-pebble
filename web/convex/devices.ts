@@ -3,8 +3,22 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { DEFAULT_SYSTEM_PROMPT, newDeviceToken, sha256Hex } from "./lib";
 
+const deviceDoc = v.object({
+  _id: v.id("devices"),
+  _creationTime: v.number(),
+  ownerUserId: v.id("users"),
+  name: v.string(),
+  tokenHash: v.string(),
+  createdAt: v.number(),
+});
+
+export function normalizeDeviceName(name: string): string {
+  return name.trim() || "Pebble";
+}
+
 export const list = query({
   args: {},
+  returns: v.array(deviceDoc),
   handler: async (ctx) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
@@ -17,6 +31,10 @@ export const list = query({
 
 export const create = mutation({
   args: { name: v.string() },
+  returns: v.object({
+    deviceId: v.id("devices"),
+    token: v.string(),
+  }),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not signed in");
@@ -24,7 +42,7 @@ export const create = mutation({
     const tokenHash = await sha256Hex(token);
     const deviceId = await ctx.db.insert("devices", {
       ownerUserId: userId,
-      name: args.name.trim() || "Pebble",
+      name: normalizeDeviceName(args.name),
       tokenHash,
       createdAt: Date.now(),
     });
@@ -37,5 +55,24 @@ export const create = mutation({
       autoPauseOnFlag: false,
     });
     return { deviceId, token };
+  },
+});
+
+export const rename = mutation({
+  args: {
+    deviceId: v.id("devices"),
+    name: v.string(),
+  },
+  returns: v.object({ name: v.string() }),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not signed in");
+    const device = await ctx.db.get(args.deviceId);
+    if (!device || device.ownerUserId !== userId) {
+      throw new Error("Device not found");
+    }
+    const name = normalizeDeviceName(args.name);
+    await ctx.db.patch(args.deviceId, { name });
+    return { name };
   },
 });
