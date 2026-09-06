@@ -51,6 +51,9 @@ static uint8_t gRot = 1; // live canvas/touch 0–3 (0/90/180/270 CW)
 static const uint8_t kRotAuto = 4;
 static uint8_t gRotPref = 1; // NVS `rot`: 0–3 fixed, 4 = Auto
 static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
+// fw 36 diagnostic: keep the glass still during unmuted framed streams.
+// Scoped by postUtterance, including failure/cancel. No NVS or protocol change.
+static bool gHoldStreamDisplay = false;
 // #57 — NVS `brt` 10–100 → CO5300 0–255. `vol` 0–100 → ES8311 DAC.
 // Independent of mute. Defaults match the old hardcoded awake ~180 /
 // speaker 80. Apply at boot, settings/serial, and once from utter
@@ -2462,6 +2465,9 @@ static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
 }
 
 static void paintSpeech(bool followEnd, bool showRepeat) {
+  // Touch/Stop can request a repaint from playPcm too. Keep those handlers
+  // running, but do not blit while testing stream audio without display work.
+  if (gHoldStreamDisplay) return;
   ensureAwake();
   stopOrb();
   applyBright();
@@ -2523,6 +2529,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
 }
 
 static void showSpeech(const String &eyebrow, const String &body) {
+  if (gHoldStreamDisplay) return;
   wrapSpeech(eyebrow, body);
   paintSpeech(true, true);
 }
@@ -4085,6 +4092,7 @@ static String revealReply(const String &live, size_t heardPcm, bool snapFull) {
 static void maybePaintKaraoke(const String &live, size_t pcmWritten,
                              uint32_t firstPcmMs, bool ended, uint32_t *lastPaint,
                              String *lastShown) {
+  if (gHoldStreamDisplay) return;
   if (!live.length()) return;
   const bool snapFull = gMute || ended || gStopPlay;
   if (!snapFull && pcmWritten < kPaintAfterPcm) return;
@@ -4248,12 +4256,15 @@ static UtterStatus readUtterStream(UtterBody *b) {
           if (gPendPcmLen) playPcm(gPendPcm, gPendPcmLen);
           else playPcm(pay, take);
           pcmWritten = queued;
-          // gfx after the first i2s.write — never invert that order.
-          if (live.length()) {
-            paintLiveReply(live);
-          } else {
-            wrapSpeech("", "");
-            paintSpeech(true, true);
+          // fw 36 also skips the initial blit, not only later karaoke.
+          // Otherwise the first DMA buffer could still run dry here.
+          if (!gHoldStreamDisplay) {
+            if (live.length()) {
+              paintLiveReply(live);
+            } else {
+              wrapSpeech("", "");
+              paintSpeech(true, true);
+            }
           }
         }
       } else {
@@ -4501,7 +4512,18 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   UtterStatus st;
   if (stream) {
     Serial.println("utter stream");
+    gHoldStreamDisplay = !gMute;
+    if (gHoldStreamDisplay) {
+      // Let core 0 finish its current frame and exit. Do not wait for the
+      // orb or draw a placeholder on the path to first audio. Main-task
+      // reply drawing is gated until the join below, including END.
+      gOrb = OrbMode::Off;
+    }
     st = readUtterStream(&body);
+    // All stream return paths (END, ERROR, cancel, timeout, alloc failure)
+    // meet here. Join the orb before the normal loop restores any UI.
+    if (gHoldStreamDisplay) stopOrb();
+    gHoldStreamDisplay = false;
   } else {
     Serial.println("utter wav");
     st = readLegacyWav(&body, replyHdr);
