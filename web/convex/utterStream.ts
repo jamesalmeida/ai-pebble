@@ -158,7 +158,7 @@ export type StreamMetaLevels = {
   vol?: number | null;
   /** #89 locked: true / 1 → META `"rtt": 1`. Off omits `rtt` (or may send `0`). Never `responseTimer`. */
   rtt?: boolean | number | null;
-  /** Short opaque turn id. Only shipped when `rtt` is on — META `"tid"`. */
+  /** Locked META `"tid"` only — never `turn` / `requestId`. Omit when `rtt` is off. */
   tid?: string | null;
 };
 
@@ -200,7 +200,8 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
 function parseMetaTid(raw: string | null | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
-  if (trimmed.length < 4 || trimmed.length > 64) return undefined;
+  // Locked: opaque ≤32 chars. Never accept META `turn` / `requestId`.
+  if (trimmed.length < 4 || trimmed.length > 32) return undefined;
   if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return undefined;
   return trimmed;
 }

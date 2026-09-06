@@ -1,5 +1,5 @@
 /**
- * #89 locked Hardware contract (fw 30 glass timer) + turn pairing addendum.
+ * #89 locked Hardware contract (fw 30 glass + fw 31 POST + fw 34 tid echo).
  *
  * settings.responseTimer boolean, default false.
  * META: `"rtt": 1` when on; omit `rtt` (or `0`) when off. Never `responseTimer`.
@@ -23,8 +23,8 @@ export const LATENCY_HEADER_TURN_ID = "X-Pebble-Turn-Id";
 /** Ignore junk / multi-minute outliers. Same cap for device and server marks. */
 export const LATENCY_MS_MAX = 600_000;
 
-/** Short opaque META `tid` / POST echo. Hex from `newLatencyTurnId` is 16 chars. */
-export const LATENCY_TURN_ID_MAX = 64;
+/** Locked META `tid` / POST echo: opaque, ≤32 chars. Convex mints 16 hex. */
+export const LATENCY_TURN_ID_MAX = 32;
 
 /** Old samples without `turnId` may pair if both sides land within this window. */
 export const LATENCY_TURN_PROXIMITY_MS = 180_000;
@@ -58,7 +58,7 @@ export function parseLatencyMsHeader(
   return clampLatencyMs(Number(trimmed));
 }
 
-/** Sync, no I/O — safe to mint before META. 16 hex chars, no dashes. */
+/** Sync, no I/O — safe to mint before META. Opaque ≤32 (16 hex, no dashes). */
 export function newLatencyTurnId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 }

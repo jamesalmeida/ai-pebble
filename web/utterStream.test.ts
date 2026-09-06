@@ -199,13 +199,19 @@ test("META includes tid only when rtt is on", () => {
     rtt: true,
     tid: "abcd1234ef567890",
   });
-  assert.deepEqual(JSON.parse(utf8String(decodeFrames(on).frames[0]!.payload)), {
+  const onJson = JSON.parse(
+    utf8String(decodeFrames(on).frames[0]!.payload),
+  ) as Record<string, unknown>;
+  assert.deepEqual(onJson, {
     ...STREAM_META,
     brt: 70,
     vol: 80,
     rtt: 1,
     tid: "abcd1234ef567890",
   });
+  assert.equal("turn" in onJson, false);
+  assert.equal("requestId" in onJson, false);
+  assert.equal("responseTimer" in onJson, false);
 
   const off = encodeMetaFrame({
     brt: 70,
@@ -213,11 +219,37 @@ test("META includes tid only when rtt is on", () => {
     rtt: false,
     tid: "abcd1234ef567890",
   });
-  assert.deepEqual(JSON.parse(utf8String(decodeFrames(off).frames[0]!.payload)), {
+  const offJson = JSON.parse(
+    utf8String(decodeFrames(off).frames[0]!.payload),
+  ) as Record<string, unknown>;
+  assert.deepEqual(offJson, {
     ...STREAM_META,
     brt: 70,
     vol: 80,
   });
+  assert.equal("tid" in offJson, false);
+  assert.equal("rtt" in offJson, false);
+
+  const maxTid = "a".repeat(32);
+  const max = encodeMetaFrame({ rtt: true, tid: maxTid });
+  assert.equal(
+    (
+      JSON.parse(utf8String(decodeFrames(max).frames[0]!.payload)) as {
+        tid?: string;
+      }
+    ).tid,
+    maxTid,
+  );
+
+  const tooLong = encodeMetaFrame({ rtt: true, tid: "a".repeat(33) });
+  assert.equal(
+    (
+      JSON.parse(utf8String(decodeFrames(tooLong).frames[0]!.payload)) as {
+        tid?: string;
+      }
+    ).tid,
+    undefined,
+  );
 
   const junk = encodeMetaFrame({ rtt: true, tid: "bad tid!" });
   assert.deepEqual(

@@ -116,7 +116,7 @@ http.route({
     const mute = wantsPebbleMute(request.headers);
     const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
     const responseTimer = found.settings.responseTimer === true;
-    // Mint before META — sync, no I/O. Firmware echoes `tid` on /v1/latency.
+    // Mint once per utter — sync, no I/O. META `tid` only (≤32). Echo on /v1/latency.
     const turnId = responseTimer ? newLatencyTurnId() : undefined;
     // Legacy / non-stream only. Streaming first-audio is unknown while this
     // POST is open — fw 30 must fire POST /v1/latency after I2S starts.
@@ -462,8 +462,9 @@ http.route({
  * #89 device first-audio report (fw 30 streaming).
  * Same Bearer as /v1/utter. Header and/or JSON body. 204 always when
  * the token is valid — toggle off / missing marks is a no-op (fire-and-forget).
- * Optional `X-Pebble-Turn-Id` / JSON `turnId` echoes META `tid` so the desk
- * can pair this row with the server first-byte sample.
+ * Optional `X-Pebble-Turn-Id` and/or JSON `turnId` echo locked META `tid`
+ * (opaque ≤32; never META `turn` / `requestId`) so the desk can pair this
+ * row with the server first-byte sample.
  */
 http.route({
   path: "/v1/latency",

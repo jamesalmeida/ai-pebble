@@ -4,6 +4,7 @@ import {
   LATENCY_HEADER_FIRST_AUDIO,
   LATENCY_HEADER_TURN_ID,
   LATENCY_MS_MAX,
+  LATENCY_TURN_ID_MAX,
   LATENCY_TURN_PROXIMITY_MS,
   clampLatencyMs,
   deviceLatencyReportHasMarks,
@@ -128,16 +129,18 @@ test("mergeDeviceLatencyReport prefers the First-Audio header", () => {
 test("newLatencyTurnId is a short opaque hex id", () => {
   const id = newLatencyTurnId();
   assert.equal(parseLatencyTurnId(id), id);
+  assert.ok(id.length <= LATENCY_TURN_ID_MAX);
   assert.match(id, /^[0-9a-f]{16}$/);
   assert.notEqual(newLatencyTurnId(), id);
 });
 
-test("parseLatencyTurnId rejects junk", () => {
+test("parseLatencyTurnId rejects junk and ids over 32 chars", () => {
   assert.equal(parseLatencyTurnId("abcd"), "abcd");
   assert.equal(parseLatencyTurnId("  abcd  "), "abcd");
+  assert.equal(parseLatencyTurnId("a".repeat(32)), "a".repeat(32));
   assert.equal(parseLatencyTurnId("no"), undefined);
   assert.equal(parseLatencyTurnId("bad tid!"), undefined);
-  assert.equal(parseLatencyTurnId("a".repeat(65)), undefined);
+  assert.equal(parseLatencyTurnId("a".repeat(33)), undefined);
 });
 
 test("pairLatencyTurns joins server + device by turnId", () => {
