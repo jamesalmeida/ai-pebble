@@ -868,10 +868,10 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show hold-to-talk → first I2S (what the kid hears).
+              puck can show PTT release → first I2S (what the kid hears).
               The Latency log pairs{" "}
               <span className="text-zinc-400">Device (to ear)</span> (that
-              hold→ear mark from{" "}
+              release→ear mark from{" "}
               <span className="font-mono text-zinc-400">POST /v1/latency</span>
               ) with{" "}
               <span className="text-zinc-400">Server (first-byte)</span>{" "}
@@ -1480,7 +1480,7 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
           One card per talk.{" "}
           <span className="text-zinc-400">Device (to ear)</span> is{" "}
           <span className="font-mono">POST /v1/latency</span> after the first
-          successful I2S write (hold→ear).{" "}
+          successful I2S write (release→ear).{" "}
           <span className="text-zinc-400">Server (first-byte)</span> is Convex
           request start → first AUDIO frame scheduled — not puck-to-ear if
           Wi-Fi stalled before play. Incomplete means only one side landed.

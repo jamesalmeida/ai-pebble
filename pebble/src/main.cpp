@@ -70,8 +70,9 @@ static uint8_t gVol = kVolDefault;
 // Default 300 (5m) matches the old default-minutes intent.
 // Old NVS `idle` was uint8 minutes 0–60 — migrate once to nearest
 // preset (0 stays off). Same enterSleep as short PWR. Reset gIdleAt
-// on real user activity only (touch / BOOT / PWR / settings / Replay)
-// — not bat / Wi-Fi / IMU.
+// on real user activity only (touch / BOOT / PWR / settings / Replay
+// / last-reply after play) — not bat / Wi-Fi / IMU. Do not
+// enterSleep when playback ends.
 static const uint16_t kIdlePresets[] = {30, 60, 120, 300, 600, 900};
 static const uint8_t kIdlePresetN = 6;
 static const uint16_t kIdleDefaultSec = 300;
@@ -217,11 +218,12 @@ static volatile bool gBatCrit = false;
 static uint32_t gCritGraceUntil = 0;
 static void drawLowWarnChrome();
 // #89 puck — META `rtt` 1 paints an on-glass timer from
-// hold-to-talk start until the first successful I2S write
-// (playPcm / what the kid hears). 0 / absent = off. Not first
-// AUDIO TCP enqueue and not server META. Cached from the last
-// META so listen/think of the next turn can paint before this
-// turn's META. No NVS. App owns the desk toggle.
+// PTT release (end of hold-to-talk / utter send begins)
+// until the first successful I2S write (playPcm / to-ear).
+// fw 35: not button-down / hold start. 0 / absent = off.
+// Not first AUDIO TCP enqueue and not server META. Cached
+// from the last META so think of the next turn can paint
+// before this turn's META. No NVS. App owns the desk toggle.
 // fw 31/33: when THIS utter's META had rtt:1 and playPcm set
 // gRttLastMs, POST /v1/latency after stream END (off the hot path).
 // fw 34: optional META `tid` (opaque ≤32) echoed on that POST.
@@ -583,7 +585,7 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
   gfx->print(s);
 }
 
-// #89 — listen/think only (core 0 orb). Flag check is free when off.
+// #89 — think after release (core 0 orb). Flag check is free when off.
 static const int16_t kRttPillX = 158;
 static const int16_t kRttPillY = 368;
 static const int16_t kRttPillW = 150;
@@ -607,6 +609,8 @@ static void drawRttChrome() {
   drawCentered(buf, 374, 3, gfx->color565(240, 240, 240));
 }
 
+// fw 35: start at PTT release (capture ended / send begins),
+// not button-down. Stop is still first successful i2s.write.
 static void startRttClock() {
   gRttStartMs = millis();
   gRttHoldMs = 0;
@@ -1676,7 +1680,9 @@ static void pollAwakeBattery() {
 
 // #60 — same enterSleep as short PWR. Mid-listen / think / first-play /
 // Replay / OTA must not sleep. Settings may (they walked away). Bat /
-// Wi-Fi / IMU ticks do not reset gIdleAt. 0 seconds = disabled.
+// Wi-Fi / IMU ticks do not reset gIdleAt. fw 35: first-play END /
+// last-reply resets gIdleAt so they get a full window to read —
+// do not enterSleep when playback ends. 0 seconds = disabled.
 static bool canIdleSleep() {
   if (!gIdleSec || gAsleep || gOtaBusy) return false;
   if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
@@ -1705,6 +1711,9 @@ static void showLastReply() {
   resetReplyTouch();
   paintSpeech(false, true);
   gScreen = Screen::Reply;
+  // fw 35: full idle window to read karaoke / ask again.
+  // Do not enterSleep here — PWR still force-sleeps.
+  noteIdleActivity();
 }
 
 static void goIdle() {
@@ -2379,6 +2388,9 @@ static void endTurnAudio() {
   // Mute / no AUDIO / cancel must not POST a time-to-END.
   if (!gRttHaveMs) clearRttClock();
   else gRttStartMs = 0;
+  // fw 35: stream END / keep finished — reset idle, stay on
+  // last-reply. Do not enterSleep.
+  noteIdleActivity();
 }
 
 static void pushSpeechLine(const String &line) {
@@ -3807,8 +3819,9 @@ static const size_t kPaintAfterPcm = 3200;
 // stutter worse (James). Start once ~100 ms is queued (3200 B @
 // 16 kHz s16le) — a typical 2–4 KiB first AUDIO often starts
 // immediately. END / mute flush whatever is queued. Karaoke
-// firstPcmMs and the rtt clock start on the first successful
-// i2s.write in playPcm (hold→ear), not on TCP enqueue.
+// firstPcmMs starts on the first successful i2s.write.
+// rtt stop is that same write (to-ear); fw 35 start is
+// PTT release, not hold-down / TCP enqueue.
 static const size_t kPlayPrebuf = 3200;
 // fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
 // coalesce type=3 (each xAI transcript.delta is its own frame) but a
@@ -4011,8 +4024,9 @@ static void playPcm(const uint8_t *data, size_t len) {
       continue;
     }
     zeroStall = 0;
-    // #89 / fw 33: first successful I2S is hold→ear. Not first AUDIO
-    // TCP frame, not server META. Mute never writes — no mark.
+    // #89 / fw 33: first successful I2S is to-ear (stop).
+    // fw 35 start is PTT release. Not first AUDIO TCP frame,
+    // not server META. Mute never writes — no mark.
     // stopRttClock is one-shot (gRttHoldMs).
     stopRttClock();
     off += w;
@@ -4661,7 +4675,6 @@ void loop() {
     return;
   }
   startOrb(OrbMode::Listening);
-  startRttClock();
   kickWifiJoin();
   size_t samples = 0;
   uint8_t chunk[1024];
@@ -4672,6 +4685,9 @@ void loop() {
     memcpy(pcm + samples, chunk, add * 2);
     samples += add;
   }
+  // fw 35: rtt / tFirstAudioMs is release → first I2S, not
+  // button-down. Start when capture ends (BOOT up or max).
+  startRttClock();
   if (samples < SAMPLE_RATE / 4) {
     clearRttClock();
     discardPwrEvents();
