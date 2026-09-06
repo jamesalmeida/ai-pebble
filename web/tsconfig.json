@@ -39,6 +39,9 @@
     "flags.convex.test.ts",
     "devices.convex.test.ts",
     "utterStream.test.ts",
+    "memory.test.ts",
+    "memories.convex.test.ts",
+    "replyLength.test.ts",
     "vitest.config.ts"
   ]
 }
