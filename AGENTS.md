@@ -16,6 +16,10 @@ That includes: new serial/HTTP commands, NVS keys, screens/faces, OTA/`FW_VERSIO
 
 Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VERSION`, `rot`, what’s closed/open). Do that **before** compacting. Do not rely on session memory or chat transcripts.
 
+## Local secrets (fresh clone)
+
+A clone does **not** include `web/.env.local` or `pebble/secrets.h` (both gitignored). Copy from the templates and fill from Convex env / another trusted machine — see README **After cloning / new machine**. Without them: `publish-firmware.py` dies (missing `FIRMWARE_PUBLISH_SECRET`), and a firmware build falls through to `secrets.example.h` (pink `usb`, placeholder Wi-Fi). Never print or commit the real values. On a machine that already has those files, do not ask the human to paste them.
+
 ## Handoff (2026-09-06)
 
 On-device may still be **7** (example-secrets OTA) or **5**. Tree is **8** (`-DFW_VERSION=8`): rebuild with real `pebble/secrets.h` (gitignored) — never publish a bin built from `secrets.example.h` or the puck sticks on pink `usb`. Feature stack: #15 PWR settings + #17 BOOT cancel. `rot=1` (90° CW). Stuck on `usb` → USB `scripts/flash-pebble.py` (cannot OTA from that face).
@@ -114,7 +118,7 @@ python3 scripts/provision-pebble.py
 - `W\tssid\tpassword` — add/update Wi-Fi only (token already on device). Blank token prompt in the script sends this.
 - `WDEL\tssid` — drop one network.
 - Up to **16** networks in NVS (`ws0`/`wp0` …). Boot scans and joins the first saved SSID that is in range (MRU order). Old single `ssid`/`pass` keys migrate once.
-- Optional compile-time `pebble/secrets.h` is **gitignored**. `secrets.example.h` is the public template. Convex site URL is `https://industrious-peacock-158.convex.site` (dev).
+- Compile-time `pebble/secrets.h` is **gitignored** (required for a real device). `secrets.example.h` is the public template only — do not flash/OTA a bin built from it. Convex site URL is `https://industrious-peacock-158.convex.site` (dev). Fresh clone: README **After cloning**.
 
 If the parent UI token is gone, it is hashed in Convex and cannot be recovered — **Add pebble** again.
 
@@ -141,7 +145,7 @@ cd pebble && /tmp/piovenv/bin/pio run -e esp32s3_175c
 
 Pebble checks Convex on boot if the published `version` > `FW_VERSION` (`-DFW_VERSION` in `pebble/platformio.ini`). USB serial `OTA` / `OTA FORCE` / `VER`. Manifest is HMAC-SHA256 (`FIRMWARE_HMAC_KEY` in gitignored `secrets.h` + Convex env); the bin is SHA-256 matched while writing. `setInsecure()` is still used for TLS (same as `/v1/utter`); **HMAC + hash** are the integrity check — do not OTA without them. NVS Wi-Fi/token survive OTA and app-only USB. `--full` USB can wipe NVS.
 
-**Do not ask the human for `FIRMWARE_PUBLISH_SECRET` or `FIRMWARE_HMAC_KEY`.** They are already on this machine: publish secret in gitignored `web/.env.local` (and Convex env on `industrious-peacock-158`); HMAC key in gitignored `pebble/secrets.h`. `scripts/publish-firmware.py` loads `.env.local` itself. Never print these values. If publish fails with 401/503, check that `.env.local` still has `FIRMWARE_PUBLISH_SECRET` and Convex env still has both keys — do not paste them into chat.
+**Do not ask the human to paste `FIRMWARE_PUBLISH_SECRET` or `FIRMWARE_HMAC_KEY` into chat.** On a machine that already has them: publish secret is in gitignored `web/.env.local` (and Convex env on `industrious-peacock-158`); HMAC key is in gitignored `pebble/secrets.h`. `scripts/publish-firmware.py` loads `.env.local` itself. On a **fresh clone** those files are missing — copy the templates (README **After cloning**) and fill from Convex env / another trusted checkout; still never echo the values. If publish fails with 401/503, check that `.env.local` still has `FIRMWARE_PUBLISH_SECRET` and Convex env still has both keys.
 
 `GET /v1/firmware.bin` on `*.convex.site` is cached by Cloudflare (`public, max-age=14400`) even if the handler sends `Cache-Control: no-store`. The pebble must fetch `/v1/firmware.bin?v=<version>&h=<sha8>` or it can download a stale image. Size mismatch + SHA-256 abort keeps the old slot.
 
