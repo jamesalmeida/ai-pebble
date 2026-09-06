@@ -587,25 +587,26 @@ static uint32_t gBatMs = 0;
 // #69 — displayed % is filtered. Not a chem model: EMA + slew so a
 // coarse AXP gauge (100% on USB → ~60% in a pocket) does not snap
 // the chrome. Voltage is a soft rail only.
-// fw 28 — slew is time-based, not per-poll. fw 22 allowed +2 pts
-// every awake poll (2 Hz settings = ~4%/s). On VBUS the AXP % and
-// the 3.30–4.20 V rail both lie toward 100, so the chrome counted
-// ~1%/s from ~59 to 100. Charge CC is 200 mA — that climb is
-// impossible. Rise while charging is 1% / 2 min; other rise is
-// slower. A large AXP drop off-charger still walks (pocket cliff)
-// at 1%/3 s, not a snap and not 1%/s.
+// fw 28 — AXP charge-% and the 3.30–4.20 V rail both lie toward 100
+// on VBUS (James: ~59 raced +1%/s to 100; unplug slammed to 85).
+// While VBUS/charging: ignore AXP % and charge voltage; hold the
+// last estimate and allow only 1%/2 min physical rise (200 mA CC).
+// Off VBUS: trust voltage-weighted EMA, not the charge gauge.
+// Time-slew toward that target. A large rest disagreement (unplug
+// 59→85, pocket 100→60) walks at 1%/2 s, 1 pt per read — no snap.
+// Brief !ok / −1 on a VBUS edge keeps the last shown (do not reset).
 static bool gBatFiltOn = false;
 static float gBatFilt = 0;
 static int8_t gBatShown = -1;
 static uint32_t gBatFiltMs = 0;
 static uint32_t gBatSlewCarry = 0;
 static int8_t gBatSlewDir = 0; // -1 fall, 0 hold, +1 rise
-static const uint32_t kBatRiseChgMs = 120000;  // 1% / 2 min on charge
-static const uint32_t kBatRiseMs = 180000;     // 1% / 3 min other rise
-static const uint32_t kBatFallMs = 90000;      // 1% / 1.5 min normal fall
-static const uint32_t kBatCliffFallMs = 3000;  // 1% / 3 s pocket 100→60
+static const uint32_t kBatRiseChgMs = 120000; // 1% / 2 min on VBUS
+static const uint32_t kBatRiseMs = 180000;    // 1% / 3 min other rise
+static const uint32_t kBatFallMs = 90000;     // 1% / 1.5 min normal fall
+static const uint32_t kBatSettleMs = 2000;    // 1% / 2 s rest catch-up
 static const uint32_t kBatDtCapMs = 8ul * 3600ul * 1000ul;
-static const int kBatCliffPts = 12;
+static const int kBatSettlePts = 8;
 
 static int8_t voltageToPct(uint16_t mv) {
   if (mv < 3000 || mv > 4400) return -1;
@@ -622,22 +623,42 @@ static void resetBatFilt() {
   gBatSlewDir = 0;
 }
 
-static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
+// Off-charger: prefer voltage when AXP disagrees. Not a chem model.
+static int restTarget(int raw, int vEst) {
+  int t = raw;
+  if (vEst >= 0) {
+    const int d = raw - vEst;
+    if (d > 15) t = (raw + 2 * vEst) / 3;
+    else if (d < -15) t = (2 * raw + vEst) / 3;
+  }
+  if (t < 0) t = 0;
+  if (t > 100) t = 100;
+  return t;
+}
+
+static int8_t smoothPct(int raw, int vEst, bool onWire, uint32_t dtMs) {
   if (raw < 0) {
+    // VBUS insert/remove can drop BAT_PERCENT for a sample.
+    if (gBatFiltOn && gBatShown >= 0) return gBatShown;
     resetBatFilt();
     return -1;
   }
-  int target = raw;
-  if (vEst >= 0) {
-    const int d = raw - vEst;
-    if (!chg && d > 15) {
-      target = (raw + 2 * vEst) / 3;
-    } else if (!chg && d < -15) {
-      target = (2 * raw + vEst) / 3;
-    } else if (chg && d > 25) {
-      target = (2 * raw + vEst) / 3;
-    }
+
+  int target;
+  if (onWire && gBatFiltOn && gBatShown >= 0) {
+    // Hold. AXP % / Vchg both optimistic on VBUS. One-step-ahead
+    // so the 1%/2 min slew can tick up; never chase raw 100.
+    target = (int)gBatShown;
+    if (target < 100) target += 1;
+  } else if (onWire) {
+    // First sample already on USB — take the less optimistic of
+    // AXP vs voltage once, then hold on later polls.
+    if (vEst >= 0 && vEst < raw) target = vEst;
+    else target = raw;
+  } else {
+    target = restTarget(raw, vEst);
   }
+
   if (!gBatFiltOn) {
     gBatFiltOn = true;
     gBatFilt = (float)target;
@@ -646,12 +667,27 @@ static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
     gBatSlewDir = 0;
     return gBatShown;
   }
-  gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
-  int want = (int)(gBatFilt + 0.5f);
+
+  if (onWire) {
+    gBatFilt = (float)gBatShown;
+  } else {
+    gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
+  }
+  // Large rest gap (unplug 59→85): walk to restTarget, not the
+  // first EMA step, or settle would never arm (gap stays < 8).
+  int want;
+  const int shown = (int)gBatShown;
+  const int restGap = target > shown ? target - shown : shown - target;
+  if (onWire) {
+    want = target;
+  } else if (restGap >= kBatSettlePts) {
+    want = target;
+  } else {
+    want = (int)(gBatFilt + 0.5f);
+  }
   if (want < 0) want = 0;
   if (want > 100) want = 100;
 
-  const int shown = (int)gBatShown;
   const int8_t dir = want > shown ? 1 : want < shown ? -1 : 0;
   if (dir == 0) {
     gBatSlewCarry = 0;
@@ -665,18 +701,22 @@ static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
   if (dtMs > kBatDtCapMs) dtMs = kBatDtCapMs;
   gBatSlewCarry += dtMs;
 
+  const int gap = want > shown ? want - shown : shown - want;
   uint32_t period;
-  if (dir > 0) {
-    period = chg ? kBatRiseChgMs : kBatRiseMs;
-  } else if (!chg && shown - raw >= kBatCliffPts) {
-    period = kBatCliffFallMs;
+  if (!onWire && gap >= kBatSettlePts) {
+    period = kBatSettleMs;
+  } else if (dir > 0) {
+    period = onWire ? kBatRiseChgMs : kBatRiseMs;
   } else {
     period = kBatFallMs;
   }
   if (period < 1) period = 1;
-  const int steps = (int)(gBatSlewCarry / period);
+  int steps = (int)(gBatSlewCarry / period);
   if (steps <= 0) return gBatShown;
   gBatSlewCarry %= period;
+  // Settle is 1%/2 s — a long dt (sleep / closed settings) must
+  // not apply the whole gap in one read (unplug slam to 85).
+  if (period <= kBatSettleMs && steps > 1) steps = 1;
   int next = shown + dir * steps;
   if (dir > 0 && next > want) next = want;
   if (dir < 0 && next < want) next = want;
@@ -700,13 +740,19 @@ static BatSnap readBattery() {
   const uint32_t now = millis();
   const uint32_t dt = gBatFiltMs ? now - gBatFiltMs : 0;
   gBatFiltMs = now;
+  const bool onWire = s.vbus || s.chg;
   if (!s.ok || p < 0) {
-    s.pct = smoothPct(-1, -1, false, dt);
+    if (gBatFiltOn && gBatShown >= 0) {
+      s.ok = true;
+      s.pct = gBatShown;
+      return s;
+    }
+    s.pct = smoothPct(-1, -1, onWire, dt);
     return s;
   }
   const int raw = p > 100 ? 100 : p;
   const uint16_t mv = gPmu.getBattVoltage();
-  s.pct = smoothPct(raw, (int)voltageToPct(mv), s.chg, dt);
+  s.pct = smoothPct(raw, (int)voltageToPct(mv), onWire, dt);
   return s;
 }
 
