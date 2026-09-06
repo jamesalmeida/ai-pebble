@@ -1378,8 +1378,11 @@ static const uint32_t kTextFrameMax = 4096;
 static const size_t kReplyMax = 1400;
 // First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
 static const size_t kPaintAfterPcm = 3200;
-// fw 11 waited for !rawPending (socket idle) + 180 ms, which coalesced
-// REPLY_DELTA into sentence-sized late blobs. Paint between frames.
+// fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
+// coalesce type=3 (each xAI transcript.delta is its own frame) but a
+// hot stream never goes idle, so firmware painted late sentence blobs.
+// xAI may still send multi-word deltas; AUDIO mutations can also delay
+// later REPLY_DELTA. Paint between frames; reveal by heard PCM.
 static const uint32_t kPaintMinMs = 50;
 // 16 kHz s16le mono. ~14 chars/s English + a small lead so the first
 // word is not stuck behind the 100 ms audio-priority gate.
@@ -1570,15 +1573,25 @@ static size_t utf8Floor(const String &s, size_t i) {
   return i;
 }
 
-// Prefix of `live` that should be on screen for this much PCM.
-// Mute / END snap to the full string. Word-boundary when we can
-// (last space) so we do not blit a mid-word glyph; first in-progress
-// word still grows so "Hi" is not delayed until a later space.
-static String revealReply(const String &live, size_t pcmWritten, bool snapFull) {
+// Heard PCM: never ahead of bytes written to I2S, but do not treat a
+// write-burst as already spoken (speaker playhead ≈ wall clock).
+static size_t heardPcmBytes(size_t pcmWritten, uint32_t firstPcmMs) {
+  if (!pcmWritten) return 0;
+  if (!firstPcmMs) return pcmWritten;
+  const size_t heard = (size_t)(millis() - firstPcmMs) * (kPcmBytesPerSec / 1000);
+  return heard < pcmWritten ? heard : pcmWritten;
+}
+
+// Prefix of `live` for this much heard PCM. Mute / END snap to the full
+// string. Word-boundary when we can (last space) so we do not blit a
+// mid-word glyph; first in-progress word still grows so "Hi" is not
+// delayed until a later space. Late deltas (spoken >= live) show all
+// we have; early / multi-word xAI blobs drip as speech progresses.
+static String revealReply(const String &live, size_t heardPcm, bool snapFull) {
   if (!live.length()) return String();
   if (snapFull) return live;
   const size_t spoken =
-      (size_t)((pcmWritten * (uint64_t)kSpeechCharsPerSec) / kPcmBytesPerSec) +
+      (size_t)((heardPcm * (uint64_t)kSpeechCharsPerSec) / kPcmBytesPerSec) +
       kRevealLeadChars;
   if (spoken >= live.length()) return live;
   size_t cut = utf8Floor(live, spoken);
@@ -1591,12 +1604,14 @@ static String revealReply(const String &live, size_t pcmWritten, bool snapFull) 
   return live.substring(0, cut);
 }
 
-static void maybePaintKaraoke(const String &live, size_t pcmWritten, bool ended,
-                             uint32_t *lastPaint, String *lastShown) {
+static void maybePaintKaraoke(const String &live, size_t pcmWritten,
+                             uint32_t firstPcmMs, bool ended, uint32_t *lastPaint,
+                             String *lastShown) {
   if (!live.length()) return;
   const bool snapFull = gMute || ended;
   if (!snapFull && pcmWritten < kPaintAfterPcm) return;
-  const String shown = revealReply(live, pcmWritten, snapFull);
+  const String shown =
+      revealReply(live, heardPcmBytes(pcmWritten, firstPcmMs), snapFull);
   if (!shown.length()) return;
   const bool due =
       ended || *lastPaint == 0 || (millis() - *lastPaint >= kPaintMinMs);
@@ -1657,6 +1672,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
   live.reserve(256);
   String lastShown;
   size_t pcmWritten = 0;
+  uint32_t firstPcmMs = 0;
   bool ended = false;
   uint32_t lastPaint = 0;
   const unsigned long t0 = millis();
@@ -1709,6 +1725,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
       // Start I2S on the first PCM chunk. Poll latency may precede this;
       // never wait on REPLY_DELTA / END / gfx before writing.
       if (pcmWritten == 0 && take) {
+        firstPcmMs = millis();
         Serial.printf("utter audio first %u\n", (unsigned)take);
       }
       playPcm(pay, take);
@@ -1747,7 +1764,8 @@ static UtterStatus readUtterStream(UtterBody *b) {
     // After I2S (AUDIO) or append (DELTA). Never gate on socket idle —
     // a hot stream never goes !rawPending, which is why fw 11 painted
     // late sentence blobs. Rate-limit blit so gfx cannot starve PCM.
-    maybePaintKaraoke(live, pcmWritten, ended, &lastPaint, &lastShown);
+    maybePaintKaraoke(live, pcmWritten, firstPcmMs, ended, &lastPaint,
+                     &lastShown);
   }
 
   free(pay);
