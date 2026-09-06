@@ -614,21 +614,12 @@ static void drawLowFace() {
   present();
 }
 
-// Mid-play sample: stop a long story if we crossed critical. Do not
-// touch gfx (I2S path). OTA never calls this.
+// Mid-play: stop a long story if crit was already latched (idle poll).
+// No AXP / I2C here — record / stream / play stay off the battery path.
 static void noteCritPlay(size_t played) {
-  if (gOtaBusy || !gPmuOk) return;
-  static uint32_t last = 0;
-  const uint32_t now = millis();
-  if (now - last < 1000) return;
-  last = now;
-  const BatSnap s = readBattery();
-  applyBatFlags(s);
-  gBat = s;
-  if (gBatCrit && played >= kCritStoryBytes) {
-    Serial.println("bat crit stop story");
-    gStopPlay = true;
-  }
+  if (gOtaBusy || !gBatCrit || played < kCritStoryBytes) return;
+  Serial.println("bat crit stop story");
+  gStopPlay = true;
 }
 
 static void batLabel(const BatSnap &s, char *out, size_t n) {
