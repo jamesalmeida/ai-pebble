@@ -528,11 +528,22 @@ static const int16_t kSetBrtY = 256;
 static const int16_t kSetVolY = 292;
 static const int16_t kSetIdleY = 328;
 static const int16_t kSetFwY = 364;
+// fw 28 — stepper cluster on bright / vol / idle. Value is centered
+// here with geometric chevrons on each side. Hit split is this X
+// (not the row midpoint): fw 26 drew `60m` on the far right, so a
+// mid-row split put the number entirely in the + half and idle
+// only went up. Whole row is still the target — generous pads,
+// not the glyph alone.
+static const int16_t kSetStepValCx = 284;
+static const int16_t kSetStepLeftCx = 220;
+static const int16_t kSetStepRightCx = 352;
 static_assert((kSetTitleY & 1) == 0 && (kSetBatY & 1) == 0 &&
                   (kSetBackY & 1) == 0 && (kSetWifiY & 1) == 0 &&
                   (kSetRotY & 1) == 0 && (kSetMuteY & 1) == 0 &&
                   (kSetBrtY & 1) == 0 && (kSetVolY & 1) == 0 &&
-                  (kSetIdleY & 1) == 0 && (kSetFwY & 1) == 0,
+                  (kSetIdleY & 1) == 0 && (kSetFwY & 1) == 0 &&
+                  (kSetStepValCx & 1) == 0 && (kSetStepLeftCx & 1) == 0 &&
+                  (kSetStepRightCx & 1) == 0,
               "settings rows must be even");
 // Firmware detail pane (#47). Own back row — title + large version
 // would collide with kSetBackY. All even for CO5300.
@@ -576,10 +587,26 @@ static uint32_t gBatMs = 0;
 // #69 — displayed % is filtered. Not a chem model: EMA + slew so a
 // coarse AXP gauge (100% on USB → ~60% in a pocket) does not snap
 // the chrome. Voltage is a soft rail only.
+// fw 28 — AXP charge-% and the 3.30–4.20 V rail both lie toward 100
+// on VBUS (James: ~59 raced +1%/s to 100; unplug slammed to 85).
+// While VBUS/charging: ignore AXP % and charge voltage; hold the
+// last estimate and allow only 1%/2 min physical rise (200 mA CC).
+// Off VBUS: trust voltage-weighted EMA, not the charge gauge.
+// Time-slew toward that target. A large rest disagreement (unplug
+// 59→85, pocket 100→60) walks at 1%/2 s, 1 pt per read — no snap.
+// Brief !ok / −1 on a VBUS edge keeps the last shown (do not reset).
 static bool gBatFiltOn = false;
 static float gBatFilt = 0;
 static int8_t gBatShown = -1;
 static uint32_t gBatFiltMs = 0;
+static uint32_t gBatSlewCarry = 0;
+static int8_t gBatSlewDir = 0; // -1 fall, 0 hold, +1 rise
+static const uint32_t kBatRiseChgMs = 120000; // 1% / 2 min on VBUS
+static const uint32_t kBatRiseMs = 180000;    // 1% / 3 min other rise
+static const uint32_t kBatFallMs = 90000;     // 1% / 1.5 min normal fall
+static const uint32_t kBatSettleMs = 2000;    // 1% / 2 s rest catch-up
+static const uint32_t kBatDtCapMs = 8ul * 3600ul * 1000ul;
+static const int kBatSettlePts = 8;
 
 static int8_t voltageToPct(uint16_t mv) {
   if (mv < 3000 || mv > 4400) return -1;
@@ -589,40 +616,112 @@ static int8_t voltageToPct(uint16_t mv) {
   return (int8_t)p;
 }
 
-static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
-  if (raw < 0) {
-    gBatFiltOn = false;
-    gBatShown = -1;
-    return -1;
-  }
-  int target = raw;
+static void resetBatFilt() {
+  gBatFiltOn = false;
+  gBatShown = -1;
+  gBatSlewCarry = 0;
+  gBatSlewDir = 0;
+}
+
+// Off-charger: prefer voltage when AXP disagrees. Not a chem model.
+static int restTarget(int raw, int vEst) {
+  int t = raw;
   if (vEst >= 0) {
     const int d = raw - vEst;
-    if (!chg && d > 15) {
-      target = (raw + 2 * vEst) / 3;
-    } else if (!chg && d < -15) {
-      target = (2 * raw + vEst) / 3;
-    } else if (chg && d > 25) {
-      target = (2 * raw + vEst) / 3;
-    }
+    if (d > 15) t = (raw + 2 * vEst) / 3;
+    else if (d < -15) t = (2 * raw + vEst) / 3;
   }
+  if (t < 0) t = 0;
+  if (t > 100) t = 100;
+  return t;
+}
+
+static int8_t smoothPct(int raw, int vEst, bool onWire, uint32_t dtMs) {
+  if (raw < 0) {
+    // VBUS insert/remove can drop BAT_PERCENT for a sample.
+    if (gBatFiltOn && gBatShown >= 0) return gBatShown;
+    resetBatFilt();
+    return -1;
+  }
+
+  int target;
+  if (onWire && gBatFiltOn && gBatShown >= 0) {
+    // Hold. AXP % / Vchg both optimistic on VBUS. One-step-ahead
+    // so the 1%/2 min slew can tick up; never chase raw 100.
+    target = (int)gBatShown;
+    if (target < 100) target += 1;
+  } else if (onWire) {
+    // First sample already on USB — take the less optimistic of
+    // AXP vs voltage once, then hold on later polls.
+    if (vEst >= 0 && vEst < raw) target = vEst;
+    else target = raw;
+  } else {
+    target = restTarget(raw, vEst);
+  }
+
   if (!gBatFiltOn) {
     gBatFiltOn = true;
     gBatFilt = (float)target;
     gBatShown = (int8_t)target;
+    gBatSlewCarry = 0;
+    gBatSlewDir = 0;
     return gBatShown;
   }
-  gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
-  int next = (int)(gBatFilt + 0.5f);
+
+  if (onWire) {
+    gBatFilt = (float)gBatShown;
+  } else {
+    gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
+  }
+  // Large rest gap (unplug 59→85): walk to restTarget, not the
+  // first EMA step, or settle would never arm (gap stays < 8).
+  int want;
+  const int shown = (int)gBatShown;
+  const int restGap = target > shown ? target - shown : shown - target;
+  if (onWire) {
+    want = target;
+  } else if (restGap >= kBatSettlePts) {
+    want = target;
+  } else {
+    want = (int)(gBatFilt + 0.5f);
+  }
+  if (want < 0) want = 0;
+  if (want > 100) want = 100;
+
+  const int8_t dir = want > shown ? 1 : want < shown ? -1 : 0;
+  if (dir == 0) {
+    gBatSlewCarry = 0;
+    gBatSlewDir = 0;
+    return gBatShown;
+  }
+  if (dir != gBatSlewDir) {
+    gBatSlewCarry = 0;
+    gBatSlewDir = dir;
+  }
+  if (dtMs > kBatDtCapMs) dtMs = kBatDtCapMs;
+  gBatSlewCarry += dtMs;
+
+  const int gap = want > shown ? want - shown : shown - want;
+  uint32_t period;
+  if (!onWire && gap >= kBatSettlePts) {
+    period = kBatSettleMs;
+  } else if (dir > 0) {
+    period = onWire ? kBatRiseChgMs : kBatRiseMs;
+  } else {
+    period = kBatFallMs;
+  }
+  if (period < 1) period = 1;
+  int steps = (int)(gBatSlewCarry / period);
+  if (steps <= 0) return gBatShown;
+  gBatSlewCarry %= period;
+  // Settle is 1%/2 s — a long dt (sleep / closed settings) must
+  // not apply the whole gap in one read (unplug slam to 85).
+  if (period <= kBatSettleMs && steps > 1) steps = 1;
+  int next = shown + dir * steps;
+  if (dir > 0 && next > want) next = want;
+  if (dir < 0 && next < want) next = want;
   if (next < 0) next = 0;
   if (next > 100) next = 100;
-  int maxStep = 2;
-  if (dtMs >= 1500) maxStep = 4;
-  if (gBatShown >= 0) {
-    const int d = next - (int)gBatShown;
-    if (d > maxStep) next = (int)gBatShown + maxStep;
-    else if (d < -maxStep) next = (int)gBatShown - maxStep;
-  }
   gBatShown = (int8_t)next;
   return gBatShown;
 }
@@ -630,8 +729,7 @@ static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
 static BatSnap readBattery() {
   BatSnap s{};
   if (!gPmuOk) {
-    gBatFiltOn = false;
-    gBatShown = -1;
+    resetBatFilt();
     s.pct = -1;
     return s;
   }
@@ -642,13 +740,19 @@ static BatSnap readBattery() {
   const uint32_t now = millis();
   const uint32_t dt = gBatFiltMs ? now - gBatFiltMs : 0;
   gBatFiltMs = now;
+  const bool onWire = s.vbus || s.chg;
   if (!s.ok || p < 0) {
-    s.pct = smoothPct(-1, -1, false, dt);
+    if (gBatFiltOn && gBatShown >= 0) {
+      s.ok = true;
+      s.pct = gBatShown;
+      return s;
+    }
+    s.pct = smoothPct(-1, -1, onWire, dt);
     return s;
   }
   const int raw = p > 100 ? 100 : p;
   const uint16_t mv = gPmu.getBattVoltage();
-  s.pct = smoothPct(raw, (int)voltageToPct(mv), s.chg, dt);
+  s.pct = smoothPct(raw, (int)voltageToPct(mv), onWire, dt);
   return s;
 }
 
@@ -808,6 +912,50 @@ static void drawSettingRow(int16_t y, const char *left, const char *right) {
   }
 }
 
+// Geometric ◀ / ▶ via even 2 px bands. No font glyph — fw 13's
+// C-arrow read broken. dir < 0 = left, dir > 0 = right.
+static void drawChevron(int16_t cx, int16_t cy, int dir, uint16_t color) {
+  const int16_t w = 12;
+  const int16_t h = 16;
+  cx &= ~1;
+  cy &= ~1;
+  const int16_t y0 = (cy - h / 2) & ~1;
+  const int16_t bands = h / 2;
+  const int16_t midBand = bands / 2;
+  for (int16_t dy = 0; dy < h; dy += 2) {
+    const int16_t band = dy / 2;
+    const int16_t fromEnd =
+        (band < midBand) ? (int16_t)(band + 1) : (int16_t)(bands - band);
+    int16_t span = (int16_t)((int32_t)w * fromEnd / midBand);
+    span &= ~1;
+    if (span < 2) span = 2;
+    const int16_t x0 =
+        dir > 0 ? (cx - w / 2) & ~1 : (cx + w / 2 - span) & ~1;
+    fillEven(x0, y0 + dy, span, 2, color);
+  }
+}
+
+// bright / vol / idle: label + ← value →. Chevrons dim at the clamp
+// so 60m / 100% / off do not look like they wrap.
+static void drawStepperRow(int16_t y, const char *left, const char *value,
+                           bool canDown, bool canUp) {
+  fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setCursor(86, (y + 12) & ~1);
+  gfx->print(left);
+  const int16_t cy = (y + kSetRowH / 2) & ~1;
+  const uint16_t on = gfx->color565(140, 190, 255);
+  const uint16_t dim = gfx->color565(50, 70, 100);
+  drawChevron(kSetStepLeftCx, cy, -1, canDown ? on : dim);
+  drawChevron(kSetStepRightCx, cy, 1, canUp ? on : dim);
+  if (value && value[0]) {
+    drawCenteredAt(value, kSetStepValCx, (y + 12) & ~1, 2, on);
+  }
+}
+
+static int stepperDir(int16_t x) { return x < kSetStepValCx ? -1 : 1; }
+
 static void clipLabel(const String &in, char *out, size_t maxn) {
   size_t n = in.length();
   if (n >= maxn) n = maxn - 1;
@@ -858,9 +1006,10 @@ static void showSettings() {
   drawSettingRow(kSetWifiY, "wifi", wifi);
   drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
-  drawSettingRow(kSetBrtY, "bright", brt); // left − / right +
-  drawSettingRow(kSetVolY, "vol", vol);
-  drawSettingRow(kSetIdleY, "idle", idle); // left −5 / right +5 min; 0 = off
+  drawStepperRow(kSetBrtY, "bright", brt, gBrt > kBrtMin, gBrt < kBrtMax);
+  drawStepperRow(kSetVolY, "vol", vol, gVol > 0, gVol < kVolMax);
+  drawStepperRow(kSetIdleY, "idle", idle, gIdleMins > 0,
+                 gIdleMins < kIdleMax);
   drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
   gBat = readBattery();
   applyBatFlags(gBat);
@@ -1755,22 +1904,19 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     return;
   }
   if (inSettingRow(x, y, kSetBrtY)) {
-    const int16_t mid = kSetRowX + kSetRowW / 2;
-    bumpBrt(x < mid ? -1 : 1);
+    bumpBrt(stepperDir(x));
     showSettings();
     Serial.printf("OK brt %d tap\n", (int)gBrt);
     return;
   }
   if (inSettingRow(x, y, kSetVolY)) {
-    const int16_t mid = kSetRowX + kSetRowW / 2;
-    bumpVol(x < mid ? -1 : 1);
+    bumpVol(stepperDir(x));
     showSettings();
     Serial.printf("OK vol %d tap\n", (int)gVol);
     return;
   }
   if (inSettingRow(x, y, kSetIdleY)) {
-    const int16_t mid = kSetRowX + kSetRowW / 2;
-    bumpIdle(x < mid ? -1 : 1);
+    bumpIdle(stepperDir(x));
     showSettings();
     Serial.printf("OK idle %d tap\n", (int)gIdleMins);
     return;
