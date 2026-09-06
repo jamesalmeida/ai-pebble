@@ -4,17 +4,17 @@ Read this before flashing, provisioning, or changing Convex/auth. Product overvi
 
 Repo: `~/dev/grok-pebble` (not `~/Projects`). GitHub: `jamesalmeida/grok-pebble`.
 
-## Keep docs current (before compaction)
+## Keep this file up to date
 
-When a session is long, about to compact, or you learned a hardware / flash / API gotcha:
+**Always** update **this file** in the same change as pebble firmware and/or the parent app (Next.js, Convex, HTTP). Do not ship a behavior change and leave this document stale.
 
-1. Write the finding into **this file** (exact commands, ports, addresses).
+That includes: new serial/HTTP commands, NVS keys, screens/faces, OTA/`FW_VERSION`, partition/flash steps, Convex routes/tables/env, parent UI that agents must not break, and any hardware/flash/API gotcha you just learned (exact commands, ports, addresses).
+
+1. Write it here first.
 2. Put anything a human would need in **`README.md`**.
-3. Then compact. Do not rely on session memory or chat transcripts.
+3. Commit and **push `main`** with the code (and when an issue is done). Do not leave completed work only in the session.
 
-Do this **before** compaction, not after.
-
-Commit and **push `main`** when an issue is done (do not leave completed work only in the session).
+Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VERSION`, `rot`, what’s closed/open). Do that **before** compacting. Do not rely on session memory or chat transcripts.
 
 ## Handoff (2026-09-06)
 

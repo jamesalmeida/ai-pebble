@@ -6,7 +6,7 @@ Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays o
 
 Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
-Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that file (and this README if a human needs it) **before** a long session is compacted.
+Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that file in the **same change** as firmware or app work (and this README if a human needs it). Do that before compacting a long session.
 
 ## Stack
 
