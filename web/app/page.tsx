@@ -43,7 +43,7 @@ export default function Home() {
             ) : null}
           </h1>
           <p className="mt-1 text-zinc-400">
-            Transcripts, pause, and the voice your kid hears.
+            Transcripts, pause, memories, and the voice your kid hears.
           </p>
         </div>
         <button
@@ -625,7 +625,143 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           ) : null}
         </div>
       </section>
+
+      <MemoriesSection deviceId={deviceId} />
     </div>
+  );
+}
+
+function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
+  const listed = useQuery(api.memories.listForDevice, { deviceId });
+  const removeMemory = useMutation(api.memories.remove);
+  const clearMemories = useMutation(api.memories.clear);
+  const [pendingId, setPendingId] = useState<Id<"memories"> | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    setPendingId(null);
+    setClearing(false);
+    setConfirmClear(false);
+    setError(false);
+  }, [deviceId]);
+
+  async function onDelete(memoryId: Id<"memories">) {
+    if (pendingId || clearing) return;
+    setPendingId(memoryId);
+    setError(false);
+    try {
+      await removeMemory({ deviceId, memoryId });
+    } catch {
+      setError(true);
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  async function onClear() {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    if (pendingId || clearing) return;
+    setClearing(true);
+    setError(false);
+    try {
+      await clearMemories({ deviceId });
+      setConfirmClear(false);
+    } catch {
+      setError(true);
+    } finally {
+      setClearing(false);
+    }
+  }
+
+  const memories = listed?.memories ?? [];
+  const usedChars = listed?.usedChars ?? 0;
+
+  return (
+    <section className="rounded-3xl border border-zinc-800 p-5 lg:col-span-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-medium">Memories</h2>
+          <p className="mt-1 text-xs text-zinc-500">
+            Facts the pebble keeps across chats. List and delete only — no
+            manual add. Voice forget is not in v1.
+          </p>
+        </div>
+        {listed !== undefined ? (
+          <p className="text-xs text-zinc-500" aria-live="polite">
+            {usedChars} / 2000 characters
+          </p>
+        ) : null}
+      </div>
+      {listed === undefined ? (
+        <p className="mt-4 text-sm text-zinc-500">Loading memories…</p>
+      ) : memories.length === 0 ? (
+        <p className="mt-4 text-sm text-zinc-500">
+          No memories yet. The pebble saves a fact when the kid asks it to
+          remember something stable, like a sibling or pet name.
+        </p>
+      ) : (
+        <ul className="mt-4 flex flex-col gap-2">
+          {memories.map((row) => (
+            <li
+              key={row._id}
+              className="flex flex-wrap items-start justify-between gap-3 rounded-2xl bg-zinc-950/40 px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-sm text-zinc-100">{row.text}</p>
+                <p className="mt-1 text-[11px] uppercase tracking-wide text-zinc-500">
+                  {row.source === "model" ? "Spoken" : "Parent"} ·{" "}
+                  {new Date(row.createdAt).toLocaleString()}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onDelete(row._id)}
+                disabled={pendingId !== null || clearing}
+                aria-label={`Delete memory: ${row.text}`}
+                className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {pendingId === row._id ? "Deleting…" : "Delete"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {memories.length > 0 ? (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void onClear()}
+            disabled={pendingId !== null || clearing}
+            className="rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {clearing
+              ? "Clearing…"
+              : confirmClear
+                ? "Confirm clear all"
+                : "Clear all"}
+          </button>
+          {confirmClear && !clearing ? (
+            <button
+              type="button"
+              onClick={() => setConfirmClear(false)}
+              className="text-sm text-zinc-500"
+            >
+              Cancel
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {error ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t update memories — try again.
+        </p>
+      ) : null}
+    </section>
   );
 }
 

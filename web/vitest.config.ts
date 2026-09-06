@@ -7,6 +7,7 @@ export default defineConfig({
       "flags.convex.test.ts",
       "assistantName.convex.test.ts",
       "devices.convex.test.ts",
+      "memories.convex.test.ts",
     ],
     server: {
       deps: {

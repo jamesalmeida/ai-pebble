@@ -32,6 +32,14 @@ export default defineSchema({
     startedAt: v.number(),
   }).index("by_device", ["deviceId"]),
 
+  // Per-device spoken facts (#7). Cap is ~2000 chars of `text`, not row count.
+  memories: defineTable({
+    deviceId: v.id("devices"),
+    text: v.string(),
+    source: v.union(v.literal("model"), v.literal("parent")),
+    createdAt: v.number(),
+  }).index("by_device", ["deviceId"]),
+
   messages: defineTable({
     deviceId: v.id("devices"),
     threadId: v.optional(v.id("threads")),

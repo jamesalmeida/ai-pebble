@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
+import { validateRememberFact } from "./memory";
 
 export const getByTokenHash = internalQuery({
   args: { tokenHash: v.string() },
@@ -336,6 +337,98 @@ export const applyAssistantNameFromSpeech = internalMutation({
       note: `Kid named the voice friend ${checked.name}.`,
       reason: null,
       flag: false,
+    };
+  },
+});
+
+const rememberSpeechResult = v.object({
+  ok: v.boolean(),
+  text: v.string(),
+  reason: v.union(v.string(), v.null()),
+  already: v.boolean(),
+  flag: v.boolean(),
+  flagReason: v.union(v.string(), v.null()),
+  flagSeverity: v.union(flagSeverity, v.null()),
+  note: v.union(v.string(), v.null()),
+});
+
+export const listMemoryTexts = internalQuery({
+  args: { deviceId: v.id("devices") },
+  returns: v.array(v.string()),
+  handler: async (ctx, args) => {
+    const rows = await ctx.db
+      .query("memories")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .collect();
+    return rows
+      .slice()
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((row) => row.text);
+  },
+});
+
+export const applyRememberFromSpeech = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    fact: v.string(),
+  },
+  returns: rememberSpeechResult,
+  handler: async (ctx, args) => {
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    if (!settings) {
+      return {
+        ok: false,
+        text: "",
+        reason: "missing_settings",
+        already: false,
+        flag: false,
+        flagReason: null,
+        flagSeverity: null,
+        note: null,
+      };
+    }
+    const rows = await ctx.db
+      .query("memories")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .collect();
+    const existing = rows.map((row) => row.text);
+    const checked = validateRememberFact(args.fact, {
+      existing,
+      childName: settings.childName,
+      assistantName: settings.assistantName ?? "",
+    });
+    if (!checked.ok) {
+      return {
+        ok: false,
+        text: "",
+        reason: checked.reason,
+        already: false,
+        flag: checked.flag,
+        flagReason: checked.flagReason,
+        flagSeverity: checked.flagSeverity,
+        note: null,
+      };
+    }
+    if (!checked.already) {
+      await ctx.db.insert("memories", {
+        deviceId: args.deviceId,
+        text: checked.text,
+        source: "model",
+        createdAt: Date.now(),
+      });
+    }
+    return {
+      ok: true,
+      text: checked.text,
+      reason: null,
+      already: checked.already,
+      flag: false,
+      flagReason: null,
+      flagSeverity: null,
+      note: checked.already ? null : `Remembered: ${checked.text}`,
     };
   },
 });
