@@ -217,10 +217,12 @@ static volatile bool gBatCrit = false;
 static uint32_t gCritGraceUntil = 0;
 static void drawLowWarnChrome();
 // #89 puck — META `rtt` 1 paints an on-glass timer from
-// hold-to-talk start until first I2S / AUDIO. 0 / absent = off.
-// Cached from the last META so listen/think of the next turn can
-// paint before this turn's META. No NVS. App owns the desk toggle.
-// fw 31: when THIS utter's META had rtt:1 and first AUDIO set
+// hold-to-talk start until the first successful I2S write
+// (playPcm / what the kid hears). 0 / absent = off. Not first
+// AUDIO TCP enqueue and not server META. Cached from the last
+// META so listen/think of the next turn can paint before this
+// turn's META. No NVS. App owns the desk toggle.
+// fw 31/33: when THIS utter's META had rtt:1 and playPcm set
 // gRttLastMs, POST /v1/latency after stream END (off the hot path).
 static volatile bool gRtt = false;
 static volatile bool gRttThisUtter = false;
@@ -383,7 +385,7 @@ static void wakeWifiOn() {
     return;
   }
   // Off the utter path: begin only. Do not scan or wait here.
-  // postUtterance waits for an IP (fw 32 / #94).
+  // postUtterance does a short IP check (fw 33: 2 s max).
   beginMruJoin();
 }
 
@@ -2368,7 +2370,10 @@ static bool showTransport() { return showStopBtn() || showReplayBtn(); }
 static void endTurnAudio() {
   gAudioPlaying = false;
   gTurnLive = false;
-  stopRttClock();
+  // Only playPcm's first successful i2s.write records gRttLastMs.
+  // Mute / no AUDIO / cancel must not POST a time-to-END.
+  if (!gRttHaveMs) clearRttClock();
+  else gRttStartMs = 0;
 }
 
 static void pushSpeechLine(const String &line) {
@@ -3759,12 +3764,13 @@ static const uint32_t kTextFrameMax = 8192;
 static const size_t kReplyMax = 4096;
 // First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
 static const size_t kPaintAfterPcm = 3200;
-// fw 30 / #88 started I2S after ~200 ms. James on fw 30: first play
-// after sleep still stuttered (join + TLS jitter after WIFI_OFF).
-// fw 32 / #94: ~400 ms @ 16 kHz s16le (12800 B) before the first
-// write. END / mute flush whatever is queued. Karaoke firstPcmMs
-// starts when I2S starts, not on the first packet.
-static const size_t kPlayPrebuf = 12800;
+// fw 33: fw 32's 400 ms watermark delayed first speech and made
+// stutter worse (James). Start once ~100 ms is queued (3200 B @
+// 16 kHz s16le) — a typical 2–4 KiB first AUDIO often starts
+// immediately. END / mute flush whatever is queued. Karaoke
+// firstPcmMs and the rtt clock start on the first successful
+// i2s.write in playPcm (hold→ear), not on TCP enqueue.
+static const size_t kPlayPrebuf = 3200;
 // fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
 // coalesce type=3 (each xAI transcript.delta is its own frame) but a
 // hot stream never goes idle, so firmware painted late sentence blobs.
@@ -3957,6 +3963,7 @@ static void playPcm(const uint8_t *data, size_t len) {
     if (n > 512) n = 512;
     const size_t w = i2s.write(data + off, n);
     if (w == 0) {
+      // Do not skip the chunk (that jumped the keep and looked frozen).
       if (++zeroStall > 40) {
         gAudioPlaying = false;
         return;
@@ -3965,6 +3972,10 @@ static void playPcm(const uint8_t *data, size_t len) {
       continue;
     }
     zeroStall = 0;
+    // #89 / fw 33: first successful I2S is hold→ear. Not first AUDIO
+    // TCP frame, not server META. Mute never writes — no mark.
+    // stopRttClock is one-shot (gRttHoldMs).
+    stopRttClock();
     off += w;
     noteCritPlay(off);
   }
@@ -4079,7 +4090,6 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
   gAudioPlaying = !gMute;
   showLastReply();
   if (!gMute) {
-    stopRttClock();
     playWav(buf, got);
   }
   endTurnAudio();
@@ -4164,11 +4174,10 @@ static UtterStatus readUtterStream(UtterBody *b) {
     } else if (type == kFrmDelta) {
       appendDelta(&live, pay, take);
     } else if (type == kFrmAudio) {
-      // fw 32 / #94: queue into the pending keep until kPlayPrebuf
-      // (~400 ms), then start I2S. First packet alone is ~32–128 ms
-      // — not enough DMA cushion when the next frame is late after
-      // WIFI_OFF join. Never wait on REPLY_DELTA / END / gfx before
-      // the first real write.
+      // fw 33: queue into the pending keep until kPlayPrebuf
+      // (~100 ms), then start I2S. A typical first AUDIO (2–4 KiB)
+      // starts immediately. Never wait on REPLY_DELTA / END / gfx
+      // before the first real write. rtt marks inside playPcm.
       appendPendPcm(pay, take);
       if (!playStarted) {
         // Keep-alloc fail: start on this frame so we still speak.
@@ -4181,7 +4190,6 @@ static UtterStatus readUtterStream(UtterBody *b) {
           gAudioPlaying = !gMute;
           gScreen = Screen::Reply;
           resetReplyTouch();
-          stopRttClock();
           Serial.printf("utter audio first %u\n", (unsigned)queued);
           primeI2sTx();
           if (gPendPcmLen) playPcm(gPendPcm, gPendPcmLen);
@@ -4220,7 +4228,6 @@ static UtterStatus readUtterStream(UtterBody *b) {
         gAudioPlaying = !gMute;
         gScreen = Screen::Reply;
         resetReplyTouch();
-        stopRttClock();
         Serial.printf("utter audio first %u\n", (unsigned)gPendPcmLen);
         primeI2sTx();
         playPcm(gPendPcm, gPendPcmLen);
@@ -4273,52 +4280,26 @@ static UtterStatus readUtterStream(UtterBody *b) {
   return UtterStatus::Ok;
 }
 
-// fw 30 / #88: after WIFI_OFF sleep, wake only begin()s. A short
-// hold can finish before an IP; TLS then races the join (slow TTFB
-// + jittery first AUDIO, or red net?). Wait here — thinking orb is
-// already up; record is done. Already-associated with an IP is a
-// no-op. fw 32 / #94: 12 s + extra 8 s while still associating;
-// retry begin every 4 s; require a local IP, not just WL_CONNECTED.
-// Cancel returns false and leaves the join running (do not WIFI_OFF).
-static const uint32_t kWifiReadyMs = 12000;
-static const uint32_t kWifiReadyExtraMs = 8000;
+// fw 33: after WIFI_OFF sleep, wake + hold already begin() in
+// parallel. Do not block hold-to-talk → POST for 12 s + 8 s
+// (James on fw 32: first speech felt ~40 s). Short ready check
+// only — already has IP is a no-op. Still not ready → net?
+// quickly; join stays running for the next hold. Require a
+// local IP, not just WL_CONNECTED. Cancel returns false and
+// leaves the join running (do not WIFI_OFF).
+static const uint32_t kWifiReadyMs = 2000;
 
 static bool waitWifiReady(uint32_t ms) {
   kickWifiJoin();
   if (wifiHasIp()) return true;
   Serial.println("wifi wait");
   const uint32_t t0 = millis();
-  uint32_t lastKick = millis();
   while (!wifiHasIp() && millis() - t0 < ms) {
     if (gCancelUtter) {
       Serial.println("wifi wait cancel");
       return false;
     }
-    if (millis() - lastKick >= 10000) {
-      kickWifiJoin();
-      lastKick = millis();
-    }
     delay(20);
-  }
-  if (!wifiHasIp() && !gCancelUtter) {
-    const wl_status_t st = WiFi.status();
-    // Still joining — do not fail the utter yet. Hard fail only
-    // when the AP is gone or auth already failed.
-    if (st != WL_NO_SSID_AVAIL && st != WL_CONNECT_FAILED) {
-      Serial.println("wifi wait extra");
-      const uint32_t e0 = millis();
-      while (!wifiHasIp() && millis() - e0 < kWifiReadyExtraMs) {
-        if (gCancelUtter) {
-          Serial.println("wifi wait cancel");
-          return false;
-        }
-        if (millis() - lastKick >= 10000) {
-          kickWifiJoin();
-          lastKick = millis();
-        }
-        delay(20);
-      }
-    }
   }
   const bool ok = wifiHasIp();
   Serial.printf("wifi ready %d %lu\n", ok ? 1 : 0,
@@ -4343,7 +4324,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   if (!host.length()) return UtterStatus::Fail;
 
   gUtterTls.setInsecure();
-  gUtterTls.setHandshakeTimeout(15);
+  gUtterTls.setHandshakeTimeout(8);
   gUtterTls.setTimeout(10000);
   gUtterTls.stop();
   delay(5);
@@ -4352,12 +4333,12 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     return UtterStatus::Canceled;
   }
   if (!gUtterTls.connect(host.c_str(), 443)) {
-    // Fresh DHCP after WIFI_OFF often loses the first TLS. One retry
-    // after another short IP wait — do not paint net? on that race.
+    // Fresh DHCP after WIFI_OFF can lose the first handshake. One
+    // immediate retry — do not wait for Wi-Fi again (fw 32 added 4 s
+    // and stacked with the 12+8 s ready wait toward ~40 s).
     Serial.println("utter tls retry");
     gUtterTls.stop();
-    if (gCancelUtter || !waitWifiReady(4000) ||
-        !gUtterTls.connect(host.c_str(), 443)) {
+    if (gCancelUtter || !gUtterTls.connect(host.c_str(), 443)) {
       utterTeardown();
       return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
     }
@@ -4472,9 +4453,10 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     st = readLegacyWav(&body, replyHdr);
   }
   utterTeardown();
-  // After first AUDIO (gRttHaveMs) and stream/WAV read — never before.
-  // pollLatencyReport fires from loop so karaoke / last-reply paint
-  // are not behind this TLS. rtt off / absent / cancel → no POST.
+  // After first successful I2S (gRttHaveMs) and stream/WAV read —
+  // never before. pollLatencyReport fires from loop so karaoke /
+  // last-reply paint are not behind this TLS. rtt off / absent /
+  // mute / cancel / no I2S → no POST.
   if (!gCancelUtter) queueLatencyReport();
   if (gCancelUtter && st != UtterStatus::Ok) return UtterStatus::Canceled;
   return st;
