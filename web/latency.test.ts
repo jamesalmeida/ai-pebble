@@ -5,7 +5,10 @@ import {
   LATENCY_MS_MAX,
   clampLatencyMs,
   deviceLatencyReportHasMarks,
+  mergeDeviceLatencyReport,
+  parseDeviceLatencyBody,
   parseDeviceLatencyHeaders,
+  parseFirmwareVersionNumber,
   parseLatencyMsHeader,
   wantsResponseTimer,
 } from "./convex/latencyLib.ts";
@@ -51,4 +54,41 @@ test("wantsResponseTimer is on only for true", () => {
   assert.equal(wantsResponseTimer(true), true);
   assert.equal(wantsResponseTimer(false), false);
   assert.equal(wantsResponseTimer(undefined), false);
+});
+
+test("parseDeviceLatencyBody reads tFirstAudioMs and firmwareVersion", () => {
+  assert.deepEqual(parseDeviceLatencyBody(undefined), {});
+  assert.deepEqual(parseDeviceLatencyBody("nope"), {});
+  assert.deepEqual(parseDeviceLatencyBody([]), {});
+  assert.deepEqual(
+    parseDeviceLatencyBody({ tFirstAudioMs: 910, firmwareVersion: 30 }),
+    { tFirstAudioMs: 910, firmwareVersion: 30 },
+  );
+  assert.deepEqual(parseDeviceLatencyBody({ tFirstAudioMs: " 842 " }), {
+    tFirstAudioMs: 842,
+  });
+  assert.deepEqual(parseDeviceLatencyBody({ tFirstAudioMs: -1 }), {});
+  assert.deepEqual(parseDeviceLatencyBody({ firmwareVersion: 0 }), {});
+});
+
+test("parseFirmwareVersionNumber matches the utter header range", () => {
+  assert.equal(parseFirmwareVersionNumber(30), 30);
+  assert.equal(parseFirmwareVersionNumber(" 29 "), 29);
+  assert.equal(parseFirmwareVersionNumber(0), undefined);
+  assert.equal(parseFirmwareVersionNumber(1_000_000), undefined);
+});
+
+test("mergeDeviceLatencyReport prefers the First-Audio header", () => {
+  assert.deepEqual(
+    mergeDeviceLatencyReport({ tFirstAudioMs: 910 }, { tFirstAudioMs: 1 }),
+    { tFirstAudioMs: 910 },
+  );
+  assert.deepEqual(
+    mergeDeviceLatencyReport({}, { tFirstAudioMs: 842, firmwareVersion: 30 }),
+    { tFirstAudioMs: 842, firmwareVersion: 30 },
+  );
+  assert.equal(
+    deviceLatencyReportHasMarks(mergeDeviceLatencyReport({}, {})),
+    false,
+  );
 });

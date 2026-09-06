@@ -1,8 +1,9 @@
 /**
  * #89 admin response-timer log (locked META contract, fw 30 glass timer).
- * Inserts run from /v1/utter via scheduler.runAfter after META / first AUDIO
- * is already on the wire. Never store when settings.responseTimer is off.
- * Device mark is X-Pebble-T-First-Audio only — never extra header names.
+ * Device samples: POST /v1/latency after first audio (streaming). Legacy
+ * /v1/utter header is still parsed. Server samples: runAfter after first
+ * AUDIO is on the wire. Never store when settings.responseTimer is off.
+ * Device mark is tFirstAudioMs only — never extra header names.
  */
 
 import { getAuthUserId } from "@convex-dev/auth/server";

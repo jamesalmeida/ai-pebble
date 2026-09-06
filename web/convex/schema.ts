@@ -120,8 +120,9 @@ export default defineSchema({
     .index("by_thread", ["threadId"]),
 
   // #89 admin response-timer samples. Written only when settings.responseTimer
-  // is on. Device source is X-Pebble-T-First-Audio only; server is Convex
-  // request-start → first AUDIO. Optional unused stage fields are leftover.
+  // is on. Device source is POST /v1/latency (header and/or JSON tFirstAudioMs);
+  // /v1/utter header is legacy. Server is Convex request-start → first AUDIO.
+  // Optional unused stage fields are leftover.
   latencySamples: defineTable({
     deviceId: v.id("devices"),
     createdAt: v.number(),
