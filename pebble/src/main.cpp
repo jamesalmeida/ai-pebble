@@ -221,7 +221,17 @@ static void orbTask(void *) {
   vTaskDelete(nullptr);
 }
 
+static bool gAsleep = false;
+
+static void ensureAwake() {
+  if (!gAsleep) return;
+  gAsleep = false;
+  panel->displayOn();
+  panel->setBrightness(180);
+}
+
 static void startOrb(OrbMode mode) {
+  ensureAwake();
   gOrb = mode;
   if (gOrbTask == nullptr) {
     xTaskCreatePinnedToCore(orbTask, "orb", 12288, nullptr, 1, &gOrbTask, 0);
@@ -235,7 +245,7 @@ static void stopOrb() {
     delay(10);
   }
   gOrbTask = nullptr;
-  panel->setBrightness(180);
+  if (!gAsleep) panel->setBrightness(180);
 }
 
 static String urlDecode(const String &in) {
@@ -325,6 +335,7 @@ static const uint32_t TAP_MS = 280;
 static void showLastReply();
 static void goIdle();
 static void resetSettingsTouch();
+static void waitBootReleased();
 static const char *rotPrefLabel();
 static bool rotIsAuto();
 static void persistRotPref();
@@ -495,6 +506,7 @@ static void showSettings() {
   if (gScreen != Screen::Settings) gSettingsFrom = gScreen;
   resetSettingsTouch();
   stopOrb();
+  ensureAwake();
   panel->setBrightness(200);
   gfx->fillScreen(gfx->color565(0, 8, 28));
   drawCentered("settings", 72, 3, RGB565_WHITE);
@@ -512,7 +524,7 @@ static void showSettings() {
   char fw[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
 
-  drawSettingRow(kSetBackY, "back", "pwr");
+  drawSettingRow(kSetBackY, "back", "tap");
   drawSettingRow(kSetWifiY, "wifi", wifi);
   drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
@@ -532,15 +544,14 @@ static void hideSettings() {
   }
 }
 
-static void handlePwrTap() {
-  if (gScreen == Screen::Settings) {
-    hideSettings();
-    return;
-  }
-  if (gScreen == Screen::Idle || gScreen == Screen::Reply) {
-    showSettings();
-  }
-}
+enum class PwrAct : uint8_t { None, Sleep, Settings };
+
+static bool gPwrHeld = false;
+static bool gChordArmed = false;
+
+static void enterSleep();
+static void wakeFromSleep();
+static void handlePwrAct(PwrAct act);
 
 static bool initTouch() {
   // Waveshare 1.75C Arduino: SensorLib CST9217 on the shared I2C bus.
@@ -570,26 +581,108 @@ static bool initPmu() {
   gPmu.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_200MA);
   gPmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
   gPmu.clearIrqStatus();
-  gPmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+  // SHORT = released before the ~4 s hardware off. NEGATIVE/POSITIVE
+  // track PEK down/up so BOOT+PWR can arm a chord before the short
+  // IRQ latches. Do not enable LONG — chip default still power-off.
+  gPmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ |
+                 XPOWERS_AXP2101_PKEY_NEGATIVE_IRQ |
+                 XPOWERS_AXP2101_PKEY_POSITIVE_IRQ);
   Serial.printf("AXP2101 id 0x%x\n", gPmu.getChipID());
   return true;
 }
 
-// Short PWR is AXP2101 PEK INTSTS (I2C), not a GPIO. The 1.75C
-// schematic does not route AXP_IRQ to a usable ESP32 pin.
-static bool pollPwrShort() {
-  if (!gPmuOk) return false;
+// PWR is AXP2101 PEK INTSTS (I2C), not a GPIO. The 1.75C schematic
+// does not route AXP_IRQ to a usable ESP32 pin. Chord = PEK down
+// while BOOT (GPIO0) is low, or BOOT still low when the short fires.
+static PwrAct pollPwrEvent() {
+  if (!gPmuOk) return PwrAct::None;
   const uint64_t st = gPmu.getIrqStatus();
-  if (!st) return false;
+  if (!st) return PwrAct::None;
+  const bool press = gPmu.isPekeyNegativeIrq();
+  const bool release = gPmu.isPekeyPositiveIrq();
   const bool tap = gPmu.isPekeyShortPressIrq();
   gPmu.clearIrqStatus();
-  return tap;
+
+  if (press) {
+    gPwrHeld = true;
+    if (digitalRead(BOOT_PIN) == LOW) gChordArmed = true;
+  }
+  if (release) gPwrHeld = false;
+  if (!tap) {
+    // Long-press release (no SHORT) must not leave the chord waiter hung.
+    if (release) gChordArmed = false;
+    return PwrAct::None;
+  }
+
+  const bool chord = gChordArmed || digitalRead(BOOT_PIN) == LOW;
+  gChordArmed = false;
+  gPwrHeld = false;
+  return chord ? PwrAct::Settings : PwrAct::Sleep;
 }
 
 static void discardPwrEvents() {
+  gChordArmed = false;
+  gPwrHeld = false;
   if (!gPmuOk) return;
   gPmu.getIrqStatus();
   gPmu.clearIrqStatus();
+}
+
+static void armChordIfPwrHeld() {
+  if (gPwrHeld && digitalRead(BOOT_PIN) == LOW) gChordArmed = true;
+}
+
+// Display suspend, not ESP deep sleep — PEK is not a wake GPIO.
+// stopOrb first (gfx is core 0). Keep gScreen so wake restores the face.
+static void enterSleep() {
+  if (gAsleep) return;
+  gStopPlay = true;
+  stopOrb();
+  gfx->fillScreen(RGB565_BLACK);
+  present();
+  panel->setBrightness(0);
+  panel->displayOff();
+  gAsleep = true;
+  Serial.println("sleep");
+}
+
+static void wakeFromSleep() {
+  if (!gAsleep) return;
+  gAsleep = false;
+  panel->displayOn();
+  panel->setBrightness(180);
+  if (gScreen == Screen::Settings) {
+    showSettings();
+  } else if (gScreen == Screen::Reply && gLastReply.length()) {
+    resetReplyTouch();
+    paintSpeech(false, true);
+  } else {
+    gScreen = Screen::Idle;
+    startOrb(OrbMode::Idle);
+  }
+  Serial.println("wake");
+}
+
+static void handlePwrAct(PwrAct act) {
+  if (act == PwrAct::None) return;
+  if (act == PwrAct::Settings) {
+    if (gAsleep) {
+      gAsleep = false;
+      panel->displayOn();
+      panel->setBrightness(180);
+    }
+    gStopPlay = true;
+    if (gScreen == Screen::Settings) {
+      hideSettings();
+    } else if (gScreen == Screen::Idle || gScreen == Screen::Reply) {
+      showSettings();
+    }
+    waitBootReleased();
+    discardPwrEvents();
+    return;
+  }
+  if (gAsleep) wakeFromSleep();
+  else enterSleep();
 }
 
 static void showLastReply() {
@@ -730,10 +823,10 @@ static float rotCenterDeg(uint8_t r) {
 }
 
 static bool autoRotFrozen() {
-  // Hold-to-talk, karaoke / first play, and local Replay. Thinking
-  // also freezes in practice because postUtterance blocks loop().
-  return gOrb == OrbMode::Listening || gAudioPlaying || gReplaying ||
-         gTurnLive;
+  // Hold-to-talk, karaoke / first play, local Replay, and display sleep.
+  // Thinking also freezes in practice because postUtterance blocks loop().
+  return gAsleep || gOrb == OrbMode::Listening || gAudioPlaying ||
+         gReplaying || gTurnLive;
 }
 
 static void pollAutoRot() {
@@ -1051,6 +1144,7 @@ static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
 }
 
 static void paintSpeech(bool followEnd, bool showRepeat) {
+  ensureAwake();
   stopOrb();
   panel->setBrightness(200);
   gfx->fillScreen(RGB565_BLACK);
@@ -1147,8 +1241,9 @@ static void playKeptPcm() {
     if (gStopPlay) break;
     if (digitalRead(BOOT_PIN) == LOW) break;
     if (gScreen != Screen::Reply) break;
-    if (pollPwrShort()) {
-      handlePwrTap();
+    const PwrAct pwr = pollPwrEvent();
+    if (pwr != PwrAct::None) {
+      handlePwrAct(pwr);
       break;
     }
     size_t n = gLastPcmLen - off;
@@ -1162,7 +1257,7 @@ static void playKeptPcm() {
   gAudioPlaying = false;
   gReplaying = false;
   gStopPlay = false;
-  if (gScreen == Screen::Reply) paintSpeech(false, true);
+  if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
 }
 
 static void pollReplyTouch() {
@@ -1669,7 +1764,7 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw + rot + mute + bat
+//   VER                                          — print fw + rot + mute + bat + sleep
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
@@ -1680,8 +1775,9 @@ bool pollProvisionLine() {
     const BatSnap bat = readBattery();
     char batTxt[12];
     batLabel(bat, batTxt, sizeof(batTxt));
-    Serial.printf("OK fw %d %s rot %s mute %d bat %s\n", FW_VERSION,
-                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0, batTxt);
+    Serial.printf("OK fw %d %s rot %s mute %d bat %s sleep %d\n", FW_VERSION,
+                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0, batTxt,
+                  gAsleep ? 1 : 0);
     return false;
   }
   if (line == "ROT") {
@@ -2687,12 +2783,15 @@ void loop() {
     delay(200);
     ESP.restart();
   }
-  if (pollPwrShort()) {
-    handlePwrTap();
-  }
+  const PwrAct pwr = pollPwrEvent();
+  if (pwr != PwrAct::None) handlePwrAct(pwr);
   if (gLastPcm && gLastPcmMs && (millis() - gLastPcmMs) > kPcmIdleMs) {
     freeLastPcm();
-    if (gScreen == Screen::Reply) paintSpeech(false, true);
+    if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
+  }
+  if (gAsleep) {
+    delay(20);
+    return;
   }
   if (gScreen == Screen::Settings) {
     pollSettingsTouch();
@@ -2713,9 +2812,31 @@ void loop() {
   // brings that reply back so they can keep the same thread. Hold talks.
   // Settings is an overlay — BOOT uses the face underneath.
   // During Thinking, BOOT is cancel (see startCancelWatch) — not this path.
+  // BOOT+PWR chord (PEK down while GPIO0 is low) opens settings and must
+  // not become a tap-toggle or hold-to-talk.
+  armChordIfPwrHeld();
   const uint32_t t0 = millis();
   while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {
+    const PwrAct chord = pollPwrEvent();
+    if (chord != PwrAct::None) {
+      handlePwrAct(chord);
+      return;
+    }
     delay(10);
+  }
+  if (gChordArmed) {
+    const uint32_t c0 = millis();
+    while (gChordArmed && millis() - c0 < 2000) {
+      const PwrAct chord = pollPwrEvent();
+      if (chord != PwrAct::None) {
+        handlePwrAct(chord);
+        return;
+      }
+      delay(10);
+    }
+    gChordArmed = false;
+    waitBootReleased();
+    return;
   }
   if (digitalRead(BOOT_PIN) != LOW) {
     if (baseScreen() == Screen::Reply) {
