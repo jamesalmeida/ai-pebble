@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as assistantName from "../assistantName.js";
 import type * as auth from "../auth.js";
 import type * as childName from "../childName.js";
 import type * as deviceInternal from "../deviceInternal.js";
@@ -29,6 +30,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  assistantName: typeof assistantName;
   auth: typeof auth;
   childName: typeof childName;
   deviceInternal: typeof deviceInternal;
