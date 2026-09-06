@@ -11,6 +11,8 @@ const deviceDoc = v.object({
   name: v.string(),
   tokenHash: v.string(),
   createdAt: v.number(),
+  firmwareVersion: v.optional(v.number()),
+  firmwareSeenAt: v.optional(v.number()),
 });
 
 export function normalizeDeviceName(name: string): string {

@@ -1,6 +1,11 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, internalQuery } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
 import {
@@ -115,6 +120,33 @@ const flagSeverity = v.union(
   v.literal("high"),
 );
 
+async function applyFirmwareVersion(
+  ctx: { db: MutationCtx["db"] },
+  deviceId: Id<"devices">,
+  version: number,
+): Promise<void> {
+  if (!Number.isInteger(version) || version < 1 || version > 999_999) return;
+  const device = await ctx.db.get(deviceId);
+  if (!device) return;
+  if (device.firmwareVersion === version) return;
+  await ctx.db.patch(deviceId, {
+    firmwareVersion: version,
+    firmwareSeenAt: Date.now(),
+  });
+}
+
+export const recordFirmwareVersion = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    version: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await applyFirmwareVersion(ctx, args.deviceId, args.version);
+    return null;
+  },
+});
+
 export const persistUtterTurn = internalMutation({
   args: {
     deviceId: v.id("devices"),
@@ -125,6 +157,7 @@ export const persistUtterTurn = internalMutation({
     flagged: v.optional(v.boolean()),
     flagReason: v.optional(v.string()),
     flagSeverity: v.optional(flagSeverity),
+    firmwareVersion: v.optional(v.number()),
   },
   returns: v.id("threads"),
   handler: async (ctx, args) => {
@@ -192,6 +225,9 @@ export const persistUtterTurn = internalMutation({
       await ctx.scheduler.runAfter(0, internal.xai.generateThreadTitle, {
         threadId,
       });
+    }
+    if (args.firmwareVersion !== undefined) {
+      await applyFirmwareVersion(ctx, args.deviceId, args.firmwareVersion);
     }
     // #55: enqueue only. Resend runs in notifyNewFlag — never on META/AUDIO.
     if (args.flagged) {

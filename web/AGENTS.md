@@ -40,7 +40,13 @@ Optional 4–6 digit PIN on the signed-in parent account (not per device, not on
 
 ## Parent desk / quiet hours (#54)
 
-Optional per-device daily bedtime window. `settings.quietHoursEnabled` + `quietHoursStart` / `quietHoursEnd` (`HH:MM` 24h wall-clock) + `quietHoursTimeZone` (IANA, e.g. `America/Los_Angeles`). Desk shows local time pickers; times are stored as `HH:MM` in that zone (not UTC minutes). DST is the zone’s. One window; start later than end wraps midnight. `/v1/utter` 423 `quiet hours` **before** WAV / STT / TTS when now is inside the window — same settings row already loaded for pause, no extra query, no device heartbeat. Does not write `paused`. Manual pause still 423 `device paused` first. Firmware on-glass chrome later.
+Optional per-device daily bedtime window. `settings.quietHoursEnabled` + `quietHoursStart` / `quietHoursEnd` (`HH:MM` 24h wall-clock) + `quietHoursTimeZone` (IANA, e.g. `America/Los_Angeles`). That IANA field is **shared** with voice-clock injection (unset → `America/Los_Angeles`). Desk Settings always shows Time zone (browser can propose `Intl.DateTimeFormat().resolvedOptions().timeZone` + Save). Quiet-hours pickers stay under the enable checkbox; times are `HH:MM` in that zone (not UTC minutes). DST is the zone’s. One window; start later than end wraps midnight. `/v1/utter` 423 `quiet hours` **before** WAV / STT / TTS when now is inside the window — same settings row already loaded for pause, no extra query, no device heartbeat. Does not write `paused`. Manual pause still 423 `device paused` first. Firmware on-glass chrome later.
+
+Each `/v1/utter` also injects a **fresh** `Current local date/time: … (IANA)` line into S2S voice instructions (`## Local clock`) and chat fallback from that same settings zone — string format only, never a stale string in `systemPrompt`, no extra network.
+
+## Parent desk / firmware versions
+
+Devices + Settings show `On device: N · Latest: N`. Latest is `firmware.publishedVersion` (Convex `firmware` table, same as OTA). On device is `devices.firmwareVersion` from `X-Pebble-Firmware: <int>` on `/v1/utter` (fw 28 always sends compile-time `FW_VERSION`; written after History). Convex also accepts the header on `GET /v1/firmware` if sent. No other fw header exists. No poll. Absent → `unknown`.
 
 ## Parent desk / brightness + volume (#58)
 

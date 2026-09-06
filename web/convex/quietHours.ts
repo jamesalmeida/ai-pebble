@@ -18,6 +18,9 @@ export const DEFAULT_QUIET_HOURS_START = "20:00";
 export const DEFAULT_QUIET_HOURS_END = "07:00";
 export const QUIET_HOURS_423_BODY = "quiet hours";
 
+/** Shared IANA default for quiet hours and voice-clock injection. */
+export const DEFAULT_TIME_ZONE = "America/Los_Angeles";
+
 export type QuietHoursFields = {
   quietHoursEnabled?: boolean;
   quietHoursStart?: string;
@@ -52,6 +55,34 @@ export function isValidTimeZone(timeZone: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Settings `quietHoursTimeZone` when set; else `America/Los_Angeles`. */
+export function resolveDeviceTimeZone(raw?: string | null): string {
+  const tz = raw?.trim() ?? "";
+  return tz && isValidTimeZone(tz) ? tz : DEFAULT_TIME_ZONE;
+}
+
+/**
+ * Fresh local clock line for `/v1/utter` voice instructions + chat fallback.
+ * String format only — no network. Call with the already-loaded settings zone.
+ */
+export function localClockInstruction(
+  timeZone?: string | null,
+  nowMs: number = Date.now(),
+): string {
+  const zone = resolveDeviceTimeZone(timeZone);
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: zone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(nowMs));
+  return `Current local date/time: ${formatted} (${zone}). Use this for “today/tomorrow/what day is it”.`;
 }
 
 export function browserTimeZone(): string {

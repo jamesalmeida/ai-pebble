@@ -10,6 +10,9 @@ export default defineSchema({
     name: v.string(),
     tokenHash: v.string(),
     createdAt: v.number(),
+    // Last `X-Pebble-Firmware` on `/v1/utter` (fw 28+) or `GET /v1/firmware`.
+    firmwareVersion: v.optional(v.number()),
+    firmwareSeenAt: v.optional(v.number()),
   })
     .index("by_owner", ["ownerUserId"])
     .index("by_tokenHash", ["tokenHash"]),

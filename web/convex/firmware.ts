@@ -1,5 +1,10 @@
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
-import { internalMutation, internalQuery } from "./_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  query,
+} from "./_generated/server";
 
 const firmwareDoc = v.object({
   version: v.number(),
@@ -7,6 +12,19 @@ const firmwareDoc = v.object({
   size: v.number(),
   storageId: v.id("_storage"),
   publishedAt: v.number(),
+});
+
+/** Latest published OTA version. Signed-in parents only; no blob/HMAC. */
+export const publishedVersion = query({
+  args: {},
+  returns: v.union(v.object({ version: v.number() }), v.null()),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return null;
+    const row = await ctx.db.query("firmware").order("desc").first();
+    if (!row) return null;
+    return { version: row.version };
+  },
 });
 
 export const getLatest = internalQuery({

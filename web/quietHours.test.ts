@@ -3,7 +3,10 @@ import { test } from "node:test";
 import {
   DEFAULT_QUIET_HOURS_END,
   DEFAULT_QUIET_HOURS_START,
+  DEFAULT_TIME_ZONE,
   QUIET_HOURS_423_BODY,
+  localClockInstruction,
+  resolveDeviceTimeZone,
   formatHhMm,
   isMinutesInQuietWindow,
   isQuietHoursActive,
@@ -162,4 +165,26 @@ test("normalizeQuietHoursInput rejects bad enable payloads", () => {
   );
   assert.equal(isValidTimeZone("America/Los_Angeles"), true);
   assert.equal(isValidTimeZone("not a zone"), false);
+});
+
+test("resolveDeviceTimeZone uses settings zone or America/Los_Angeles", () => {
+  assert.equal(resolveDeviceTimeZone("America/New_York"), "America/New_York");
+  assert.equal(resolveDeviceTimeZone(""), DEFAULT_TIME_ZONE);
+  assert.equal(resolveDeviceTimeZone(undefined), DEFAULT_TIME_ZONE);
+  assert.equal(resolveDeviceTimeZone("Nope/Nope"), DEFAULT_TIME_ZONE);
+});
+
+test("localClockInstruction is fresh wall-clock in the device zone", () => {
+  // 2026-09-07 03:30 UTC = Sunday, September 6, 2026, 8:30 PM PDT
+  const eveningUtc = Date.UTC(2026, 8, 7, 3, 30, 0);
+  const line = localClockInstruction("America/Los_Angeles", eveningUtc);
+  assert.match(line, /Current local date\/time:/);
+  assert.match(line, /America\/Los_Angeles/);
+  assert.match(line, /today\/tomorrow\/what day is it/);
+  assert.match(line, /Sunday/);
+  assert.match(line, /September 6/);
+  assert.match(line, /2026/);
+  assert.match(line, /8:30/);
+  const fallback = localClockInstruction("", eveningUtc);
+  assert.match(fallback, /America\/Los_Angeles/);
 });

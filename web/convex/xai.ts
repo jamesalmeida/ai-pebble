@@ -65,6 +65,7 @@ import {
   createSpokenMathDeltaGate,
   normalizeSpokenMath,
 } from "./lib";
+import { localClockInstruction } from "./quietHours";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
@@ -111,6 +112,7 @@ function voiceInstructions(
   systemPrompt: string,
   history: Array<{ role: "user" | "assistant"; text: string }>,
   assistantName?: string | null,
+  clockLine?: string,
 ): string {
   const recap = history
     .slice(-6)
@@ -145,6 +147,9 @@ ${rememberToolInstructions()}
 
 ## Parent flag
 ${flagToolInstructions()}
+
+## Local clock
+${clockLine ?? localClockInstruction()}
 
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
@@ -751,6 +756,7 @@ export const voiceTurn = internalAction({
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
     assistantName: v.optional(v.string()),
+    clockLine: v.optional(v.string()),
   },
   returns: v.object({
     transcript: v.string(),
@@ -786,6 +792,7 @@ export const voiceTurn = internalAction({
         args.systemPrompt,
         args.history,
         args.assistantName,
+        args.clockLine,
       ),
       voiceId: args.voiceId,
       onFunctionCall: (toolName, argsJson) =>
@@ -858,12 +865,14 @@ async function runChat(
     deviceId: Id<"devices">;
     autoPauseOnFlag: boolean;
     assistantName?: string | null;
+    clockLine?: string;
   },
 ): Promise<{ reply: string; nameNote: string | null; flag: FlagHit | null }> {
+    const clock = args.clockLine ?? localClockInstruction();
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${VOICE_CRITICAL_MATH}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
+        content: `${args.systemPrompt}\n${clock}\n${VOICE_CRITICAL_MATH}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
@@ -988,6 +997,8 @@ export const voiceTurnStream = internalAction({
     assistantName: v.optional(v.string()),
     wantNew: v.boolean(),
     mute: v.boolean(),
+    clockLine: v.optional(v.string()),
+    firmwareVersion: v.optional(v.number()),
   },
   returns: v.object({
     transcript: v.string(),
@@ -1049,6 +1060,7 @@ export const voiceTurnStream = internalAction({
             args.systemPrompt,
             args.history,
             args.assistantName,
+            args.clockLine,
           ),
           voiceId: args.voiceId,
           stream: countingSink,
@@ -1109,6 +1121,7 @@ export const voiceTurnStream = internalAction({
           deviceId: args.deviceId,
           autoPauseOnFlag: args.autoPauseOnFlag,
           assistantName: args.assistantName,
+          clockLine: args.clockLine,
         });
         reply = chatResult.reply;
         state.nameNote = chatResult.nameNote;
@@ -1181,6 +1194,7 @@ export const voiceTurnStream = internalAction({
       userText,
       reply,
       nameNote: state.nameNote,
+      firmwareVersion: args.firmwareVersion,
       ...(flag
         ? {
             flagged: true as const,
