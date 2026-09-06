@@ -14,6 +14,7 @@
 #include "pin_config.h"
 #include "XPowersLib.h"
 #include "TouchDrvCSTXXX.hpp"
+#include "SensorQMI8658.hpp"
 #include "es7210.h"
 #include "es8311.h"
 #include "audio_hal.h"
@@ -44,7 +45,9 @@ Arduino_CO5300 *panel = new Arduino_CO5300(
 Arduino_Canvas *gfx = new Arduino_Canvas(
     LCD_WIDTH, LCD_HEIGHT, panel, 0, 0, 0);
 
-static uint8_t gRot = 1; // default 90° CW so BOOT/PWR sit at the top when reading
+static uint8_t gRot = 1; // live canvas/touch 0–3 (0/90/180/270 CW)
+static const uint8_t kRotAuto = 4;
+static uint8_t gRotPref = 1; // NVS `rot`: 0–3 fixed, 4 = Auto
 static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
 
 static void present() { gfx->flush(); }
@@ -57,6 +60,8 @@ XPowersPMU gPmu;
 static bool gPmuOk = false;
 TouchDrvCST92xx gTouch;
 static bool gTouchOk = false;
+SensorQMI8658 gImu;
+static bool gImuOk = false;
 
 String gToken, gSite;
 
@@ -320,6 +325,15 @@ static const uint32_t TAP_MS = 280;
 static void showLastReply();
 static void goIdle();
 static void resetSettingsTouch();
+static const char *rotPrefLabel();
+static bool rotIsAuto();
+static void persistRotPref();
+static void persistRotSnap();
+static void cycleRotPref();
+static bool setRotPref(int n);
+static void applyLiveRot(uint8_t r);
+static void pollAutoRot();
+static bool initImu();
 
 static Screen baseScreen() {
   return gScreen == Screen::Settings ? gSettingsFrom : gScreen;
@@ -387,14 +401,12 @@ static void showSettings() {
   }
   char wifi[12];
   clipLabel(ssid, wifi, sizeof(wifi));
-  static const char *kDeg[] = {"0", "90", "180", "270"};
-  const char *deg = gRot <= 3 ? kDeg[gRot] : "?";
   char fw[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
 
   drawSettingRow(kSetBackY, "back", "pwr");
   drawSettingRow(kSetWifiY, "wifi", wifi);
-  drawSettingRow(kSetRotY, "rotate", deg);
+  drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
   drawSettingRow(kSetFwY, "fw", fw);
   present();
@@ -489,14 +501,177 @@ static void goIdle() {
   startOrb(OrbMode::Idle);
 }
 
-static void persistRot() { prefs.putUChar("rot", gRot); }
+static bool rotIsAuto() { return gRotPref == kRotAuto; }
+
+static const char *rotPrefLabel() {
+  if (rotIsAuto()) return "auto";
+  static const char *kDeg[] = {"0", "90", "180", "270"};
+  return gRotPref <= 3 ? kDeg[gRotPref] : "?";
+}
+
+static void persistRotPref() { prefs.putUChar("rot", gRotPref); }
+static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
 
+static void cycleRotPref() {
+  if (gRotPref >= kRotAuto) {
+    gRotPref = 0;
+    gRot = 0;
+  } else if (gRotPref == 3) {
+    gRotPref = kRotAuto;
+  } else {
+    gRotPref = (uint8_t)(gRotPref + 1);
+    gRot = gRotPref;
+  }
+}
+
+static bool setRotPref(int n) {
+  if (n < 0 || n > (int)kRotAuto) return false;
+  gRotPref = (uint8_t)n;
+  if (gRotPref <= 3) gRot = gRotPref;
+  return true;
+}
+
+// Apply live gRot (0–3) and persist the preference. Serial ROT goes idle.
 static void applyRot() {
   stopOrb();
   gfx->setRotation(gRot);
-  persistRot();
+  persistRotPref();
+  if (rotIsAuto()) persistRotSnap();
   goIdle();
+}
+
+// Snap while staying on the current face (Auto). Stop the orb first —
+// gfx is core 0; this runs on the loop task.
+static void applyLiveRot(uint8_t r) {
+  r &= 3;
+  if (r == gRot) return;
+  const OrbMode om = gOrb;
+  const bool settings = (gScreen == Screen::Settings);
+  const bool reply = (gScreen == Screen::Reply);
+  stopOrb();
+  gRot = r;
+  gfx->setRotation(gRot);
+  persistRotSnap();
+  Serial.printf("auto snap %d\n", gRot);
+  if (settings) {
+    showSettings();
+    return;
+  }
+  if (reply) {
+    resetReplyTouch();
+    paintSpeech(false, true);
+    return;
+  }
+  startOrb(om == OrbMode::Off ? OrbMode::Idle : om);
+}
+
+// QMI8658 on the shared I2C bus (Waveshare 1.75C: 0x6B, SDA 15 / SCL 14).
+// Accel-only low-power 21 Hz. Gyro stays off — no high-rate fusion.
+// Sample from the loop task only (same core as touch/PMU I2C).
+static bool initImu() {
+  if (!gImu.begin(Wire, QMI8658_L_SLAVE_ADDRESS, IIC_SDA, IIC_SCL)) {
+    Serial.println("QMI8658 missing");
+    return false;
+  }
+  gImu.disableGyroscope();
+  gImu.configAccelerometer(SensorQMI8658::ACC_RANGE_4G,
+                           SensorQMI8658::ACC_ODR_LOWPOWER_21Hz,
+                           SensorQMI8658::LPF_MODE_0);
+  gImu.enableAccelerometer();
+  Serial.printf("QMI8658 id 0x%x\n", gImu.getChipID());
+  return true;
+}
+
+// IMU chip +X/+Y → panel-native (rot=0 framebuffer). +Z is out of the
+// glass (az ≈ +1 g screen-up). If Auto lands a quadrant off, swap/negate
+// here — do not invent a fifth framebuffer angle.
+static void imuToNative(float ix, float iy, float *nx, float *ny) {
+  *nx = ix;
+  *ny = iy;
+}
+
+static float angDiffDeg(float a, float b) {
+  float d = a - b;
+  while (d > 180.0f) d -= 360.0f;
+  while (d < -180.0f) d += 360.0f;
+  return d;
+}
+
+static uint8_t gravityToRot(float nx, float ny) {
+  // 0° = native +Y down (rot 0); 90° = native +X down (rot 1).
+  const float deg = atan2f(nx, ny) * (180.0f / 3.14159265f);
+  if (deg >= -45.0f && deg < 45.0f) return 0;
+  if (deg >= 45.0f && deg < 135.0f) return 1;
+  if (deg >= 135.0f || deg < -135.0f) return 2;
+  return 3;
+}
+
+static float rotCenterDeg(uint8_t r) {
+  static const float kC[4] = {0.0f, 90.0f, 180.0f, -90.0f};
+  return kC[r & 3];
+}
+
+static bool autoRotFrozen() {
+  // Hold-to-talk, karaoke / first play, and local Replay. Thinking
+  // also freezes in practice because postUtterance blocks loop().
+  return gOrb == OrbMode::Listening || gAudioPlaying || gReplaying ||
+         gTurnLive;
+}
+
+static void pollAutoRot() {
+  if (!rotIsAuto() || !gImuOk || autoRotFrozen()) return;
+
+  static uint32_t lastMs = 0;
+  static float filtX = 0, filtY = 0;
+  static bool filtOn = false;
+  static int8_t cand = -1;
+  static uint32_t candMs = 0;
+  const uint32_t now = millis();
+  if (now - lastMs < 66) return; // ~15 Hz software sample of 21 Hz ODR
+  lastMs = now;
+
+  if (!gImu.getDataReady()) return;
+  float ix, iy, iz;
+  if (!gImu.getAccelerometer(ix, iy, iz)) return;
+  (void)iz;
+  float nx, ny;
+  imuToNative(ix, iy, &nx, &ny);
+  if (!filtOn) {
+    filtX = nx;
+    filtY = ny;
+    filtOn = true;
+  } else {
+    filtX = 0.4f * nx + 0.6f * filtX;
+    filtY = 0.4f * ny + 0.6f * filtY;
+  }
+
+  const float inplane = sqrtf(filtX * filtX + filtY * filtY);
+  // Flat on the desk: gravity is along Z; ignore noisy XY.
+  if (inplane < 0.35f) {
+    cand = -1;
+    return;
+  }
+
+  const uint8_t nearest = gravityToRot(filtX, filtY);
+  if (nearest == gRot) {
+    cand = -1;
+    return;
+  }
+  const float deg = atan2f(filtX, filtY) * (180.0f / 3.14159265f);
+  // Stay until clearly into the next quadrant (~20° past 45°).
+  if (fabsf(angDiffDeg(deg, rotCenterDeg(gRot))) < 65.0f) {
+    cand = -1;
+    return;
+  }
+  if (cand != (int8_t)nearest) {
+    cand = (int8_t)nearest;
+    candMs = now;
+    return;
+  }
+  if (now - candMs < 300) return; // 200–400 ms debounce
+  applyLiveRot(nearest);
+  cand = -1;
 }
 
 // Inverse of Arduino_Canvas::writePixelPreclipped for _rotation 0–3.
@@ -531,11 +706,12 @@ static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
 
 static void handleSettingsTap(int16_t x, int16_t y) {
   if (inSettingRow(x, y, kSetRotY)) {
-    gRot = (gRot + 1) & 3;
-    persistRot();
+    cycleRotPref();
+    persistRotPref();
+    if (rotIsAuto()) persistRotSnap();
     gfx->setRotation(gRot);
     showSettings();
-    Serial.printf("OK rot %d tap\n", gRot);
+    Serial.printf("OK rot %s tap\n", rotPrefLabel());
     return;
   }
   if (inSettingRow(x, y, kSetMuteY)) {
@@ -993,9 +1169,15 @@ static bool removeWifi(const String &ssid) {
 
 void loadConfig() {
   prefs.begin("pebble", false);
-  gRot = prefs.isKey("rot") ? prefs.getUChar("rot", 1) : 1;
-  if (gRot > 3) gRot = 1;
-  if (!prefs.isKey("rot")) prefs.putUChar("rot", gRot);
+  gRotPref = prefs.isKey("rot") ? prefs.getUChar("rot", 1) : 1;
+  if (gRotPref > kRotAuto) gRotPref = 1;
+  if (gRotPref <= 3) {
+    gRot = gRotPref;
+  } else {
+    gRot = prefs.isKey("rotSnap") ? prefs.getUChar("rotSnap", 1) : 1;
+    if (gRot > 3) gRot = 1;
+  }
+  if (!prefs.isKey("rot")) prefs.putUChar("rot", gRotPref);
   gMute = prefs.isKey("mute") ? prefs.getBool("mute", false) : false;
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
@@ -1366,33 +1548,38 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw version + rot
-//   ROT / ROT n                                  — cycle or set 0–3 (90° CW steps)
+//   VER                                          — print fw version + rot (auto|0-3)
+//   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
-    Serial.printf("OK fw %d %s rot %d mute %d\n", FW_VERSION,
-                  p ? p->label : "?", gRot, gMute ? 1 : 0);
+    Serial.printf("OK fw %d %s rot %s mute %d\n", FW_VERSION,
+                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0);
     return false;
   }
   if (line == "ROT") {
-    gRot = (gRot + 1) & 3;
+    cycleRotPref();
     applyRot();
-    Serial.printf("OK rot %d\n", gRot);
+    Serial.printf("OK rot %s\n", rotPrefLabel());
+    return false;
+  }
+  if (line == "ROT AUTO" || line == "ROT auto") {
+    setRotPref(kRotAuto);
+    applyRot();
+    Serial.printf("OK rot %s\n", rotPrefLabel());
     return false;
   }
   if (line.startsWith("ROT ")) {
     int n = line.substring(4).toInt();
-    if (n < 0 || n > 3) {
-      Serial.println("ERR rot 0-3");
+    if (!setRotPref(n)) {
+      Serial.println("ERR rot 0-3|4|auto");
       return false;
     }
-    gRot = (uint8_t)n;
     applyRot();
-    Serial.printf("OK rot %d\n", gRot);
+    Serial.printf("OK rot %s\n", rotPrefLabel());
     return false;
   }
   if (line == "OTA" || line.startsWith("OTA ")) {
@@ -1546,6 +1733,7 @@ void writeWavHeader(uint8_t *header, uint32_t dataBytes) {
 bool initAudio() {
   Wire.begin(IIC_SDA, IIC_SCL);
   gPmuOk = initPmu();
+  gImuOk = initImu();
   pinMode(PA, OUTPUT);
   digitalWrite(PA, HIGH);
 
@@ -2350,7 +2538,8 @@ void setup() {
   panel->setBrightness(160);
   gfx->fillScreen(RGB565_BLACK);
   present();
-  Serial.printf("rot %d\n", gRot);
+  if (rotIsAuto()) Serial.printf("rot auto %d\n", gRot);
+  else Serial.printf("rot %d\n", gRot);
   if (!configured()) {
     waitForUsbProvision();
   }
@@ -2386,6 +2575,7 @@ void loop() {
   } else if (gScreen == Screen::Reply) {
     pollReplyTouch();
   }
+  pollAutoRot();
   if (digitalRead(BOOT_PIN) != LOW) {
     if (gScreen == Screen::Idle && gOrb != OrbMode::Idle) {
       startOrb(OrbMode::Idle);
