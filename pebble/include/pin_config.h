@@ -22,9 +22,10 @@
 #define LCD_WIDTH 466
 #define LCD_HEIGHT 466
 
-// TOUCH — CST9217 INT is GPIO 11 (RTC-capable). fw 27 / #61 uses it as
-// a light-sleep GPIO-wake so a glass tap can raise the UI without a
-// 50 Hz poll or keeping the AMOLED bright. Open-drain, idle HIGH.
+// TOUCH — CST9217 INT is GPIO 11 (RTC-capable, open-drain, idle HIGH).
+// fw 27 / #61 used it as a light-sleep GPIO-wake. fw 32 / #96 does
+// **not** — James: glass tap must not wake. Awake CST9217 still uses
+// this INT; sleep only timer-wakes + BOOT (GPIO0).
 #define IIC_SDA 15
 #define IIC_SCL 14
 #define TP_INT 11

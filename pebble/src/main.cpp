@@ -330,56 +330,81 @@ static bool gSleepVbusEdge = false;
 // reset around 40–60 s (James). Wake begins the MRU join
 // (non-blocking, off the utter path).
 static bool gWifiSleeping = false;
+static uint32_t gWifiKickAt = 0;
 
-// #61 tap-to-wake. CST9217 INT (TP_INT / GPIO 11) is a light-sleep
-// GPIO source. A pre-sleep finger must lift before a new tap counts
-// (idle auto-sleep while the puck is in a hand). INT already LOW is
-// not armed as a wake source, so a stuck line cannot busy-wake.
-static bool gSleepTouchNeedUp = false;
-static bool gSleepIntLive = false;
-static uint32_t gSleepTouchArmAt = 0;
-static uint32_t gSleepTouchPollAt = 0;
-static const uint32_t kTouchWakeArmMs = 400;
-static const uint32_t kTouchWakeHoldMs = 100;
-static const uint32_t kTouchWakePollMs = 400;
+// #94: WL_CONNECTED can land before DHCP. TLS then fails → red net?.
+static bool wifiHasIp() {
+  return WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0;
+}
 
 static void sleepWifiOff() {
-  if (WiFi.getMode() == WIFI_OFF) return;
-  // Drop STA before the CPU gates. Leaving modem-sleep associated
-  // through the 200 ms PEK poll is what rebooted the puck (~40–60 s).
-  WiFi.setAutoReconnect(false);
-  WiFi.disconnect(true, false);
-  WiFi.mode(WIFI_OFF);
+  if (WiFi.getMode() != WIFI_OFF) {
+    // Drop STA before the CPU gates. Leaving modem-sleep associated
+    // through the 200 ms PEK poll is what rebooted the puck (~40–60 s).
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(true, false);
+    WiFi.mode(WIFI_OFF);
+  }
+  // Always latch this, even if the radio was already off — otherwise
+  // wakeWifiOn no-ops and the first hold has to start the join cold.
   gWifiSleeping = true;
+  gWifiKickAt = 0;
+}
+
+static void beginMruJoin() {
+  if (gWifiN <= 0) return;
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  if (WiFi.getMode() == WIFI_OFF) {
+    WiFi.mode(WIFI_STA);
+    delay(40);
+  } else {
+    // STA-not-connected after WIFI_OFF+light sleep: first begin()
+    // often stalls. disconnect + begin again (same as boot tryJoin).
+    WiFi.disconnect(false, false);
+    delay(40);
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
+  gWifiKickAt = millis();
+  gWifiSleeping = false;
+  Serial.println("wifi begin");
 }
 
 static void wakeWifiOn() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
-  if (!gWifiSleeping) return;
-  gWifiSleeping = false;
-  if (gWifiN <= 0) return;
+  if (wifiHasIp()) {
+    gWifiSleeping = false;
+    return;
+  }
+  if (gWifiN <= 0) {
+    gWifiSleeping = false;
+    return;
+  }
   // Off the utter path: begin only. Do not scan or wait here.
-  // postUtterance waits briefly for WL_CONNECTED (fw 30 / #88).
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
+  // postUtterance waits for an IP (fw 32 / #94).
+  beginMruJoin();
 }
 
 // Kick a join if sleep dropped the radio. Non-blocking. Overlaps
 // hold-to-talk so the POST wait is usually already done.
+// fw 30 only began when WIFI_OFF / gWifiSleeping — after wake
+// begin() the mode is STA, so a stalled associate was a 5 s
+// poll then net? (#94). Retry when stuck or stale.
 static void kickWifiJoin() {
-  if (WiFi.status() == WL_CONNECTED) return;
+  if (wifiHasIp()) return;
   if (gWifiN <= 0) return;
-  if (gWifiSleeping) {
-    wakeWifiOn();
-    return;
-  }
-  if (WiFi.getMode() == WIFI_OFF) {
-    WiFi.setSleep(false);
-    WiFi.setAutoReconnect(true);
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
-  }
+  const wl_status_t st = WiFi.status();
+  const bool down = gWifiSleeping || WiFi.getMode() == WIFI_OFF;
+  const bool failed = st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
+                      st == WL_CONNECTION_LOST;
+  const bool never = gWifiKickAt == 0;
+  // Do not re-begin a live associate — that is what made fw 30's
+  // 5 s wait miss a join that was about to land. Retry only when
+  // the stack failed or ~10 s passed with no IP.
+  const bool stale = !never && (millis() - gWifiKickAt >= 10000) && !wifiHasIp();
+  if (down || failed || never || stale) beginMruJoin();
 }
 
 static void ensureAwake() {
@@ -434,6 +459,7 @@ static void paintSpeech(bool followEnd, bool showRepeat);
 static void resetReplyTouch();
 static void pollReplyTouch();
 static void playKeptPcm();
+static void primeI2sTx();
 static void freeLastPcm();
 static void freePendPcm();
 static void commitPendPcm();
@@ -457,6 +483,9 @@ static uint8_t *gPendPcm = nullptr;
 static size_t gPendPcmLen = 0;
 static size_t gPendPcmCap = 0;
 static bool gReplaying = false;
+// #95: BOOT during Replay stops I2S and must stay on last-reply.
+// The same press must not fall through loop() as tap-from-Reply → idle.
+static bool gReplayBootStop = false;
 static bool gPendKeepFull = false;
 // Same hit target: Stop while I2S is live, Replay when idle with a keep.
 // gTurnLive hides Replay during an in-flight utter so we never play the
@@ -1298,8 +1327,8 @@ static void handlePwrAct(PwrAct act);
 
 static bool initTouch() {
   // Waveshare 1.75C Arduino: SensorLib CST9217 on the shared I2C bus.
-  // INT is open-drain; pull-up so light-sleep GPIO-wake (#61) sees HIGH
-  // when the glass is idle.
+  // INT is open-drain; pull-up for awake getPoint. fw 32 / #96 does
+  // not GPIO-wake on this line — glass tap must not raise sleep.
   pinMode(TP_INT, INPUT_PULLUP);
   gTouch.setPins(TP_RST, TP_INT);
   if (!gTouch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL)) {
@@ -1449,8 +1478,9 @@ static void applySleepFace(bool force) {
 // sleep gates the CPU; INTSTS latches until the next I2C read. ~200 ms
 // is plenty for a power key and keeps the board cool vs the old 50 Hz
 // busy-poll. BOOT (GPIO0) GPIO-wakes so BOOT+PWR is not a tick late.
-// #61 — short BOOT (no PEK) and CST9217 INT (GPIO 11) also GPIO-wake
-// and raise the previous face. Awake / asleep BOOT+PWR is still settings.
+// #61 short BOOT (no PEK) still wakes. fw 32 / #96: CST9217 INT is
+// **not** a wake source — glass tap must not raise the UI. Awake /
+// asleep BOOT+PWR is still settings.
 static const uint64_t kSleepPollUs = 200000;
 
 static void armSleepWake() {
@@ -1459,11 +1489,7 @@ static void armSleepWake() {
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
   esp_sleep_enable_timer_wakeup(kSleepPollUs);
   gpio_wakeup_enable((gpio_num_t)BOOT_PIN, GPIO_INTR_LOW_LEVEL);
-  // Skip INT wake while a pre-sleep finger is still down, or if INT is
-  // already LOW — either would busy-wake every call.
-  if (gTouchOk && !gSleepTouchNeedUp && digitalRead(TP_INT) != LOW) {
-    gpio_wakeup_enable((gpio_num_t)TP_INT, GPIO_INTR_LOW_LEVEL);
-  }
+  // #96: do not gpio_wakeup_enable TP_INT.
   esp_sleep_enable_gpio_wakeup();
 }
 
@@ -1527,64 +1553,11 @@ static bool pollAsleepBootWake() {
   return true;
 }
 
-// CST9217 stays powered through CO5300 DISPOFF on this 1.75C — INT can
-// GPIO-wake without keeping the panel bright. If INT never goes LOW
-// this sleep (touch VDD gated with the panel on some boards), one
-// getPoint every 400 ms on the existing timer wake is the fallback.
-// Do not 50 Hz poll. Pocket debounce: ignore 400 ms after enterSleep,
-// require the pre-sleep finger to lift, then 100 ms of a real point.
-static bool sleepTouchDown() {
-  if (!gTouchOk) return false;
-  int16_t nx, ny;
-  if (digitalRead(TP_INT) == LOW) {
-    if (!readRawTouch(&nx, &ny)) return false;
-    gSleepIntLive = true;
-    return true;
-  }
-  if (gSleepIntLive) return false;
-  const uint32_t now = millis();
-  if (now - gSleepTouchPollAt < kTouchWakePollMs) return false;
-  gSleepTouchPollAt = now;
-  return readRawTouch(&nx, &ny);
-}
-
-static bool pollAsleepTouchWake() {
-  if (!gTouchOk || !gAsleep) return false;
-  if ((int32_t)(millis() - gSleepTouchArmAt) < 0) return false;
-  const bool down = sleepTouchDown();
-  if (gSleepTouchNeedUp) {
-    if (!down) gSleepTouchNeedUp = false;
-    return false;
-  }
-  if (!down) return false;
-  const uint32_t t0 = millis();
-  while (millis() - t0 < kTouchWakeHoldMs) {
-    const PwrAct act = pollPwrEvent();
-    if (act != PwrAct::None) {
-      handlePwrAct(act);
-      return true;
-    }
-    if (digitalRead(BOOT_PIN) == LOW) return pollAsleepBootWake();
-    delay(10);
-    // Confirm with getPoint — do not use the 400 ms fallback throttle
-    // or a real tap fails the hold window.
-    int16_t nx, ny;
-    if (!readRawTouch(&nx, &ny)) return false;
-  }
-  if (!gAsleep) return true;
-  Serial.println("wake touch");
-  wakeFromSleep();
-  resetSettingsTouch();
-  resetReplyTouch();
-  return true;
-}
-
 static void runAsleepWait() {
   pollSleepChrome();
   if (pollAsleepBootWake()) return;
-  if (pollAsleepTouchWake()) return;
-  // Held BOOT would GPIO-wake immediately — do not light-sleep-spin.
-  // Stuck / resting INT is handled by skipping INT as a wake source.
+  // #96: glass tap is ignored while asleep. Held BOOT would GPIO-wake
+  // immediately — do not light-sleep-spin.
   if (digitalRead(BOOT_PIN) == LOW) {
     delay(20);
     return;
@@ -1606,10 +1579,6 @@ static void enterSleep() {
   gAsleep = true;
   gSleepChg = false;
   gSleepVbusEdge = false;
-  gSleepTouchNeedUp = true;
-  gSleepIntLive = false;
-  gSleepTouchArmAt = millis() + kTouchWakeArmMs;
-  gSleepTouchPollAt = 0;
   applySleepFace(true);
   digitalWrite(PA, LOW);
   sleepWifiOff();
@@ -1716,6 +1685,7 @@ static void pollIdleSleep() {
 }
 
 static void showLastReply() {
+  if (!gLastReply.length() && gSpeechBody.length()) gLastReply = gSpeechBody;
   if (!gLastReply.length()) {
     gScreen = Screen::Idle;
     startOrb(OrbMode::Idle);
@@ -2557,6 +2527,13 @@ static bool inRepeatHit(int16_t x, int16_t y) {
   return dx * dx + dy * dy <= hitR * hitR;
 }
 
+// Prime TX DMA so the first real write after record / underrun does
+// not block or glitch. ~8 ms of silence @ 16 kHz s16le.
+static void primeI2sTx() {
+  static const uint8_t z[256] = {0};
+  i2s.write(z, sizeof(z));
+}
+
 static void playKeptPcm() {
   if (gReplaying || !canReplay() || gTurnLive) return;
   if (gBatCrit && gLastPcmLen > kCritStoryBytes) {
@@ -2567,14 +2544,23 @@ static void playKeptPcm() {
     if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
     return;
   }
+  noteIdleActivity();
   gReplaying = true;
   gStopPlay = false;
+  gReplayBootStop = false;
   gAudioPlaying = true;
   paintSpeech(false, true);
+  primeI2sTx();
   size_t off = 0;
+  uint8_t zeroStall = 0;
   while (off < gLastPcmLen) {
     if (gStopPlay) break;
-    if (digitalRead(BOOT_PIN) == LOW) break;
+    if (digitalRead(BOOT_PIN) == LOW) {
+      // Stay on last-reply. loop() consumes this press via gReplayBootStop.
+      gReplayBootStop = true;
+      Serial.println("replay boot stop");
+      break;
+    }
     if (gScreen != Screen::Reply) break;
     const PwrAct pwr = pollPwrEvent();
     if (pwr != PwrAct::None) {
@@ -2585,14 +2571,29 @@ static void playKeptPcm() {
     // 512 B ≈ 16 ms @ 16 kHz s16le so a BOOT tap is not swallowed by a
     // long blocking write (BOOT is level, not latched like PWR INTSTS).
     if (n > 512) n = 512;
-    i2s.write(gLastPcm + off, n);
-    off += n;
+    const size_t w = i2s.write(gLastPcm + off, n);
+    if (w == 0) {
+      // Do not skip the chunk (that jumped the keep and looked frozen).
+      if (++zeroStall > 40) {
+        Serial.println("replay i2s stall");
+        break;
+      }
+      delay(2);
+      continue;
+    }
+    zeroStall = 0;
+    off += w;
     noteCritPlay(off);
     if (gScreen == Screen::Reply) pollReplyTouch();
   }
   gAudioPlaying = false;
   gReplaying = false;
   gStopPlay = false;
+  noteIdleActivity();
+  if (gReplayBootStop) {
+    if (!gAsleep) showLastReply();
+    return;
+  }
   if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
 }
 
@@ -3758,15 +3759,12 @@ static const uint32_t kTextFrameMax = 8192;
 static const size_t kReplyMax = 4096;
 // First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
 static const size_t kPaintAfterPcm = 3200;
-// fw 30 / #88: do not start I2S on the first AUDIO packet.
-// Replay is smooth because it drains a complete PSRAM keep. Live
-// stream used to write the first ~1–4 KiB immediately; if the next
-// HTTP frame is late (post-WIFI_OFF join, TLS, Convex ~20 ms table
-// poll) the DMA underruns and the reply stutters. Accumulate
-// ~200 ms @ 16 kHz s16le, then start. END / mute flush whatever is
-// queued. Karaoke firstPcmMs starts when I2S starts, not on the
-// first packet. Prefer this over starting early and glitching.
-static const size_t kPlayPrebuf = 6400;
+// fw 30 / #88 started I2S after ~200 ms. James on fw 30: first play
+// after sleep still stuttered (join + TLS jitter after WIFI_OFF).
+// fw 32 / #94: ~400 ms @ 16 kHz s16le (12800 B) before the first
+// write. END / mute flush whatever is queued. Karaoke firstPcmMs
+// starts when I2S starts, not on the first packet.
+static const size_t kPlayPrebuf = 12800;
 // fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
 // coalesce type=3 (each xAI transcript.delta is its own frame) but a
 // hot stream never goes idle, so firmware painted late sentence blobs.
@@ -3944,6 +3942,7 @@ static bool bodySkip(UtterBody *b, uint32_t n, unsigned long deadline) {
 static void playPcm(const uint8_t *data, size_t len) {
   if (gMute || gStopPlay || !data || !len) return;
   size_t off = 0;
+  uint8_t zeroStall = 0;
   while (off < len) {
     if (gStopPlay || gCancelUtter) {
       gAudioPlaying = false;
@@ -3956,8 +3955,17 @@ static void playPcm(const uint8_t *data, size_t len) {
     }
     size_t n = len - off;
     if (n > 512) n = 512;
-    i2s.write(data + off, n);
-    off += n;
+    const size_t w = i2s.write(data + off, n);
+    if (w == 0) {
+      if (++zeroStall > 40) {
+        gAudioPlaying = false;
+        return;
+      }
+      delay(2);
+      continue;
+    }
+    zeroStall = 0;
+    off += w;
     noteCritPlay(off);
   }
 }
@@ -4156,10 +4164,11 @@ static UtterStatus readUtterStream(UtterBody *b) {
     } else if (type == kFrmDelta) {
       appendDelta(&live, pay, take);
     } else if (type == kFrmAudio) {
-      // fw 30 / #88: queue into the pending keep until kPlayPrebuf,
-      // then start I2S. First packet alone is ~32–128 ms — not enough
-      // DMA cushion when the next frame is late. Never wait on
-      // REPLY_DELTA / END / gfx before the first real write.
+      // fw 32 / #94: queue into the pending keep until kPlayPrebuf
+      // (~400 ms), then start I2S. First packet alone is ~32–128 ms
+      // — not enough DMA cushion when the next frame is late after
+      // WIFI_OFF join. Never wait on REPLY_DELTA / END / gfx before
+      // the first real write.
       appendPendPcm(pay, take);
       if (!playStarted) {
         // Keep-alloc fail: start on this frame so we still speak.
@@ -4174,6 +4183,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
           resetReplyTouch();
           stopRttClock();
           Serial.printf("utter audio first %u\n", (unsigned)queued);
+          primeI2sTx();
           if (gPendPcmLen) playPcm(gPendPcm, gPendPcmLen);
           else playPcm(pay, take);
           pcmWritten = queued;
@@ -4212,6 +4222,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
         resetReplyTouch();
         stopRttClock();
         Serial.printf("utter audio first %u\n", (unsigned)gPendPcmLen);
+        primeI2sTx();
         playPcm(gPendPcm, gPendPcmLen);
         pcmWritten = gPendPcmLen;
       }
@@ -4263,21 +4274,53 @@ static UtterStatus readUtterStream(UtterBody *b) {
 }
 
 // fw 30 / #88: after WIFI_OFF sleep, wake only begin()s. A short
-// hold can finish before WL_CONNECTED; TLS then races the join
-// (slow TTFB + jittery first AUDIO). Wait here — thinking orb is
-// already up; record is done. Already-associated is a no-op.
-static const uint32_t kWifiReadyMs = 5000;
+// hold can finish before an IP; TLS then races the join (slow TTFB
+// + jittery first AUDIO, or red net?). Wait here — thinking orb is
+// already up; record is done. Already-associated with an IP is a
+// no-op. fw 32 / #94: 12 s + extra 8 s while still associating;
+// retry begin every 4 s; require a local IP, not just WL_CONNECTED.
+// Cancel returns false and leaves the join running (do not WIFI_OFF).
+static const uint32_t kWifiReadyMs = 12000;
+static const uint32_t kWifiReadyExtraMs = 8000;
 
 static bool waitWifiReady(uint32_t ms) {
   kickWifiJoin();
-  if (WiFi.status() == WL_CONNECTED) return true;
+  if (wifiHasIp()) return true;
   Serial.println("wifi wait");
   const uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < ms) {
-    if (gCancelUtter) return false;
+  uint32_t lastKick = millis();
+  while (!wifiHasIp() && millis() - t0 < ms) {
+    if (gCancelUtter) {
+      Serial.println("wifi wait cancel");
+      return false;
+    }
+    if (millis() - lastKick >= 10000) {
+      kickWifiJoin();
+      lastKick = millis();
+    }
     delay(20);
   }
-  const bool ok = WiFi.status() == WL_CONNECTED;
+  if (!wifiHasIp() && !gCancelUtter) {
+    const wl_status_t st = WiFi.status();
+    // Still joining — do not fail the utter yet. Hard fail only
+    // when the AP is gone or auth already failed.
+    if (st != WL_NO_SSID_AVAIL && st != WL_CONNECT_FAILED) {
+      Serial.println("wifi wait extra");
+      const uint32_t e0 = millis();
+      while (!wifiHasIp() && millis() - e0 < kWifiReadyExtraMs) {
+        if (gCancelUtter) {
+          Serial.println("wifi wait cancel");
+          return false;
+        }
+        if (millis() - lastKick >= 10000) {
+          kickWifiJoin();
+          lastKick = millis();
+        }
+        delay(20);
+      }
+    }
+  }
+  const bool ok = wifiHasIp();
   Serial.printf("wifi ready %d %lu\n", ok ? 1 : 0,
                 (unsigned long)(millis() - t0));
   return ok;
@@ -4309,8 +4352,15 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     return UtterStatus::Canceled;
   }
   if (!gUtterTls.connect(host.c_str(), 443)) {
-    utterTeardown();
-    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+    // Fresh DHCP after WIFI_OFF often loses the first TLS. One retry
+    // after another short IP wait — do not paint net? on that race.
+    Serial.println("utter tls retry");
+    gUtterTls.stop();
+    if (gCancelUtter || !waitWifiReady(4000) ||
+        !gUtterTls.connect(host.c_str(), 443)) {
+      utterTeardown();
+      return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+    }
   }
   gUtterTls.setTimeout(400);
   if (gCancelUtter) {
@@ -4515,6 +4565,16 @@ void loop() {
     pollReplyTouch();
   }
   pollAutoRot();
+  // #95: BOOT that stopped Replay is not tap-from-Reply → idle and
+  // not PTT. Stay on last reply; wait for release.
+  if (gReplayBootStop) {
+    gReplayBootStop = false;
+    waitBootReleased();
+    discardPwrEvents();
+    if (gLastReply.length() || gSpeechBody.length()) showLastReply();
+    else goIdle();
+    return;
+  }
   if (digitalRead(BOOT_PIN) != LOW) {
     if (gScreen == Screen::Idle && gOrb != OrbMode::Idle) {
       startOrb(OrbMode::Idle);
