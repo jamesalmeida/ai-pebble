@@ -19,13 +19,17 @@ def open_serial(port: str, baud: int = 115200):
     except ImportError:
         serial = None
     if serial is not None:
-        return serial.Serial(port, baud, timeout=2)
+        ser = serial.Serial(port, baud, timeout=2, dsrdtr=False, rtscts=False)
+        ser.dtr = False
+        ser.rts = False
+        return ser
 
     import termios
 
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
     attrs = termios.tcgetattr(fd)
-    termios.cfmakeraw(attrs)
+    if hasattr(termios, "cfmakeraw"):
+        termios.cfmakeraw(attrs)
     termios.cfsetispeed(attrs, termios.B115200)
     termios.cfsetospeed(attrs, termios.B115200)
     attrs[termios.CFLAG] |= termios.CREAD | termios.CLOCAL

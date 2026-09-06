@@ -297,8 +297,8 @@ static void persistWifi() {
       prefs.putString(sk.c_str(), gWifi[i].ssid);
       prefs.putString(pk.c_str(), gWifi[i].pass);
     } else {
-      prefs.remove(sk.c_str());
-      prefs.remove(pk.c_str());
+      if (prefs.isKey(sk.c_str())) prefs.remove(sk.c_str());
+      if (prefs.isKey(pk.c_str())) prefs.remove(pk.c_str());
     }
   }
 }
