@@ -1,12 +1,12 @@
 /** Everyday answers stay short; a requested story may run up to ~60s (stream). */
 export const REPLY_LENGTH_GUIDANCE = `Everyday answers stay a few short sentences. If they ask for a story or to say more, you may tell a longer one — still kid-safe, still spoken-word only. Finish in about a minute. Do not speak longer than about a minute.`;
 
-/** Digits keep on-device karaoke (char/PCM prefix) from drifting on "twenty" vs "20". */
-export const VOICE_NUMERAL_DIGITS = `Write numbers as digits (5, 20, 100), not spelled-out words (five, twenty).`;
+/** Digits and operator symbols keep on-device karaoke from drifting on spelled-out math. */
+export const VOICE_MATH_NOTATION = `Write numbers as digits (5, 20, 100), not spelled-out words (five, twenty). Write math operators as symbols (+, − or -, × or *, ÷ or /, =), not words (plus, minus, times, divided by, equals). Example: 35 + 27 = 62, not "thirty-five plus twenty-seven is sixty-two".`;
 
 export const VOICE_STYLE_RULES = `- Spoken word only: no markdown, no bullet lists, no emojis, no stage directions.
 - ${REPLY_LENGTH_GUIDANCE}
-- ${VOICE_NUMERAL_DIGITS}
+- ${VOICE_MATH_NOTATION}
 - Respond only in English.
 - If the input is empty, garbled, or clearly incomplete, ask a short clarification instead of guessing.`;
 
@@ -17,7 +17,7 @@ export const DEFAULT_SYSTEM_PROMPT = `You are a kind, patient friend talking to 
 Rules:
 - Use short, simple sentences.
 - ${REPLY_LENGTH_GUIDANCE}
-- ${VOICE_NUMERAL_DIGITS}
+- ${VOICE_MATH_NOTATION}
 - Never discuss adult topics, violence, weapons, sex, or how to hurt anyone.
 - If they ask about health, strangers, passwords, or anything a parent should handle, say you are not sure and they should ask a grown-up.
 - Do not pretend to be a real person or their parent.

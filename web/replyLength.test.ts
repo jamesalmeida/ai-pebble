@@ -4,7 +4,7 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   REPLY_LENGTH_GUIDANCE,
   VOICE_CRITICAL_LENGTH,
-  VOICE_NUMERAL_DIGITS,
+  VOICE_MATH_NOTATION,
   VOICE_STYLE_RULES,
 } from "./convex/lib.ts";
 
@@ -27,9 +27,18 @@ test("voice style no longer forces a few-second 1–2 sentence cap", () => {
 });
 
 test("voice and default prompts ask for digit numerals, not spelled-out numbers", () => {
-  assert.match(VOICE_NUMERAL_DIGITS, /digits/);
-  assert.match(VOICE_NUMERAL_DIGITS, /5, 20/);
-  assert.match(VOICE_NUMERAL_DIGITS, /not spelled-out words/);
+  assert.match(VOICE_MATH_NOTATION, /digits/);
+  assert.match(VOICE_MATH_NOTATION, /5, 20/);
+  assert.match(VOICE_MATH_NOTATION, /not spelled-out words/);
   assert.match(VOICE_STYLE_RULES, /Write numbers as digits/);
   assert.match(DEFAULT_SYSTEM_PROMPT, /Write numbers as digits/);
+});
+
+test("voice and default prompts write math operators as symbols, not words", () => {
+  assert.match(VOICE_MATH_NOTATION, /\+/);
+  assert.match(VOICE_MATH_NOTATION, /[=]/);
+  assert.match(VOICE_MATH_NOTATION, /35 \+ 27 = 62/);
+  assert.match(VOICE_MATH_NOTATION, /not words \(plus, minus, times, divided by, equals\)/);
+  assert.match(VOICE_STYLE_RULES, /35 \+ 27 = 62/);
+  assert.match(DEFAULT_SYSTEM_PROMPT, /35 \+ 27 = 62/);
 });

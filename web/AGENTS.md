@@ -40,7 +40,7 @@ Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. P
 
 ## Reply length (#1)
 
-`voiceInstructions` / `DEFAULT_SYSTEM_PROMPT` allow a requested story past 1–2 sentences (still kid-safe, spoken-word). Numbers as **digits** (`5`, `20`), not spelled-out words — firmware karaoke is a char/PCM prefix. Stream AUDIO soft-caps at **~60 s** (`STREAM_PCM_SOFT_CAP_BYTES`); extra PCM is dropped. Full WAV / `v.bytes()` clamps to **~30 s / 1 MB** (`FULL_WAV_PCM_CAP_BYTES`) instead of 502. Firmware owns swipe-scroll and the repeat arrow.
+`voiceInstructions` / `DEFAULT_SYSTEM_PROMPT` allow a requested story past 1–2 sentences (still kid-safe, spoken-word). Numbers as **digits** (`5`, `20`) and math as **symbols** (`35 + 27 = 62`), not spelled-out words — firmware karaoke is a char/PCM prefix. Stream AUDIO soft-caps at **~60 s** (`STREAM_PCM_SOFT_CAP_BYTES`); extra PCM is dropped. Full WAV / `v.bytes()` clamps to **~30 s / 1 MB** (`FULL_WAV_PCM_CAP_BYTES`) instead of 502. Firmware owns swipe-scroll and the repeat arrow.
 
 ## Parent desk / flags (#2)
 
