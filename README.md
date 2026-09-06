@@ -2,7 +2,7 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Swipe up or down if the story is taller than the glass; tap the **repeat arrow** at the bottom to hear it again (played from the pebble, no extra network call). Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
+Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Swipe up or down if the story is taller than the glass. The bottom control is **Stop** while Grok is speaking and a **Replay** arrow when the last reply is sitting idle (played from the pebble, no extra network call). Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
 
 Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
@@ -94,7 +94,7 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 
 **Streaming utter (#21):** product path is framed PCM (`application/x-pebble-utter-v1`) plus `X-Pebble-Mute: 1` to skip TTS / `AUDIO`. `X-Pebble-Stream: 1` is a soft landing flag — one puck, no long-term dual client. Omit the header and Convex still runs the same turn, then wraps it as a full WAV + `X-Transcript` / `X-Reply`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.
 
-**Longer replies (#1, Convex/web):** the voice friend can tell a short story when asked (not stuck at 1–2 sentences). Numbers in the reply are written as digits (`5`, `20`) so on-device karaoke stays simple. Streamed speech is soft-capped at about **60 seconds**. A full assembled WAV (legacy wrap / Convex `v.bytes()`) stays under about **30 seconds / 1 MB** and is truncated instead of failing. Swipe-to-scroll and the on-screen repeat arrow are firmware — Hardware’s track.
+**Longer replies (#1, Convex/web):** the voice friend can tell a short story when asked (not stuck at 1–2 sentences). Numbers in the reply are written as digits (`5`, `20`) so on-device karaoke stays simple. Streamed speech is soft-capped at about **60 seconds**. A full assembled WAV (legacy wrap / Convex `v.bytes()`) stays under about **30 seconds / 1 MB** and is truncated instead of failing. Swipe-to-scroll and the Stop/Replay control are firmware — Hardware’s track.
 
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
@@ -121,7 +121,7 @@ cd pebble
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
-Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** adds swipe-to-scroll on the last reply and a repeat-arrow that replays the last audio from PSRAM (up to ~60 s on the stream path).
+Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** adds swipe-to-scroll on the last reply and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path).
 
 ### USB recovery (black screen, no Wi-Fi, first flash)
 

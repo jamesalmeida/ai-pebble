@@ -239,6 +239,7 @@ static void freePendPcm();
 static void commitPendPcm();
 static bool appendPendPcm(const uint8_t *d, size_t n);
 static bool canReplay();
+static void endTurnAudio();
 
 static String gLastReply;
 
@@ -257,6 +258,12 @@ static size_t gPendPcmLen = 0;
 static size_t gPendPcmCap = 0;
 static bool gReplaying = false;
 static bool gPendKeepFull = false;
+// Same hit target: Stop while I2S is live, Replay when idle with a keep.
+// gTurnLive hides Replay during an in-flight utter so we never play the
+// previous turn's audio over the new story.
+static bool gAudioPlaying = false;
+static bool gStopPlay = false;
+static bool gTurnLive = false;
 
 // Full wrapped line list (not the old 12-line clip). Swipe while Reply.
 static const int16_t kSpeechLeft = 78;
@@ -445,6 +452,9 @@ static void showLastReply() {
 }
 
 static void goIdle() {
+  endTurnAudio();
+  gStopPlay = false;
+  gReplaying = false;
   gScreen = Screen::Idle;
   gSpeechScroll = 0;
   startOrb(OrbMode::Idle);
@@ -635,6 +645,17 @@ static bool canReplay() {
   return gLastPcm && gLastPcmLen && !gMute;
 }
 
+static bool showStopBtn() { return gAudioPlaying && !gMute; }
+static bool showReplayBtn() {
+  return !gAudioPlaying && canReplay() && !gTurnLive;
+}
+static bool showTransport() { return showStopBtn() || showReplayBtn(); }
+
+static void endTurnAudio() {
+  gAudioPlaying = false;
+  gTurnLive = false;
+}
+
 static void pushSpeechLine(const String &line) {
   if (!line.length() || gSpeechN >= kSpeechMaxLines) return;
   gSpeechLines[gSpeechN++] = line;
@@ -689,6 +710,10 @@ static void drawReplayArrow(int16_t cx, int16_t cy, uint16_t color) {
   fillEven(cx + 14, cy - 14, 6, 8, color);
 }
 
+static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
+  fillEven(cx - 12, cy - 12, 24, 24, color);
+}
+
 static void paintSpeech(bool followEnd, bool showRepeat) {
   stopOrb();
   panel->setBrightness(200);
@@ -709,7 +734,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
   if (gSpeechN <= kSpeechVis) {
     const int16_t totalH = (int16_t)(gSpeechN * kSpeechLineH);
     y0 = ((LCD_HEIGHT - totalH) / 2) & ~1;
-    if (showRepeat && canReplay() && y0 + totalH > kRepeatY - 8) {
+    if (showRepeat && showTransport() && y0 + totalH > kRepeatY - 8) {
       y0 = (kRepeatY - 8 - totalH) & ~1;
     }
     if (y0 < kSpeechTop) y0 = kSpeechTop;
@@ -737,17 +762,22 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
     fillEven(228, 352, 10, 6, gfx->color565(80, 140, 220));
   }
 
-  if (showRepeat && canReplay()) {
+  if (showRepeat && showTransport()) {
     fillEven(kRepeatX, kRepeatY, kRepeatW, kRepeatH, gfx->color565(16, 36, 70));
-    drawReplayArrow((kRepeatX + kRepeatW / 2) & ~1, (kRepeatY + kRepeatH / 2) & ~1,
-                    gfx->color565(180, 220, 255));
+    const int16_t cx = (kRepeatX + kRepeatW / 2) & ~1;
+    const int16_t cy = (kRepeatY + kRepeatH / 2) & ~1;
+    if (showStopBtn()) {
+      drawStopSquare(cx, cy, gfx->color565(255, 170, 120));
+    } else {
+      drawReplayArrow(cx, cy, gfx->color565(180, 220, 255));
+    }
   }
   present();
 }
 
 static void showSpeech(const String &eyebrow, const String &body) {
   wrapSpeech(eyebrow, body);
-  paintSpeech(true, false);
+  paintSpeech(true, true);
 }
 
 static bool gRepFinger = false;
@@ -771,10 +801,14 @@ static bool inRepeatHit(int16_t x, int16_t y) {
 }
 
 static void playKeptPcm() {
-  if (gReplaying || !canReplay()) return;
+  if (gReplaying || !canReplay() || gTurnLive) return;
   gReplaying = true;
+  gStopPlay = false;
+  gAudioPlaying = true;
+  paintSpeech(false, true);
   size_t off = 0;
   while (off < gLastPcmLen) {
+    if (gStopPlay) break;
     if (digitalRead(BOOT_PIN) == LOW) break;
     if (gScreen != Screen::Reply) break;
     if (pollPwrShort()) {
@@ -789,7 +823,10 @@ static void playKeptPcm() {
     off += n;
     if (gScreen == Screen::Reply) pollReplyTouch();
   }
+  gAudioPlaying = false;
   gReplaying = false;
+  gStopPlay = false;
+  if (gScreen == Screen::Reply) paintSpeech(false, true);
 }
 
 static void pollReplyTouch() {
@@ -835,8 +872,14 @@ static void pollReplyTouch() {
   gRepFinger = false;
   gRepGone = 0;
   gRepIgnoreUntil = millis() + 80;
-  if (!moved && !gReplaying && inRepeatHit(tx, ty)) {
-    playKeptPcm();
+  if (!moved && inRepeatHit(tx, ty)) {
+    if (gAudioPlaying) {
+      gStopPlay = true;
+      gAudioPlaying = false;
+      paintSpeech(false, true);
+    } else if (canReplay() && !gTurnLive && !gReplaying) {
+      playKeptPcm();
+    }
   }
 }
 
@@ -1830,8 +1873,23 @@ static bool bodySkip(UtterBody *b, uint32_t n, unsigned long deadline) {
 }
 
 static void playPcm(const uint8_t *data, size_t len) {
-  if (gMute || !data || !len) return;
-  i2s.write(data, len);
+  if (gMute || gStopPlay || !data || !len) return;
+  size_t off = 0;
+  while (off < len) {
+    if (gStopPlay || gCancelUtter) {
+      gAudioPlaying = false;
+      return;
+    }
+    if (gScreen == Screen::Reply) pollReplyTouch();
+    if (gStopPlay || gCancelUtter) {
+      gAudioPlaying = false;
+      return;
+    }
+    size_t n = len - off;
+    if (n > 512) n = 512;
+    i2s.write(data + off, n);
+    off += n;
+  }
 }
 
 static void appendDelta(String *live, const uint8_t *p, size_t n) {
@@ -1886,7 +1944,7 @@ static void maybePaintKaraoke(const String &live, size_t pcmWritten,
                              uint32_t firstPcmMs, bool ended, uint32_t *lastPaint,
                              String *lastShown) {
   if (!live.length()) return;
-  const bool snapFull = gMute || ended;
+  const bool snapFull = gMute || ended || gStopPlay;
   if (!snapFull && pcmWritten < kPaintAfterPcm) return;
   const String shown =
       revealReply(live, heardPcmBytes(pcmWritten, firstPcmMs), snapFull);
@@ -1938,7 +1996,12 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
     return UtterStatus::Fail;
   }
   gLastReply = urlDecode(replyHdr);
+  gTurnLive = true;
+  gStopPlay = false;
+  gAudioPlaying = !gMute;
+  showLastReply();
   if (!gMute) playWav(buf, got);
+  endTurnAudio();
   size_t off = 0;
   if (got > 44 && memcmp(buf, "RIFF", 4) == 0) off = 44;
   freePendPcm();
@@ -1966,11 +2029,13 @@ static UtterStatus readUtterStream(UtterBody *b) {
     if (gCancelUtter) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       return UtterStatus::Canceled;
     }
     if (millis() - t0 > kBodyTotalMs) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       return UtterStatus::Fail;
     }
     const unsigned long deadline = millis() + kBodyIdleMs;
@@ -1978,6 +2043,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
     if (!bodyRead(b, hdr, 5, deadline)) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
@@ -1987,6 +2053,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
     if (type == kFrmAudio && plen > kAudioFrameMax) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       return UtterStatus::Fail;
     }
     uint32_t take = plen;
@@ -1998,12 +2065,14 @@ static UtterStatus readUtterStream(UtterBody *b) {
     if (take && !bodyRead(b, pay, take, deadline)) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
     if (skip && !bodySkip(b, skip, deadline)) {
       free(pay);
       freePendPcm();
+      endTurnAudio();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
@@ -2015,13 +2084,28 @@ static UtterStatus readUtterStream(UtterBody *b) {
     } else if (type == kFrmAudio) {
       // Start I2S on the first PCM chunk. Poll latency may precede this;
       // never wait on REPLY_DELTA / END / gfx before writing.
-      if (pcmWritten == 0 && take) {
+      const bool firstAudio = (pcmWritten == 0 && take);
+      if (firstAudio) {
         firstPcmMs = millis();
+        gTurnLive = true;
+        gStopPlay = false;
+        gAudioPlaying = !gMute;
+        gScreen = Screen::Reply;
+        resetReplyTouch();
         Serial.printf("utter audio first %u\n", (unsigned)take);
       }
       appendPendPcm(pay, take);
       playPcm(pay, take);
       pcmWritten += take;
+      // gfx after the first i2s.write — never invert that order.
+      if (firstAudio) {
+        if (live.length()) {
+          paintLiveReply(live);
+        } else {
+          wrapSpeech("", "");
+          paintSpeech(true, true);
+        }
+      }
     } else if (type == kFrmEnd) {
       String json;
       json.reserve(take + 1);
@@ -2035,6 +2119,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
       gLastReply = live;
       ended = true;
       commitPendPcm();
+      endTurnAudio();
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
     } else if (type == kFrmErr) {
       // After AUDIO started, Convex sends ERROR and does not mix in STT/TTS.
@@ -2050,6 +2135,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
                     msg.c_str());
       free(pay);
       freePendPcm();
+      endTurnAudio();
       return UtterStatus::StreamError;
     } else if (type == kFrmMeta) {
       // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
@@ -2060,6 +2146,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
     // late sentence blobs. Rate-limit blit so gfx cannot starve PCM.
     maybePaintKaraoke(live, pcmWritten, firstPcmMs, ended, &lastPaint,
                      &lastShown);
+    if (gScreen == Screen::Reply) pollReplyTouch();
   }
 
   free(pay);
@@ -2204,7 +2291,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
 void playWav(const uint8_t *data, size_t len) {
   size_t offset = 0;
   if (len > 44 && memcmp(data, "RIFF", 4) == 0) offset = 44;
-  i2s.write(data + offset, len - offset);
+  playPcm(data + offset, len - offset);
 }
 
 void setup() {
