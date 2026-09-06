@@ -24,7 +24,7 @@ Convex agent skills for common tasks can be installed by running
 
 ## Latency (kid speech → reply audio)
 
-**Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag email (#55)**, and memory bookkeeping stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
+**Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag notify (#55)**, and memory bookkeeping stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
 
 ## Battery life (small cell)
 
@@ -72,8 +72,8 @@ Optional `threads.title` (3–6 kid-safe words). Generated after `persistUtterTu
 
 Owner-only. Search box on parent History (`listHistory` optional `q`) matches thread titles and message text (case-insensitive substring; same 40-thread / 80-earlier scope as the list). Empty `q` is the unfiltered list. **Export** (`exportHistory`) downloads JSON or plain text for the selected pebble; optional from/to day timestamps. Date range does not change the on-screen list. Desk-only Convex queries — not on `/v1/utter`, not on the pebble. Firmware unchanged.
 
-## Parent desk / flags (#2 + #55 email)
+## Parent desk / flags (#2 + #55 notify)
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. Badge is parent History (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.
 
-**#55 email:** `persistUtterTurn` `runAfter(0)`s `flagNotify.notifyNewFlag` **after** History rows — Resend is that action, not the stream. Debounce via `flagNotifies` (one per thread; 15 min per device). `markFlagsSeen` deletes those rows. Convex env `RESEND_API_KEY` + `FLAG_NOTIFY_FROM` (optional `PARENT_DESK_URL`). Unset → log, no-op. Desk deep-link `/?device=<id>`. No SMS. Firmware unchanged.
+**#55 notify:** `persistUtterTurn` still `runAfter(0)`s `flagNotify.notifyNewFlag` **after** History rows (not the stream). **Leave `RESEND_API_KEY` and `FLAG_NOTIFY_FROM` unset; do not provision Resend.** Unset → log, no-op. Parent alerts wait for **iOS push** via the future companion (Macs), not email/SMS. Keep the async plumbing. Debounce / desk `?device=` stay in code. Firmware unchanged.
