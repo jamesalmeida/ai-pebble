@@ -587,10 +587,25 @@ static uint32_t gBatMs = 0;
 // #69 — displayed % is filtered. Not a chem model: EMA + slew so a
 // coarse AXP gauge (100% on USB → ~60% in a pocket) does not snap
 // the chrome. Voltage is a soft rail only.
+// fw 28 — slew is time-based, not per-poll. fw 22 allowed +2 pts
+// every awake poll (2 Hz settings = ~4%/s). On VBUS the AXP % and
+// the 3.30–4.20 V rail both lie toward 100, so the chrome counted
+// ~1%/s from ~59 to 100. Charge CC is 200 mA — that climb is
+// impossible. Rise while charging is 1% / 2 min; other rise is
+// slower. A large AXP drop off-charger still walks (pocket cliff)
+// at 1%/3 s, not a snap and not 1%/s.
 static bool gBatFiltOn = false;
 static float gBatFilt = 0;
 static int8_t gBatShown = -1;
 static uint32_t gBatFiltMs = 0;
+static uint32_t gBatSlewCarry = 0;
+static int8_t gBatSlewDir = 0; // -1 fall, 0 hold, +1 rise
+static const uint32_t kBatRiseChgMs = 120000;  // 1% / 2 min on charge
+static const uint32_t kBatRiseMs = 180000;     // 1% / 3 min other rise
+static const uint32_t kBatFallMs = 90000;      // 1% / 1.5 min normal fall
+static const uint32_t kBatCliffFallMs = 3000;  // 1% / 3 s pocket 100→60
+static const uint32_t kBatDtCapMs = 8ul * 3600ul * 1000ul;
+static const int kBatCliffPts = 12;
 
 static int8_t voltageToPct(uint16_t mv) {
   if (mv < 3000 || mv > 4400) return -1;
@@ -600,10 +615,16 @@ static int8_t voltageToPct(uint16_t mv) {
   return (int8_t)p;
 }
 
+static void resetBatFilt() {
+  gBatFiltOn = false;
+  gBatShown = -1;
+  gBatSlewCarry = 0;
+  gBatSlewDir = 0;
+}
+
 static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
   if (raw < 0) {
-    gBatFiltOn = false;
-    gBatShown = -1;
+    resetBatFilt();
     return -1;
   }
   int target = raw;
@@ -621,19 +642,46 @@ static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
     gBatFiltOn = true;
     gBatFilt = (float)target;
     gBatShown = (int8_t)target;
+    gBatSlewCarry = 0;
+    gBatSlewDir = 0;
     return gBatShown;
   }
   gBatFilt = 0.72f * gBatFilt + 0.28f * (float)target;
-  int next = (int)(gBatFilt + 0.5f);
+  int want = (int)(gBatFilt + 0.5f);
+  if (want < 0) want = 0;
+  if (want > 100) want = 100;
+
+  const int shown = (int)gBatShown;
+  const int8_t dir = want > shown ? 1 : want < shown ? -1 : 0;
+  if (dir == 0) {
+    gBatSlewCarry = 0;
+    gBatSlewDir = 0;
+    return gBatShown;
+  }
+  if (dir != gBatSlewDir) {
+    gBatSlewCarry = 0;
+    gBatSlewDir = dir;
+  }
+  if (dtMs > kBatDtCapMs) dtMs = kBatDtCapMs;
+  gBatSlewCarry += dtMs;
+
+  uint32_t period;
+  if (dir > 0) {
+    period = chg ? kBatRiseChgMs : kBatRiseMs;
+  } else if (!chg && shown - raw >= kBatCliffPts) {
+    period = kBatCliffFallMs;
+  } else {
+    period = kBatFallMs;
+  }
+  if (period < 1) period = 1;
+  const int steps = (int)(gBatSlewCarry / period);
+  if (steps <= 0) return gBatShown;
+  gBatSlewCarry %= period;
+  int next = shown + dir * steps;
+  if (dir > 0 && next > want) next = want;
+  if (dir < 0 && next < want) next = want;
   if (next < 0) next = 0;
   if (next > 100) next = 100;
-  int maxStep = 2;
-  if (dtMs >= 1500) maxStep = 4;
-  if (gBatShown >= 0) {
-    const int d = next - (int)gBatShown;
-    if (d > maxStep) next = (int)gBatShown + maxStep;
-    else if (d < -maxStep) next = (int)gBatShown - maxStep;
-  }
   gBatShown = (int8_t)next;
   return gBatShown;
 }
@@ -641,8 +689,7 @@ static int8_t smoothPct(int raw, int vEst, bool chg, uint32_t dtMs) {
 static BatSnap readBattery() {
   BatSnap s{};
   if (!gPmuOk) {
-    gBatFiltOn = false;
-    gBatShown = -1;
+    resetBatFilt();
     s.pct = -1;
     return s;
   }
