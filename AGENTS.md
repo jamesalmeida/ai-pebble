@@ -18,7 +18,7 @@ Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VE
 
 ## Handoff (2026-09-06)
 
-On-device firmware is still **5** until USB-flashed or OTA’d. Tree is **7** (`-DFW_VERSION=7` in `pebble/platformio.ini`): merged #15 / #9 PWR settings is **6**, this #8 cancel is **7**. `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Replaces closed conflicting #16 — cherry-picked `677b7e9` onto `main` @ `75ad940` (merged #15).
+On-device may still be **7** (example-secrets OTA) or **5**. Tree is **8** (`-DFW_VERSION=8`): rebuild with real `pebble/secrets.h` (gitignored) — never publish a bin built from `secrets.example.h` or the puck sticks on pink `usb`. Feature stack: #15 PWR settings + #17 BOOT cancel. `rot=1` (90° CW). Stuck on `usb` → USB `scripts/flash-pebble.py` (cannot OTA from that face).
 
 | Closed | Open (suggested next) |
 | --- | --- |
