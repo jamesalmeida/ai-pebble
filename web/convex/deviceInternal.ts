@@ -3,7 +3,11 @@ import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
-import { validateRememberFact } from "./memory";
+import {
+  classifyForgetTopic,
+  pickForgetTarget,
+  validateRememberFact,
+} from "./memory";
 import { normalizeSpokenMath } from "./lib";
 import {
   isUsableTitleSource,
@@ -510,6 +514,48 @@ export const applyRememberFromSpeech = internalMutation({
       flagReason: null,
       flagSeverity: null,
       note: checked.already ? null : `Remembered: ${checked.text}`,
+    };
+  },
+});
+
+const forgetSpeechResult = v.object({
+  ok: v.boolean(),
+  text: v.string(),
+  reason: v.union(v.string(), v.null()),
+  note: v.union(v.string(), v.null()),
+});
+
+export const applyForgetFromSpeech = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    topic: v.string(),
+  },
+  returns: forgetSpeechResult,
+  handler: async (ctx, args) => {
+    const match = classifyForgetTopic(args.topic);
+    if (match.kind === "all_refused") {
+      return { ok: false, text: "", reason: "all_refused", note: null };
+    }
+    if (match.kind === "name") {
+      return { ok: false, text: "", reason: "name", note: null };
+    }
+    const rows = await ctx.db
+      .query("memories")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .collect();
+    if (rows.length === 0) {
+      return { ok: false, text: "", reason: "empty", note: null };
+    }
+    const target = pickForgetTarget(rows, match);
+    if (!target) {
+      return { ok: false, text: "", reason: "not_found", note: null };
+    }
+    await ctx.db.delete(target._id);
+    return {
+      ok: true,
+      text: target.text,
+      reason: null,
+      note: `Forgot: ${target.text}`,
     };
   },
 });

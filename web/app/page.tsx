@@ -624,24 +624,79 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   );
 }
 
+function addMemoryHint(reason: string | null): string {
+  if (reason === "budget") {
+    return "Memory is full — delete a fact to make room.";
+  }
+  if (reason === "blocked") {
+    return "That fact isn’t allowed.";
+  }
+  if (reason === "child_name" || reason === "assistant_name") {
+    return "Use the name fields in Settings.";
+  }
+  if (reason === "too_long" || reason === "too_short" || reason === "empty") {
+    return "Couldn’t add that — try a shorter everyday fact.";
+  }
+  return "Couldn’t add that — try again.";
+}
+
 function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
   const listed = useQuery(api.memories.listForDevice, { deviceId });
+  const addMemory = useMutation(api.memories.add);
   const removeMemory = useMutation(api.memories.remove);
   const clearMemories = useMutation(api.memories.clear);
   const [pendingId, setPendingId] = useState<Id<"memories"> | null>(null);
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [error, setError] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [addState, setAddState] = useState<SaveState>("idle");
+  const [addHint, setAddHint] = useState("");
 
   useEffect(() => {
     setPendingId(null);
     setClearing(false);
     setConfirmClear(false);
     setError(false);
+    setDraft("");
+    setAddState("idle");
+    setAddHint("");
   }, [deviceId]);
 
+  useEffect(() => {
+    if (addState !== "saved") return;
+    const t = window.setTimeout(() => {
+      setAddState("idle");
+      setAddHint("");
+    }, 2000);
+    return () => window.clearTimeout(t);
+  }, [addState]);
+
+  async function onAdd(e: FormEvent) {
+    e.preventDefault();
+    if (pendingId || clearing || addState === "saving") return;
+    const text = draft.trim();
+    if (!text) return;
+    setAddState("saving");
+    setError(false);
+    try {
+      const result = await addMemory({ deviceId, text });
+      if (!result.ok) {
+        setAddState("error");
+        setAddHint(addMemoryHint(result.reason));
+        return;
+      }
+      setDraft("");
+      setAddState("saved");
+      setAddHint(result.already ? "Already saved." : "Saved.");
+    } catch {
+      setAddState("error");
+      setAddHint("Couldn’t add that — try again.");
+    }
+  }
+
   async function onDelete(memoryId: Id<"memories">) {
-    if (pendingId || clearing) return;
+    if (pendingId || clearing || addState === "saving") return;
     setPendingId(memoryId);
     setError(false);
     try {
@@ -658,7 +713,7 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
       setConfirmClear(true);
       return;
     }
-    if (pendingId || clearing) return;
+    if (pendingId || clearing || addState === "saving") return;
     setClearing(true);
     setError(false);
     try {
@@ -673,6 +728,7 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
 
   const memories = listed?.memories ?? [];
   const usedChars = listed?.usedChars ?? 0;
+  const addBusy = addState === "saving" || pendingId !== null || clearing;
 
   return (
     <section className="rounded-3xl border border-zinc-800 p-5 lg:col-span-2">
@@ -680,8 +736,8 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
         <div>
           <h2 className="text-lg font-medium">Memories</h2>
           <p className="mt-1 text-xs text-zinc-500">
-            Facts the pebble keeps across chats. List and delete only — no
-            manual add. Voice forget is not in v1.
+            Facts the pebble keeps across chats. Add one here, or the kid can
+            remember or forget a single fact out loud. Clear all stays here.
           </p>
         </div>
         {listed !== undefined ? (
@@ -692,10 +748,47 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
       </div>
       {listed === undefined ? (
         <p className="mt-4 text-sm text-zinc-500">Loading memories…</p>
-      ) : memories.length === 0 ? (
+      ) : (
+        <form
+          className="mt-4 flex flex-wrap gap-2"
+          onSubmit={(e) => void onAdd(e)}
+        >
+          <input
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setAddState((s) => (s === "saved" || s === "error" ? "idle" : s));
+              if (addHint) setAddHint("");
+            }}
+            className="min-h-11 min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2 text-base text-zinc-100"
+            placeholder="Sister's name is Ruby"
+            aria-label="Add a memory"
+            disabled={addBusy}
+          />
+          <button
+            type="submit"
+            disabled={addBusy || !draft.trim()}
+            className="rounded-full bg-amber-300 px-4 py-2 text-sm font-medium text-zinc-950 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {addState === "saving" ? "Adding…" : "Add"}
+          </button>
+        </form>
+      )}
+      {addHint ? (
+        <p
+          className={`mt-2 text-sm ${
+            addState === "error" ? "text-red-400" : "text-zinc-500"
+          }`}
+          aria-live="polite"
+          role="status"
+        >
+          {addHint}
+        </p>
+      ) : null}
+      {listed === undefined ? null : memories.length === 0 ? (
         <p className="mt-4 text-sm text-zinc-500">
-          No memories yet. The pebble saves a fact when the kid asks it to
-          remember something stable, like a sibling or pet name.
+          No memories yet. Add one here, or the pebble saves a fact when the
+          kid asks it to remember something stable, like a sibling or pet name.
         </p>
       ) : (
         <ul className="mt-4 flex flex-col gap-2">
@@ -714,7 +807,7 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
               <button
                 type="button"
                 onClick={() => void onDelete(row._id)}
-                disabled={pendingId !== null || clearing}
+                disabled={addBusy}
                 aria-label={`Delete memory: ${row.text}`}
                 className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -729,7 +822,7 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
           <button
             type="button"
             onClick={() => void onClear()}
-            disabled={pendingId !== null || clearing}
+            disabled={addBusy}
             className="rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {clearing
