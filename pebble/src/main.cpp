@@ -273,10 +273,17 @@ static const int16_t kSpeechTop = 72;
 static const int16_t kSpeechBot = 348;
 static const int kSpeechVis = (kSpeechBot - kSpeechTop) / kSpeechLineH;
 static const int kSpeechMaxLines = 240;
-static const int16_t kRepeatX = 186;
-static const int16_t kRepeatY = 368;
-static const int16_t kRepeatW = 94;
-static const int16_t kRepeatH = 56;
+// Round Stop/Replay disc. Bounding box is even (64×64) so every blit
+// stays even. Hit test is the disc plus a 4 px pad, not the old square.
+static const int16_t kBtnCx = 232;
+static const int16_t kBtnCy = 396;
+static const int16_t kBtnR = 32;
+static_assert((kBtnCx & 1) == 0 && (kBtnCy & 1) == 0 && (kBtnR & 1) == 0,
+              "Stop/Replay disc origin and radius must be even");
+static const int16_t kRepeatX = kBtnCx - kBtnR;
+static const int16_t kRepeatY = kBtnCy - kBtnR;
+static const int16_t kRepeatW = kBtnR * 2;
+static const int16_t kRepeatH = kBtnR * 2;
 static String gSpeechLines[kSpeechMaxLines];
 static int gSpeechN = 0;
 static int gSpeechScroll = 0;
@@ -700,18 +707,48 @@ static void clampSpeechScroll() {
   if (gSpeechScroll > maxS) gSpeechScroll = maxS;
 }
 
-// Clockwise replay arrow from even fillRects (no fillCircle).
-static void drawReplayArrow(int16_t cx, int16_t cy, uint16_t color) {
-  fillEven(cx - 16, cy - 14, 26, 6, color);
-  fillEven(cx - 16, cy - 14, 6, 28, color);
-  fillEven(cx - 16, cy + 8, 26, 6, color);
-  fillEven(cx + 4, cy + 8, 6, 10, color);
-  fillEven(cx + 10, cy - 20, 10, 6, color);
-  fillEven(cx + 14, cy - 14, 6, 8, color);
+// Filled disc via even 2 px scanlines. fillCircle() uses odd windows
+// and tears the CO5300 — never call it. r and the center are forced
+// even; each span is [cx-hw, cx+hw) × [cy+dy, cy+dy+2) with even hw.
+static void fillEvenDisc(int16_t cx, int16_t cy, int16_t r, uint16_t color) {
+  cx &= ~1;
+  cy &= ~1;
+  r &= ~1;
+  if (r < 4) r = 4;
+  const int32_t r2 = (int32_t)r * r;
+  for (int16_t dy = -r; dy < r; dy += 2) {
+    const int16_t yMid = dy + 1;
+    const int32_t rem = r2 - (int32_t)yMid * yMid;
+    if (rem <= 0) continue;
+    int16_t hw = (int16_t)sqrtf((float)rem);
+    hw &= ~1;
+    if (hw < 2) continue;
+    fillEven(cx - hw, cy + dy, hw * 2, 2, color);
+  }
+}
+
+// Right-pointing play triangle. Even horizontal spans from a vertical
+// base (centroid ~cx). No font glyph — the fw 13 C-arrow read broken.
+static void drawPlayTriangle(int16_t cx, int16_t cy, uint16_t color) {
+  const int16_t w = 20;
+  const int16_t h = 24;
+  const int16_t x0 = (cx - 8) & ~1;
+  const int16_t y0 = (cy - h / 2) & ~1;
+  const int16_t bands = h / 2;
+  const int16_t midBand = bands / 2;
+  for (int16_t dy = 0; dy < h; dy += 2) {
+    const int16_t band = dy / 2;
+    const int16_t fromEnd =
+        (band < midBand) ? (int16_t)(band + 1) : (int16_t)(bands - band);
+    int16_t span = (int16_t)((int32_t)w * fromEnd / midBand);
+    span &= ~1;
+    if (span < 2) span = 2;
+    fillEven(x0, y0 + dy, span, 2, color);
+  }
 }
 
 static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
-  fillEven(cx - 12, cy - 12, 24, 24, color);
+  fillEven(cx - 10, cy - 10, 20, 20, color);
 }
 
 static void paintSpeech(bool followEnd, bool showRepeat) {
@@ -763,13 +800,11 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
   }
 
   if (showRepeat && showTransport()) {
-    fillEven(kRepeatX, kRepeatY, kRepeatW, kRepeatH, gfx->color565(16, 36, 70));
-    const int16_t cx = (kRepeatX + kRepeatW / 2) & ~1;
-    const int16_t cy = (kRepeatY + kRepeatH / 2) & ~1;
+    fillEvenDisc(kBtnCx, kBtnCy, kBtnR, gfx->color565(16, 36, 70));
     if (showStopBtn()) {
-      drawStopSquare(cx, cy, gfx->color565(255, 170, 120));
+      drawStopSquare(kBtnCx, kBtnCy, gfx->color565(255, 170, 120));
     } else {
-      drawReplayArrow(cx, cy, gfx->color565(180, 220, 255));
+      drawPlayTriangle(kBtnCx, kBtnCy, gfx->color565(180, 220, 255));
     }
   }
   present();
@@ -796,8 +831,10 @@ static void resetReplyTouch() {
 }
 
 static bool inRepeatHit(int16_t x, int16_t y) {
-  return x >= kRepeatX && x < kRepeatX + kRepeatW && y >= kRepeatY &&
-         y < kRepeatY + kRepeatH;
+  const int32_t dx = (int32_t)x - kBtnCx;
+  const int32_t dy = (int32_t)y - kBtnCy;
+  const int32_t hitR = kBtnR + 4;
+  return dx * dx + dy * dy <= hitR * hitR;
 }
 
 static void playKeptPcm() {

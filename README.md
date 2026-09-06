@@ -2,7 +2,7 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Swipe up or down if the story is taller than the glass. The bottom control is **Stop** while Grok is speaking and a **Replay** arrow when the last reply is sitting idle (played from the pebble, no extra network call). Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
+Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Swipe up or down if the story is taller than the glass. The bottom control is a **round** button: **Stop** while Grok is speaking and **Replay** (play triangle) when the last reply is sitting idle (played from the pebble, no extra network call). Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
 
 Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
@@ -21,7 +21,7 @@ The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), n
 
 ```
 pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
-                         |  (stream + mute are the product; fw 13 always sends the flag)
+                         |  (stream + mute are the product; fw 14 always sends the flag)
                          +-- tables: devices, settings, threads, messages, memories, firmware
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
@@ -121,7 +121,7 @@ cd pebble
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
-Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** adds swipe-to-scroll on the last reply and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path).
+Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** added swipe-to-scroll and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path). **fw 14** keeps that behavior and draws the control as a filled circle with a geometric stop square / play triangle (even scanline blits; no font glyphs).
 
 ### USB recovery (black screen, no Wi-Fi, first flash)
 
