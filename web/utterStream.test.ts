@@ -29,6 +29,7 @@ import {
   streamWriter,
   takeFreshUtterFrames,
   utf8String,
+  parsePebbleFirmwareVersion,
   wantsPebbleMute,
   wantsPebbleStream,
 } from "./convex/utterStream.ts";
@@ -65,6 +66,26 @@ test("X-Pebble-Mute: 1 is independent of stream opt-in", () => {
       new Headers({ "X-Pebble-Stream": "1", "X-Pebble-Mute": "1" }),
     ),
     true,
+  );
+});
+
+test("X-Pebble-Firmware parses a positive integer and ignores junk", () => {
+  assert.equal(parsePebbleFirmwareVersion(new Headers()), null);
+  assert.equal(
+    parsePebbleFirmwareVersion(new Headers({ "X-Pebble-Firmware": "27" })),
+    27,
+  );
+  assert.equal(
+    parsePebbleFirmwareVersion(new Headers({ "x-pebble-firmware": " 21 " })),
+    21,
+  );
+  assert.equal(
+    parsePebbleFirmwareVersion(new Headers({ "X-Pebble-Firmware": "0" })),
+    null,
+  );
+  assert.equal(
+    parsePebbleFirmwareVersion(new Headers({ "X-Pebble-Firmware": "fw27" })),
+    null,
   );
 });
 

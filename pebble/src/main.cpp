@@ -2648,6 +2648,7 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   String manUrl = gSite + "/v1/firmware";
   if (!http.begin(client, manUrl)) return ManSt::BeginFail;
   http.addHeader("Authorization", String("Bearer ") + gToken);
+  http.addHeader("X-Pebble-Firmware", String(FW_VERSION));
   http.setTimeout(15000);
   const int code = http.GET();
   if (httpOut) *httpOut = code;

@@ -12,7 +12,11 @@ import {
 import { assistantNameInstruction } from "./assistantName";
 import { childNameInstruction } from "./childName";
 import { memoryFactsInstruction } from "./memory";
-import { QUIET_HOURS_423_BODY, utterRefuseReason } from "./quietHours";
+import {
+  localClockInstruction,
+  QUIET_HOURS_423_BODY,
+  utterRefuseReason,
+} from "./quietHours";
 import {
   FRAME,
   UTTER_STREAM_CONTENT_TYPE,
@@ -23,6 +27,7 @@ import {
   legacyWavFromFold,
   takeFreshUtterFrames,
   utf8Bytes,
+  parsePebbleFirmwareVersion,
   wantsPebbleMute,
   wantsPebbleStream,
   type UtterPumpState,
@@ -89,6 +94,9 @@ http.route({
       internal.deviceInternal.listMemoryTexts,
       { deviceId: found.device._id },
     );
+    const clockLine = localClockInstruction(
+      found.settings.quietHoursTimeZone,
+    );
     const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}\n${assistantNameInstruction(found.settings.assistantName)}\n${memoryFactsInstruction(memoryFacts)}`;
     const prior = history.map(
       (m: { role: "user" | "assistant"; text: string }) => ({
@@ -98,11 +106,13 @@ http.route({
     );
 
     const mute = wantsPebbleMute(request.headers);
+    const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
     const utter = {
       wav,
       deviceId: found.device._id,
       wantNew,
       systemPrompt,
+      clockLine,
       history: prior,
       voiceId: found.settings.voiceId,
       autoPauseOnFlag,
@@ -110,6 +120,7 @@ http.route({
       mute,
       brightness: found.settings.brightness,
       volume: found.settings.volume,
+      firmwareVersion: firmwareVersion ?? undefined,
     };
     // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
     if (wantsPebbleStream(request.headers)) {
@@ -150,6 +161,7 @@ type UtterArgs = {
   deviceId: Id<"devices">;
   wantNew: boolean;
   systemPrompt: string;
+  clockLine: string;
   history: Array<{ role: "user" | "assistant"; text: string }>;
   voiceId: string;
   autoPauseOnFlag: boolean;
@@ -157,6 +169,7 @@ type UtterArgs = {
   mute: boolean;
   brightness?: number;
   volume?: number;
+  firmwareVersion?: number;
 };
 
 async function pumpUtterFrames(
@@ -170,6 +183,7 @@ async function pumpUtterFrames(
     requestId,
     wav: args.wav,
     systemPrompt: args.systemPrompt,
+    clockLine: args.clockLine,
     history: args.history,
     voiceId: args.voiceId,
     deviceId: args.deviceId,
@@ -177,6 +191,7 @@ async function pumpUtterFrames(
     assistantName: args.assistantName,
     wantNew: args.wantNew,
     mute: args.mute,
+    firmwareVersion: args.firmwareVersion,
   });
   const pump: UtterPumpState = { contiguous: -1, seen: new Set<number>() };
   const started = Date.now();
@@ -330,6 +345,14 @@ http.route({
       tokenHash,
     });
     if (!found?.device) return new Response("unknown device", { status: 401 });
+
+    const reported = parsePebbleFirmwareVersion(request.headers);
+    if (reported !== null) {
+      await ctx.runMutation(internal.deviceInternal.recordFirmwareVersion, {
+        deviceId: found.device._id,
+        version: reported,
+      });
+    }
 
     const hmacKey = process.env.FIRMWARE_HMAC_KEY ?? "";
     if (hmacKey.length < 16) {

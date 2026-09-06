@@ -176,7 +176,24 @@ function Desk({ skipPin = false }: { skipPin?: boolean }) {
 type DeviceRow = {
   _id: Id<"devices">;
   name: string;
+  firmwareVersion?: number;
 };
+
+function FirmwareLine({
+  onDevice,
+  latest,
+}: {
+  onDevice?: number;
+  latest?: number | null;
+}) {
+  const deviceLabel = onDevice != null ? String(onDevice) : "unknown";
+  const latestLabel = latest != null ? String(latest) : "none";
+  return (
+    <p className="text-sm text-zinc-500">
+      On device: {deviceLabel} · Latest: {latestLabel}
+    </p>
+  );
+}
 
 function PencilIcon() {
   return (
@@ -206,6 +223,8 @@ function DevicesSection({
 }) {
   const createDevice = useMutation(api.devices.create);
   const renameDevice = useMutation(api.devices.rename);
+  const published = useQuery(api.firmware.publishedVersion);
+  const selected = devices?.find((d) => d._id === deviceId);
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -379,6 +398,14 @@ function DevicesSection({
           Saved.
         </p>
       ) : null}
+      {selected ? (
+        <div className="mt-3">
+          <FirmwareLine
+            onDevice={selected.firmwareVersion}
+            latest={published?.version ?? null}
+          />
+        </div>
+      ) : null}
 
       {adding ? (
         <form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => void onCreate(e)}>
@@ -521,7 +548,10 @@ function LevelRow({
 
 function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
+  const devices = useQuery(api.devices.list);
+  const published = useQuery(api.firmware.publishedVersion);
   const update = useMutation(api.settings.update);
+  const deviceRow = devices?.find((d) => d._id === deviceId);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [deskTimeZone, setDeskTimeZone] = useState("");
@@ -617,6 +647,12 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
     <div className="grid gap-6 lg:grid-cols-2">
       <section className="rounded-3xl border border-zinc-800 p-5">
         <h2 className="text-lg font-medium">Settings</h2>
+        <div className="mt-2">
+          <FirmwareLine
+            onDevice={deviceRow?.firmwareVersion}
+            latest={published?.version ?? null}
+          />
+        </div>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -714,6 +750,37 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             </span>
           </span>
         </label>
+        <label className="mt-4 block text-sm text-zinc-400">
+          Time zone
+          <input
+            value={form.quietHoursTimeZone}
+            onChange={(e) =>
+              edit({ ...form, quietHoursTimeZone: e.target.value })
+            }
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+            placeholder="America/Los_Angeles"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <span className="mt-1 block text-xs text-zinc-500">
+            IANA zone for “what day is it” and quiet hours. Unset uses
+            America/Los_Angeles.
+            {deskTimeZone ? (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    edit({ ...form, quietHoursTimeZone: deskTimeZone })
+                  }
+                  className="text-amber-200/90 underline-offset-2 hover:underline"
+                >
+                  Use this browser&apos;s timezone ({deskTimeZone})
+                </button>
+              </>
+            ) : null}
+          </span>
+        </label>
         <div className="mt-4">
           <label className="flex items-start gap-2 text-sm text-zinc-300">
             <input
@@ -775,28 +842,9 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
                 {form.quietHoursStart || DEFAULT_QUIET_HOURS_START}–
                 {form.quietHoursEnd || DEFAULT_QUIET_HOURS_END} every day, in{" "}
                 <span className="text-zinc-400">
-                  {form.quietHoursTimeZone || "this browser's time zone"}
+                  {form.quietHoursTimeZone || "America/Los_Angeles"}
                 </span>
                 . Wraps midnight if start is later than end.
-                {deskTimeZone &&
-                form.quietHoursTimeZone &&
-                form.quietHoursTimeZone !== deskTimeZone ? (
-                  <>
-                    {" "}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        edit({
-                          ...form,
-                          quietHoursTimeZone: deskTimeZone,
-                        })
-                      }
-                      className="text-amber-200/90 underline-offset-2 hover:underline"
-                    >
-                      Use {deskTimeZone}
-                    </button>
-                  </>
-                ) : null}
               </p>
             </div>
           ) : null}

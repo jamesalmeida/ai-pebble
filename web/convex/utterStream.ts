@@ -3,6 +3,7 @@
 export const UTTER_STREAM_CONTENT_TYPE = "application/x-pebble-utter-v1";
 export const UTTER_STREAM_HEADER = "X-Pebble-Stream";
 export const UTTER_MUTE_HEADER = "X-Pebble-Mute";
+export const UTTER_FIRMWARE_HEADER = "X-Pebble-Firmware";
 export const UTTER_STREAM_HEADER_VALUE = "1";
 
 export const FRAME = {
@@ -83,6 +84,15 @@ export function wantsPebbleStream(headers: Headers): boolean {
 
 export function wantsPebbleMute(headers: Headers): boolean {
   return headers.get(UTTER_MUTE_HEADER)?.trim() === UTTER_STREAM_HEADER_VALUE;
+}
+
+/** Optional on-device `FW_VERSION`. Absent / unreadable → null (desk shows unknown). */
+export function parsePebbleFirmwareVersion(headers: Headers): number | null {
+  const raw = headers.get(UTTER_FIRMWARE_HEADER)?.trim() ?? "";
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 999_999) return null;
+  return n;
 }
 
 export function encodeFrame(type: number, payload: Uint8Array): Uint8Array {

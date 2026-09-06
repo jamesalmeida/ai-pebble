@@ -3,8 +3,8 @@
  * Run with: npx vitest run devices.convex.test.ts
  */
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
-import { api } from "./convex/_generated/api";
+import { expect, test, vi } from "vitest";
+import { api, internal } from "./convex/_generated/api";
 import schema from "./convex/schema";
 import { normalizeDeviceName } from "./convex/devices";
 
@@ -71,6 +71,59 @@ test("empty rename falls back to Pebble", async () => {
 
   const row = await t.run(async (ctx) => ctx.db.get(deviceId));
   expect(row?.name).toBe("Pebble");
+});
+
+test("firmware version is stored on utter/check and listed for the owner", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, otherId, deviceId } = await seedOwnerAndOther(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  await t.mutation(internal.deviceInternal.recordFirmwareVersion, {
+    deviceId,
+    version: 27,
+  });
+  const listed = await asOwner.query(api.devices.list, {});
+  expect(listed[0]?.firmwareVersion).toBe(27);
+  expect(listed[0]?.firmwareSeenAt).toBeGreaterThan(0);
+
+  await t.mutation(internal.deviceInternal.recordFirmwareVersion, {
+    deviceId,
+    version: 27,
+  });
+  const again = await asOwner.query(api.devices.list, {});
+  expect(again[0]?.firmwareSeenAt).toBe(listed[0]?.firmwareSeenAt);
+
+  vi.useFakeTimers();
+  await t.mutation(internal.deviceInternal.persistUtterTurn, {
+    deviceId,
+    wantNew: true,
+    userText: "hi",
+    reply: "hello",
+    nameNote: null,
+    firmwareVersion: 28,
+  });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+  const afterUtter = await asOwner.query(api.devices.list, {});
+  expect(afterUtter[0]?.firmwareVersion).toBe(28);
+
+  await t.run(async (ctx) => {
+    const storageId = await ctx.storage.store(new Blob(["firmware-bin"]));
+    await ctx.db.insert("firmware", {
+      version: 29,
+      sha256: "a".repeat(64),
+      size: 200_000,
+      storageId,
+      publishedAt: Date.now(),
+    });
+  });
+  const published = await asOwner.query(api.firmware.publishedVersion, {});
+  expect(published?.version).toBe(29);
+  const asOther = t.withIdentity(identity(String(otherId)));
+  expect((await asOther.query(api.firmware.publishedVersion, {}))?.version).toBe(
+    29,
+  );
+  expect(await t.query(api.firmware.publishedVersion, {})).toBeNull();
 });
 
 test("other users and anonymous cannot rename", async () => {

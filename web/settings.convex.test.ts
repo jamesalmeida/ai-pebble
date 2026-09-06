@@ -159,6 +159,21 @@ test("parent Save stores quiet hours HH:MM + IANA; disable keeps times", async (
   expect(off?.paused).toBe(false);
 });
 
+test("timezone saves with quiet hours off and is reused for the clock", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerDevice(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+    quietHoursEnabled: false,
+    quietHoursTimeZone: "America/New_York",
+  });
+  const row = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(row?.quietHoursEnabled).toBe(false);
+  expect(row?.quietHoursTimeZone).toBe("America/New_York");
+});
+
 test("quiet hours enable without a time zone is rejected", async () => {
   const t = convexTest(schema, modules);
   const { ownerId, deviceId } = await seedOwnerDevice(t);
