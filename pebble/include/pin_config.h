@@ -8,6 +8,9 @@
 // labels AXP_IRQ at the PMU (chip pin 38) but does not route it to a
 // usable ESP32 GPIO — GPIO26–35 are OPI PSRAM. Poll INTSTS over I2C.
 // Do not digitalRead PWR; it is the AXP PEK, not a second BOOT_PIN.
+// fw 24: light sleep + timer I2C poll (PEK INTSTS latches). Deep sleep
+// cannot EXT-wake on PEK without that IRQ pin. BOOT (GPIO0) is RTC and
+// GPIO-wakes so a BOOT+PWR chord is not stuck behind the timer.
 
 #define LCD_SDIO0 4
 #define LCD_SDIO1 5
