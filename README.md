@@ -82,7 +82,7 @@ npm run dev
 
 Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **grok-pebble**, root directory `web/`). Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`.
 
-On a phone the desk is locked at 1× (no pinch-zoom). Horizontal padding is a bit wider than the old `px-6` and respects the iPhone safe area. Text fields stay at **16px** so Safari does not zoom in when you tap them.
+On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus the iPhone safe area. Text fields stay at **16px** so Safari does not zoom in when you tap them.
 
 **Devices:** rename a pebble inline from the parent desk (pencil or click the selected chip). **Add pebble** opens a blank name field — there is no “Kitchen pebble” default. The one-time `pb_…` token is still shown once after you add a device.
 

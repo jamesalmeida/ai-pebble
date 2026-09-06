@@ -36,6 +36,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <html
         lang="en"
         className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+        // Lightning CSS drops -webkit-text-size-adjust; iOS still needs the prefix.
+        style={{ WebkitTextSizeAdjust: "100%" }}
       >
         <body className="min-h-full flex flex-col bg-[#0c0d12] text-zinc-100">
           <ConvexClientProvider>{children}</ConvexClientProvider>

@@ -13,7 +13,6 @@
 }
 
 html {
-  -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   /* Pinch-zoom off; pan still works. Viewport maximum-scale=1 is the other lock. */
   touch-action: pan-x pan-y;
@@ -40,14 +39,7 @@ textarea {
 */
 .desk-gutter {
   padding-top: calc(2.5rem + env(safe-area-inset-top, 0px));
-  padding-right: calc(1.75rem + env(safe-area-inset-right, 0px));
+  padding-right: calc(2rem + env(safe-area-inset-right, 0px));
   padding-bottom: calc(2.5rem + env(safe-area-inset-bottom, 0px));
-  padding-left: calc(1.75rem + env(safe-area-inset-left, 0px));
-}
-
-@media (min-width: 640px) {
-  .desk-gutter {
-    padding-right: calc(2rem + env(safe-area-inset-right, 0px));
-    padding-left: calc(2rem + env(safe-area-inset-left, 0px));
-  }
+  padding-left: calc(2rem + env(safe-area-inset-left, 0px));
 }
