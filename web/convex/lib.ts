@@ -12,6 +12,95 @@ export const VOICE_STYLE_RULES = `- Spoken word only: no markdown, no bullet lis
 
 export const VOICE_CRITICAL_LENGTH = `Do not speak longer than about a minute, even for a story. Everyday answers stay a few sentences.`;
 
+/** Voice models ignore the buried style-rule; restated at the end of instructions. */
+export const VOICE_CRITICAL_MATH = `When the answer is arithmetic, write digits and operator symbols only. Never write plus, minus, times, divided by, equals, or is for arithmetic. Write 2026 + 57 = 2083, not "2026 plus 57 is 2083".`;
+
+const NUM = String.raw`-?\d+(?:,\d{3})*(?:\.\d+)?`;
+
+const OP_WORD_TO_SYMBOL: Array<[string, string]> = [
+  [String.raw`plus`, "+"],
+  [String.raw`minus|take away`, "-"],
+  [String.raw`times|multiplied by`, "×"],
+  [String.raw`divided by`, "÷"],
+];
+
+/** Hold a trailing operator word so REPLY_DELTA can emit symbols once the phrase is complete. */
+const INCOMPLETE_OP_TAIL =
+  /\s+(?:p(?:l(?:us?)?)?|m(?:i(?:nus?)?)?|t(?:i(?:mes?)?)?|d(?:i(?:vided(?:\s+by?)?)?)?|e(?:q(?:uals?)?)?|is|multiplied(?:\s+by?)?|take(?:\s+away?)?)$/i;
+
+function replaceOpWords(text: string): string {
+  let s = text;
+  for (const [words, symbol] of OP_WORD_TO_SYMBOL) {
+    const re = new RegExp(`(${NUM})\\s+(?:${words})\\s+(${NUM})`, "gi");
+    s = s.replace(re, `$1 ${symbol} $2`);
+  }
+  return s;
+}
+
+/**
+ * Rewrite spoken arithmetic in assistant text so karaoke / History show symbols.
+ * Only touches number–operator–number phrases; leaves ordinary English alone.
+ */
+export function normalizeSpokenMath(text: string): string {
+  if (!text) return text;
+  let s = text;
+  let prev = "";
+  while (s !== prev) {
+    prev = s;
+    s = replaceOpWords(s);
+  }
+  const mathLeft = `${NUM}(?:\\s*[+\\-×÷*/]\\s*${NUM})+`;
+  s = s.replace(
+    new RegExp(
+      `(${mathLeft})\\s+(?:is|equals|equal to|equals to)\\s+(${NUM})`,
+      "gi",
+    ),
+    "$1 = $2",
+  );
+  return s;
+}
+
+/** Prefix of `raw` that will not change when more spoken-math words arrive. */
+export function stableSpokenMathPrefix(raw: string): string {
+  const m = INCOMPLETE_OP_TAIL.exec(raw);
+  const committed = m && m.index !== undefined ? raw.slice(0, m.index) : raw;
+  return normalizeSpokenMath(committed);
+}
+
+export function createSpokenMathDeltaGate(): {
+  push: (delta: string) => string;
+  reset: () => void;
+  finish: (full?: string) => { reply: string; emit: string };
+} {
+  let raw = "";
+  let emitted = "";
+  return {
+    push(delta: string) {
+      raw += delta;
+      const stable = stableSpokenMathPrefix(raw);
+      if (!stable.startsWith(emitted)) return "";
+      const extra = stable.slice(emitted.length);
+      emitted += extra;
+      return extra;
+    },
+    reset() {
+      raw = "";
+      emitted = "";
+    },
+    finish(full?: string) {
+      if (full !== undefined) raw = full;
+      const reply = normalizeSpokenMath(raw);
+      let emit = "";
+      if (reply.startsWith(emitted)) {
+        emit = reply.slice(emitted.length);
+        emitted = reply;
+      }
+      raw = reply;
+      return { reply, emit };
+    },
+  };
+}
+
 export const DEFAULT_SYSTEM_PROMPT = `You are a kind, patient friend talking to a child on a small round speaker.
 
 Rules:

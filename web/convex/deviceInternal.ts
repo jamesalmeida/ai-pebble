@@ -4,6 +4,7 @@ import { internalMutation, internalQuery } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
 import { validateRememberFact } from "./memory";
+import { normalizeSpokenMath } from "./lib";
 import {
   isUsableTitleSource,
   sanitizeThreadTitle,
@@ -177,7 +178,7 @@ export const persistUtterTurn = internalMutation({
       deviceId: args.deviceId,
       threadId,
       role: "assistant",
-      text: args.reply,
+      text: normalizeSpokenMath(args.reply),
       createdAt,
       ...flagFields,
     });

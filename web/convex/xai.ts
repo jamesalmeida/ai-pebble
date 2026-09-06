@@ -54,7 +54,10 @@ import {
 } from "./utterStream";
 import {
   VOICE_CRITICAL_LENGTH,
+  VOICE_CRITICAL_MATH,
   VOICE_STYLE_RULES,
+  createSpokenMathDeltaGate,
+  normalizeSpokenMath,
 } from "./lib";
 
 const XAI = "https://api.x.ai/v1";
@@ -139,7 +142,8 @@ ${flagToolInstructions()}
 
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
-${VOICE_CRITICAL_LENGTH}`;
+${VOICE_CRITICAL_LENGTH}
+${VOICE_CRITICAL_MATH}`;
 }
 
 type ToolHandler = (
@@ -199,6 +203,7 @@ async function speechToSpeech(args: {
     let awaitingResponse = false;
     let toolsInFlight = false;
     let expectSpokenAfterTools = false;
+    const mathGate = createSpokenMathDeltaGate();
     const pendingCalls: Array<{
       callId: string;
       name: string;
@@ -232,9 +237,11 @@ async function speechToSpeech(args: {
           events: eventTypes,
         }),
       );
+      const flushed = mathGate.finish(reply);
+      if (flushed.emit) args.stream?.replyDelta(flushed.emit);
       resolve({
         transcript: transcript.trim(),
-        reply: reply.trim(),
+        reply: flushed.reply.trim(),
         pcm: Buffer.concat(audioChunks),
       });
     };
@@ -347,14 +354,21 @@ async function speechToSpeech(args: {
         case "response.audio_transcript.delta": {
           if (typeof event.delta === "string") {
             reply += event.delta;
-            if (!toolsInFlight) args.stream?.replyDelta(event.delta);
+            if (!toolsInFlight) {
+              const extra = mathGate.push(event.delta);
+              if (extra) args.stream?.replyDelta(extra);
+            }
           }
           break;
         }
         case "response.output_audio_transcript.done":
         case "response.audio_transcript.done": {
           if (typeof event.transcript === "string" && event.transcript) {
-            reply = event.transcript;
+            const flushed = mathGate.finish(event.transcript);
+            reply = flushed.reply;
+            if (!toolsInFlight && flushed.emit) {
+              args.stream?.replyDelta(flushed.emit);
+            }
           }
           break;
         }
@@ -399,6 +413,7 @@ async function speechToSpeech(args: {
             audioChunks.length = 0;
             streamedPcm = 0;
             reply = "";
+            mathGate.reset();
             // Pause AUDIO until the post-tool spoken response (same as today).
             void (async () => {
               try {
@@ -797,7 +812,7 @@ async function runChat(
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
+        content: `${args.systemPrompt}\n${VOICE_CRITICAL_MATH}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
@@ -863,7 +878,7 @@ async function runChat(
         }
         continue;
       }
-      const text = (message?.content ?? "").trim();
+      const text = normalizeSpokenMath((message?.content ?? "").trim());
       await applyInferredNames(ctx, args.deviceId, args.userText, state);
       return {
         reply: text || "Hmm, I am not sure. Ask me again?",
@@ -988,7 +1003,9 @@ export const voiceTurnStream = internalAction({
         });
         userText = turn.transcript || "I didn't catch that.";
         await applyInferredNames(ctx, args.deviceId, userText, state);
-        reply = turn.reply || "Hmm, I am not sure. Ask me again?";
+        reply =
+          normalizeSpokenMath(turn.reply) ||
+          "Hmm, I am not sure. Ask me again?";
         if (!streamedAudio && turn.pcm.length >= 100) {
           countingSink.audio(turn.pcm);
         }
