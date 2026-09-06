@@ -228,65 +228,53 @@ static String urlDecode(const String &in) {
   return out;
 }
 
-static void showSpeech(const String &eyebrow, const String &body) {
-  stopOrb();
-  panel->setBrightness(200);
-  gfx->fillScreen(RGB565_BLACK);
-  gfx->setTextSize(2);
-  gfx->setTextWrap(false);
-
-  const int16_t left = 78;
-  const int16_t maxW = 310;
-  const int16_t lineH = 20;
-  const int16_t maxLines = 12;
-  String lines[12];
-  int n = 0;
-  if (eyebrow.length()) {
-    lines[n++] = eyebrow;
-  }
-  String word, line;
-  for (unsigned i = 0; i <= body.length(); i++) {
-    const char ch = i < body.length() ? body[i] : ' ';
-    if (ch == ' ' || ch == '\n' || i == body.length()) {
-      String trial = line.length() ? line + " " + word : word;
-      int16_t x1, y1;
-      uint16_t tw, th;
-      gfx->getTextBounds(trial.c_str(), 0, 0, &x1, &y1, &tw, &th);
-      if (tw > maxW && line.length()) {
-        if (n < maxLines) lines[n++] = line;
-        line = word;
-      } else {
-        line = trial;
-      }
-      word = "";
-      if (ch == '\n' && line.length() && n < maxLines) {
-        lines[n++] = line;
-        line = "";
-      }
-    } else {
-      word += ch;
-    }
-  }
-  if (line.length() && n < maxLines) lines[n++] = line;
-
-  const int16_t totalH = n * lineH;
-  int16_t y = ((LCD_HEIGHT - totalH) / 2) & ~1;
-  for (int i = 0; i < n; i++) {
-    int16_t x1, y1;
-    uint16_t tw, th;
-    gfx->setTextColor(i == 0 && eyebrow.length() ? gfx->color565(120, 180, 255)
-                                                 : RGB565_WHITE);
-    gfx->getTextBounds(lines[i].c_str(), 0, 0, &x1, &y1, &tw, &th);
-    int16_t x = ((LCD_WIDTH - (int16_t)tw) / 2) & ~1;
-    if (x < left) x = left;
-    gfx->setCursor(x, y);
-    gfx->print(lines[i]);
-    y += lineH;
-  }
-  present();
-}
+static void showSpeech(const String &eyebrow, const String &body);
+static void wrapSpeech(const String &eyebrow, const String &body);
+static void paintSpeech(bool followEnd, bool showRepeat);
+static void resetReplyTouch();
+static void pollReplyTouch();
+static void playKeptPcm();
+static void freeLastPcm();
+static void freePendPcm();
+static void commitPendPcm();
+static bool appendPendPcm(const uint8_t *d, size_t n);
+static bool canReplay();
 
 static String gLastReply;
+
+// #1 — last spoken PCM in PSRAM for local replay. 16 kHz s16le mono
+// is 32 KB/s; 60 s = 1,920,000 bytes. Dual buffer (pending + last)
+// so a failed/canceled turn does not wipe the previous keep.
+static const size_t kReplayMaxSec = 60;
+static const size_t kReplayMaxBytes = (size_t)SAMPLE_RATE * 2 * kReplayMaxSec;
+static const size_t kWavKeepMax = 1024 * 1024 + 44; // Convex v.bytes() ~1 MB
+static const uint32_t kPcmIdleMs = 10ul * 60ul * 1000ul;
+static uint8_t *gLastPcm = nullptr;
+static size_t gLastPcmLen = 0;
+static uint32_t gLastPcmMs = 0;
+static uint8_t *gPendPcm = nullptr;
+static size_t gPendPcmLen = 0;
+static size_t gPendPcmCap = 0;
+static bool gReplaying = false;
+static bool gPendKeepFull = false;
+
+// Full wrapped line list (not the old 12-line clip). Swipe while Reply.
+static const int16_t kSpeechLeft = 78;
+static const int16_t kSpeechMaxW = 310;
+static const int16_t kSpeechLineH = 20;
+static const int16_t kSpeechTop = 72;
+static const int16_t kSpeechBot = 348;
+static const int kSpeechVis = (kSpeechBot - kSpeechTop) / kSpeechLineH;
+static const int kSpeechMaxLines = 240;
+static const int16_t kRepeatX = 186;
+static const int16_t kRepeatY = 368;
+static const int16_t kRepeatW = 94;
+static const int16_t kRepeatH = 56;
+static String gSpeechLines[kSpeechMaxLines];
+static int gSpeechN = 0;
+static int gSpeechScroll = 0;
+static String gSpeechBody;
+static bool gSpeechEyebrow = false;
 
 enum class Screen : uint8_t { Idle, Reply, Settings };
 static Screen gScreen = Screen::Idle;
@@ -447,12 +435,18 @@ static void showLastReply() {
     startOrb(OrbMode::Idle);
     return;
   }
-  showSpeech("", gLastReply);
+  if (gSpeechBody != gLastReply) {
+    wrapSpeech("", gLastReply);
+    gSpeechScroll = 0;
+  }
+  resetReplyTouch();
+  paintSpeech(false, true);
   gScreen = Screen::Reply;
 }
 
 static void goIdle() {
   gScreen = Screen::Idle;
+  gSpeechScroll = 0;
   startOrb(OrbMode::Idle);
 }
 
@@ -561,6 +555,287 @@ static void pollSettingsTouch() {
   gSetGone = 0;
   handleSettingsTap(gSetFingerX, gSetFingerY);
   gSetIgnoreUntil = millis() + TAP_MS;
+}
+
+static void freeLastPcm() {
+  if (gLastPcm) {
+    free(gLastPcm);
+    gLastPcm = nullptr;
+  }
+  gLastPcmLen = 0;
+}
+
+static void freePendPcm() {
+  if (gPendPcm) {
+    free(gPendPcm);
+    gPendPcm = nullptr;
+  }
+  gPendPcmLen = 0;
+  gPendPcmCap = 0;
+  gPendKeepFull = false;
+}
+
+static bool appendPendPcm(const uint8_t *d, size_t n) {
+  if (!d || !n) return true;
+  if (gPendPcmLen >= kReplayMaxBytes) {
+    if (!gPendKeepFull) {
+      gPendKeepFull = true;
+      Serial.println("utter pcm keep full");
+    }
+    return true;
+  }
+  if (!gPendPcm) {
+    gPendPcmCap = kReplayMaxBytes;
+    gPendPcm = (uint8_t *)ps_malloc(gPendPcmCap);
+    if (!gPendPcm) {
+      gPendPcmCap = (size_t)SAMPLE_RATE * 2 * 30;
+      gPendPcm = (uint8_t *)ps_malloc(gPendPcmCap);
+      if (!gPendPcm) {
+        gPendPcmCap = 0;
+        Serial.println("utter pcm keep alloc fail");
+        return false;
+      }
+      Serial.println("utter pcm keep 30s fallback");
+    }
+    gPendPcmLen = 0;
+  }
+  size_t room = gPendPcmCap - gPendPcmLen;
+  if (n > room) {
+    n = room;
+    if (!gPendKeepFull) {
+      gPendKeepFull = true;
+      Serial.println("utter pcm keep full");
+    }
+  }
+  if (n) {
+    memcpy(gPendPcm + gPendPcmLen, d, n);
+    gPendPcmLen += n;
+  }
+  return true;
+}
+
+static void commitPendPcm() {
+  freeLastPcm();
+  if (!gPendPcmLen) {
+    freePendPcm();
+    return;
+  }
+  gLastPcm = gPendPcm;
+  gLastPcmLen = gPendPcmLen;
+  gLastPcmMs = millis();
+  gPendPcm = nullptr;
+  gPendPcmLen = 0;
+  gPendPcmCap = 0;
+  gPendKeepFull = false;
+  Serial.printf("utter keep %u ms\n",
+                (unsigned)((gLastPcmLen * 1000ul) / (SAMPLE_RATE * 2)));
+}
+
+static bool canReplay() {
+  return gLastPcm && gLastPcmLen && !gMute;
+}
+
+static void pushSpeechLine(const String &line) {
+  if (!line.length() || gSpeechN >= kSpeechMaxLines) return;
+  gSpeechLines[gSpeechN++] = line;
+}
+
+static void wrapSpeech(const String &eyebrow, const String &body) {
+  gfx->setTextSize(2);
+  gfx->setTextWrap(false);
+  gSpeechN = 0;
+  gSpeechEyebrow = eyebrow.length() > 0;
+  if (gSpeechEyebrow) pushSpeechLine(eyebrow);
+  String word, line;
+  for (unsigned i = 0; i <= body.length(); i++) {
+    const char ch = i < body.length() ? body[i] : ' ';
+    if (ch == ' ' || ch == '\n' || i == body.length()) {
+      String trial = line.length() ? line + " " + word : word;
+      int16_t x1, y1;
+      uint16_t tw, th;
+      gfx->getTextBounds(trial.c_str(), 0, 0, &x1, &y1, &tw, &th);
+      if (tw > kSpeechMaxW && line.length()) {
+        pushSpeechLine(line);
+        line = word;
+      } else {
+        line = trial;
+      }
+      word = "";
+      if (ch == '\n' && line.length()) {
+        pushSpeechLine(line);
+        line = "";
+      }
+    } else {
+      word += ch;
+    }
+  }
+  if (line.length()) pushSpeechLine(line);
+  gSpeechBody = body;
+}
+
+static void clampSpeechScroll() {
+  const int maxS = gSpeechN > kSpeechVis ? gSpeechN - kSpeechVis : 0;
+  if (gSpeechScroll < 0) gSpeechScroll = 0;
+  if (gSpeechScroll > maxS) gSpeechScroll = maxS;
+}
+
+// Clockwise replay arrow from even fillRects (no fillCircle).
+static void drawReplayArrow(int16_t cx, int16_t cy, uint16_t color) {
+  fillEven(cx - 16, cy - 14, 26, 6, color);
+  fillEven(cx - 16, cy - 14, 6, 28, color);
+  fillEven(cx - 16, cy + 8, 26, 6, color);
+  fillEven(cx + 4, cy + 8, 6, 10, color);
+  fillEven(cx + 10, cy - 20, 10, 6, color);
+  fillEven(cx + 14, cy - 14, 6, 8, color);
+}
+
+static void paintSpeech(bool followEnd, bool showRepeat) {
+  stopOrb();
+  panel->setBrightness(200);
+  gfx->fillScreen(RGB565_BLACK);
+  gfx->setTextSize(2);
+  gfx->setTextWrap(false);
+
+  if (followEnd && gSpeechN > kSpeechVis) {
+    gSpeechScroll = gSpeechN - kSpeechVis;
+  }
+  clampSpeechScroll();
+
+  const int first = gSpeechScroll;
+  int last = first + kSpeechVis;
+  if (last > gSpeechN) last = gSpeechN;
+
+  int16_t y0 = kSpeechTop;
+  if (gSpeechN <= kSpeechVis) {
+    const int16_t totalH = (int16_t)(gSpeechN * kSpeechLineH);
+    y0 = ((LCD_HEIGHT - totalH) / 2) & ~1;
+    if (showRepeat && canReplay() && y0 + totalH > kRepeatY - 8) {
+      y0 = (kRepeatY - 8 - totalH) & ~1;
+    }
+    if (y0 < kSpeechTop) y0 = kSpeechTop;
+  }
+
+  int16_t y = y0;
+  for (int i = first; i < last; i++) {
+    int16_t x1, y1;
+    uint16_t tw, th;
+    gfx->setTextColor(i == 0 && gSpeechEyebrow && first == 0
+                          ? gfx->color565(120, 180, 255)
+                          : RGB565_WHITE);
+    gfx->getTextBounds(gSpeechLines[i].c_str(), 0, 0, &x1, &y1, &tw, &th);
+    int16_t x = ((LCD_WIDTH - (int16_t)tw) / 2) & ~1;
+    if (x < kSpeechLeft) x = kSpeechLeft;
+    gfx->setCursor(x, y);
+    gfx->print(gSpeechLines[i]);
+    y += kSpeechLineH;
+  }
+
+  if (gSpeechScroll > 0) {
+    fillEven(228, 52, 10, 6, gfx->color565(80, 140, 220));
+  }
+  if (gSpeechN > first + kSpeechVis) {
+    fillEven(228, 352, 10, 6, gfx->color565(80, 140, 220));
+  }
+
+  if (showRepeat && canReplay()) {
+    fillEven(kRepeatX, kRepeatY, kRepeatW, kRepeatH, gfx->color565(16, 36, 70));
+    drawReplayArrow((kRepeatX + kRepeatW / 2) & ~1, (kRepeatY + kRepeatH / 2) & ~1,
+                    gfx->color565(180, 220, 255));
+  }
+  present();
+}
+
+static void showSpeech(const String &eyebrow, const String &body) {
+  wrapSpeech(eyebrow, body);
+  paintSpeech(true, false);
+}
+
+static bool gRepFinger = false;
+static int16_t gRepX0 = 0, gRepY0 = 0, gRepLastY = 0;
+static int16_t gRepAcc = 0;
+static bool gRepMoved = false;
+static uint8_t gRepGone = 0;
+static uint32_t gRepIgnoreUntil = 0;
+
+static void resetReplyTouch() {
+  gRepFinger = false;
+  gRepGone = 0;
+  gRepMoved = false;
+  gRepAcc = 0;
+  gRepIgnoreUntil = millis() + 80;
+}
+
+static bool inRepeatHit(int16_t x, int16_t y) {
+  return x >= kRepeatX && x < kRepeatX + kRepeatW && y >= kRepeatY &&
+         y < kRepeatY + kRepeatH;
+}
+
+static void playKeptPcm() {
+  if (gReplaying || !canReplay()) return;
+  gReplaying = true;
+  size_t off = 0;
+  while (off < gLastPcmLen) {
+    if (digitalRead(BOOT_PIN) == LOW) break;
+    if (gScreen != Screen::Reply) break;
+    if (pollPwrShort()) {
+      handlePwrTap();
+      break;
+    }
+    size_t n = gLastPcmLen - off;
+    if (n > 2048) n = 2048;
+    i2s.write(gLastPcm + off, n);
+    off += n;
+    if (gScreen == Screen::Reply) pollReplyTouch();
+  }
+  gReplaying = false;
+}
+
+static void pollReplyTouch() {
+  if (gScreen != Screen::Reply || !gTouchOk) return;
+  if (millis() < gRepIgnoreUntil) return;
+
+  int16_t nx, ny, lx, ly;
+  const bool down = readRawTouch(&nx, &ny);
+  if (down) {
+    nativeToLogical(nx, ny, &lx, &ly);
+    gRepGone = 0;
+    if (!gRepFinger) {
+      gRepFinger = true;
+      gRepX0 = lx;
+      gRepY0 = ly;
+      gRepLastY = ly;
+      gRepMoved = false;
+      gRepAcc = 0;
+    } else {
+      const int16_t dy = (int16_t)(gRepLastY - ly);
+      gRepLastY = ly;
+      if (abs((int)ly - (int)gRepY0) > 12 || abs((int)lx - (int)gRepX0) > 12) {
+        gRepMoved = true;
+      }
+      if (gSpeechN > kSpeechVis) {
+        gRepAcc = (int16_t)(gRepAcc + dy);
+        int steps = gRepAcc / kSpeechLineH;
+        if (steps) {
+          gRepAcc = (int16_t)(gRepAcc - steps * kSpeechLineH);
+          const int before = gSpeechScroll;
+          gSpeechScroll += steps;
+          clampSpeechScroll();
+          if (gSpeechScroll != before) paintSpeech(false, true);
+        }
+      }
+    }
+    return;
+  }
+  if (!gRepFinger) return;
+  if (++gRepGone < 2) return;
+  const bool moved = gRepMoved;
+  const int16_t tx = gRepX0, ty = gRepY0;
+  gRepFinger = false;
+  gRepGone = 0;
+  gRepIgnoreUntil = millis() + 80;
+  if (!moved && !gReplaying && inRepeatHit(tx, ty)) {
+    playKeptPcm();
+  }
 }
 
 static bool looksReal(const String &s) {
@@ -1239,7 +1514,7 @@ bool initAudio() {
 // sets gCancelUtter — no gfx, no TLS. HTTP/I2S stay on loop (core 1).
 // Never WiFiClientSecure::stop() / HTTPClient from this task: that races
 // mbedtls on the loop task and panics (looks like a reboot to startup).
-enum class UtterStatus : uint8_t { Ok, Fail, Canceled, StreamError };
+enum class UtterStatus : uint8_t { Ok, Fail, Canceled, StreamError, TooLong };
 
 static WiFiClientSecure gUtterTls;
 static volatile bool gCancelUtter = false;
@@ -1374,8 +1649,8 @@ enum : uint8_t {
 };
 
 static const uint32_t kAudioFrameMax = 4096;
-static const uint32_t kTextFrameMax = 4096;
-static const size_t kReplyMax = 1400;
+static const uint32_t kTextFrameMax = 8192;
+static const size_t kReplyMax = 4096;
 // First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
 static const size_t kPaintAfterPcm = 3200;
 // fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
@@ -1393,7 +1668,8 @@ static const size_t kRevealLeadChars = 4;
 // META is early; first AUDIO waits on S2S (or STT→chat→TTS if S2S dies
 // before any PCM). Idle must cover that gap — do not assume tight frames.
 static const uint32_t kBodyIdleMs = 40000;
-static const uint32_t kBodyTotalMs = 70000;
+// 60 s of AUDIO plus the S2S gap before first PCM. Do not fail a long story.
+static const uint32_t kBodyTotalMs = 140000;
 
 enum class BodyKind : uint8_t { Length, Chunked, Close };
 
@@ -1629,7 +1905,8 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
   if (b->kind == BodyKind::Length && b->left > 44) {
     cap = (size_t)b->left;
   }
-  if (cap > 256 * 1024) cap = 64 * 1024;
+  // Convex v.bytes() is ~1 MB ≈ 30 s. Truncate; do not shrink to 64 KB.
+  if (cap > kWavKeepMax) cap = kWavKeepMax;
   uint8_t *buf = (uint8_t *)ps_malloc(cap);
   if (!buf) return UtterStatus::Fail;
   size_t got = 0;
@@ -1660,6 +1937,11 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
   }
   gLastReply = urlDecode(replyHdr);
   if (!gMute) playWav(buf, got);
+  size_t off = 0;
+  if (got > 44 && memcmp(buf, "RIFF", 4) == 0) off = 44;
+  freePendPcm();
+  appendPendPcm(buf + off, got - off);
+  commitPendPcm();
   free(buf);
   return UtterStatus::Ok;
 }
@@ -1667,6 +1949,7 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
 static UtterStatus readUtterStream(UtterBody *b) {
   uint8_t *pay = (uint8_t *)ps_malloc(kTextFrameMax);
   if (!pay) return UtterStatus::Fail;
+  freePendPcm();
 
   String live;
   live.reserve(256);
@@ -1680,16 +1963,19 @@ static UtterStatus readUtterStream(UtterBody *b) {
   while (!ended) {
     if (gCancelUtter) {
       free(pay);
+      freePendPcm();
       return UtterStatus::Canceled;
     }
     if (millis() - t0 > kBodyTotalMs) {
       free(pay);
+      freePendPcm();
       return UtterStatus::Fail;
     }
     const unsigned long deadline = millis() + kBodyIdleMs;
     uint8_t hdr[5];
     if (!bodyRead(b, hdr, 5, deadline)) {
       free(pay);
+      freePendPcm();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
@@ -1698,6 +1984,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
     const uint32_t cap = type == kFrmAudio ? kAudioFrameMax : kTextFrameMax;
     if (type == kFrmAudio && plen > kAudioFrameMax) {
       free(pay);
+      freePendPcm();
       return UtterStatus::Fail;
     }
     uint32_t take = plen;
@@ -1708,11 +1995,13 @@ static UtterStatus readUtterStream(UtterBody *b) {
     }
     if (take && !bodyRead(b, pay, take, deadline)) {
       free(pay);
+      freePendPcm();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
     if (skip && !bodySkip(b, skip, deadline)) {
       free(pay);
+      freePendPcm();
       if (gCancelUtter) return UtterStatus::Canceled;
       return UtterStatus::Fail;
     }
@@ -1728,6 +2017,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
         firstPcmMs = millis();
         Serial.printf("utter audio first %u\n", (unsigned)take);
       }
+      appendPendPcm(pay, take);
       playPcm(pay, take);
       pcmWritten += take;
     } else if (type == kFrmEnd) {
@@ -1742,6 +2032,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
       }
       gLastReply = live;
       ended = true;
+      commitPendPcm();
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
     } else if (type == kFrmErr) {
       // After AUDIO started, Convex sends ERROR and does not mix in STT/TTS.
@@ -1756,6 +2047,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
       Serial.printf("utter stream error pcm %u %s\n", (unsigned)pcmWritten,
                     msg.c_str());
       free(pay);
+      freePendPcm();
       return UtterStatus::StreamError;
     } else if (type == kFrmMeta) {
       // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
@@ -1862,7 +2154,10 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   if (code != 200) {
     Serial.printf("utter HTTP %d\n", code);
     utterTeardown();
-    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+    if (gCancelUtter) return UtterStatus::Canceled;
+    // Convex v.bytes() / oversized wrap — do not look like a generic net fail.
+    if (code == 413 || code == 502) return UtterStatus::TooLong;
+    return UtterStatus::Fail;
   }
 
   String replyHdr, lenStr, ctype, te, streamHdr;
@@ -1954,8 +2249,14 @@ void loop() {
   if (pollPwrShort()) {
     handlePwrTap();
   }
+  if (gLastPcm && gLastPcmMs && (millis() - gLastPcmMs) > kPcmIdleMs) {
+    freeLastPcm();
+    if (gScreen == Screen::Reply) paintSpeech(false, true);
+  }
   if (gScreen == Screen::Settings) {
     pollSettingsTouch();
+  } else if (gScreen == Screen::Reply) {
+    pollReplyTouch();
   }
   if (digitalRead(BOOT_PIN) != LOW) {
     if (gScreen == Screen::Idle && gOrb != OrbMode::Idle) {
@@ -2034,7 +2335,9 @@ void loop() {
   if (utter != UtterStatus::Ok) {
     // StreamError: S2S died after AUDIO (or fallback died). Partial karaoke
     // is not gLastReply — show a brief face, then the previous last reply.
-    show(Face::Error, utter == UtterStatus::StreamError ? "sorry" : "net?");
+    show(Face::Error, utter == UtterStatus::StreamError
+                         ? "sorry"
+                         : (utter == UtterStatus::TooLong ? "long?" : "net?"));
     delay(1200);
     discardPwrEvents();
     if (gLastReply.length()) {
@@ -2044,6 +2347,7 @@ void loop() {
     }
     return;
   }
+  gSpeechBody = "";
   showLastReply();
   discardPwrEvents();
 }
