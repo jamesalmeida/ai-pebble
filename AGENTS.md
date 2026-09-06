@@ -14,6 +14,18 @@ When a session is long, about to compact, or you learned a hardware / flash / AP
 
 Do this **before** compaction, not after.
 
+Commit and **push `main`** when an issue is done (do not leave completed work only in the session).
+
+## Handoff (2026-09-06)
+
+On-device firmware is **5** (`-DFW_VERSION=5` in `pebble/platformio.ini`), published to Convex, verified via OTA (power-cycle, no USB). `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Git `main` @ `462918d` plus this docs commit.
+
+| Closed | Open (suggested next) |
+| --- | --- |
+| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1 | **#9 PWR tap settings** (writes the same NVS `rot`; AXP2101 — do not mix with unrelated gfx). Then #13 child-name clear, #1 scroll+repeat, #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. #11 v1.1 web Wi-Fi manager still later. |
+
+Serial (app alive, DTR/RTS off; open may still USB-reset): `VER`, `OTA` / `OTA FORCE`, `ROT` / `ROT 0-3`, `P`/`W`/`WDEL`. Provision/flash: `/tmp/espvenv/bin/python` (pyserial). Build: `/tmp/piovenv/bin/pio`.
+
 ## What we are building
 
 Kid voice pebble: hold **BOOT** to talk, release to send a 16 kHz WAV to Convex, play Grok’s spoken reply. Last reply **stays on screen**. Tap BOOT from the reply → idle bead ring. Tap from idle → last reply again (same thread). Hold BOOT from either screen → record the next turn. Parent web app (Next.js + Convex) for history/settings. iOS later against the same Convex deployment. **Replace** Waveshare ESP-Brookesia; do not add a launcher app.
