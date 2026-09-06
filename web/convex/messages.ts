@@ -4,7 +4,11 @@ import { query } from "./_generated/server";
 
 const historyMessage = v.object({
   _id: v.id("messages"),
-  role: v.union(v.literal("user"), v.literal("assistant")),
+  role: v.union(
+    v.literal("user"),
+    v.literal("assistant"),
+    v.literal("system"),
+  ),
   text: v.string(),
   createdAt: v.number(),
 });

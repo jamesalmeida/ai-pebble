@@ -157,7 +157,11 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
     if (!form || !dirty || saveState === "saving") return;
     setSaveState("saving");
     try {
-      await update({ deviceId, ...form });
+      await update({
+        deviceId,
+        ...form,
+        childName: form.childName.trim(),
+      });
       setDraft(null);
       setSaveState("saved");
     } catch {
@@ -194,6 +198,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             value={form.childName}
             onChange={(e) => edit({ ...form, childName: e.target.value })}
             className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            placeholder="Optional — leave blank to not use a name"
           />
         </label>
         <label className="mt-4 block text-sm text-zinc-400">
@@ -309,20 +314,22 @@ function HistoryLine({
   text,
   at,
 }: {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   text: string;
   at: number;
 }) {
+  const label =
+    role === "user" ? "Kid" : role === "system" ? "Note" : "Grok";
+  const tone =
+    role === "user"
+      ? "bg-zinc-900 text-zinc-200"
+      : role === "system"
+        ? "bg-zinc-800/80 text-zinc-300"
+        : "bg-amber-300/10 text-amber-50";
   return (
-    <li
-      className={`rounded-2xl px-3 py-2 text-sm ${
-        role === "user"
-          ? "bg-zinc-900 text-zinc-200"
-          : "bg-amber-300/10 text-amber-50"
-      }`}
-    >
+    <li className={`rounded-2xl px-3 py-2 text-sm ${tone}`}>
       <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-        {role === "user" ? "Kid" : "Grok"} · {new Date(at).toLocaleString()}
+        {label} · {new Date(at).toLocaleString()}
       </p>
       <p className="mt-1 whitespace-pre-wrap">{text}</p>
     </li>

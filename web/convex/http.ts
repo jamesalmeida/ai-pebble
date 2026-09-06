@@ -8,6 +8,7 @@ import {
   sha256BytesHex,
   sha256Hex,
 } from "./lib";
+import { childNameInstruction } from "./childName";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -59,10 +60,7 @@ http.route({
           threadId: openId,
         })
       : [];
-    const child = found.settings.childName.trim();
-    const systemPrompt = child
-      ? `${found.settings.systemPrompt}\nThe child's name is ${child}.`
-      : found.settings.systemPrompt;
+    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}`;
     const prior = history.map(
       (m: { role: "user" | "assistant"; text: string }) => ({
         role: m.role,
@@ -73,6 +71,7 @@ http.route({
     let userText = "";
     let reply = "";
     let audio: ArrayBuffer | null = null;
+    let nameNote: string | null = null;
 
     try {
       const turn = await ctx.runAction(internal.xai.voiceTurn, {
@@ -80,10 +79,12 @@ http.route({
         systemPrompt,
         history: prior,
         voiceId: found.settings.voiceId,
+        deviceId: found.device._id,
       });
       userText = turn.transcript;
       reply = turn.reply;
       audio = turn.audio;
+      nameNote = turn.nameNote;
     } catch (err) {
       console.error("s2s failed, falling back to stt/chat/tts", err);
     }
@@ -98,11 +99,14 @@ http.route({
       if (!userText) userText = "I didn't catch that.";
 
       try {
-        reply = await ctx.runAction(internal.xai.chat, {
+        const chat = await ctx.runAction(internal.xai.chat, {
           systemPrompt,
           history: prior,
           userText,
+          deviceId: found.device._id,
         });
+        reply = chat.reply;
+        nameNote = chat.nameNote;
       } catch (err) {
         console.error(err);
         return new Response("chat failed", { status: 502 });
@@ -132,6 +136,14 @@ http.route({
       role: "user",
       text: userText,
     });
+    if (nameNote) {
+      await ctx.runMutation(internal.deviceInternal.appendMessage, {
+        deviceId: found.device._id,
+        threadId,
+        role: "system",
+        text: nameNote,
+      });
+    }
     await ctx.runMutation(internal.deviceInternal.appendMessage, {
       deviceId: found.device._id,
       threadId,

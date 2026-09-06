@@ -21,3 +21,7 @@ Convex agent skills for common tasks can be installed by running
 `npx convex ai-files install`.
 
 <!-- convex-ai-end -->
+
+## Parent desk / child name
+
+`settings.childName` is authoritative (empty string = no name). Parent Save trims and persists `""`. Speech tools live in Convex (`childName.ts`, `deviceInternal.applyChildNameFromSpeech`); do not put name logic on the ESP32. Successful kid set/clear is a `system` History note. See root `AGENTS.md`.
