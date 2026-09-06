@@ -125,7 +125,7 @@ cd pebble
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
-Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** added swipe-to-scroll and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path). **fw 14** draws that control as a filled circle with a geometric stop square / play triangle (even scanline blits; no font glyphs). **fw 15** uses the same even-scanline discs for idle, listening, and thinking orbs (no more square beads). **fw 16** adds **Auto** as a fifth rotate mode (NVS `rot=4`): the QMI8658 accelerometer snaps the UI to 0/90/180/270 with hysteresis, and freezes that snap while you talk or while a reply is playing.
+Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** added swipe-to-scroll and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path). **fw 14** draws that control as a filled circle with a geometric stop square / play triangle (even scanline blits; no font glyphs). **fw 15** uses the same even-scanline discs for idle, listening, and thinking orbs (no more square beads). **fw 16** adds **Auto** as a fifth rotate mode (NVS `rot=4`): the QMI8658 accelerometer snaps the UI to 0/90/180/270 with hysteresis, and freezes that snap while you talk or while a reply is playing. **fw 17** retunes Auto’s `imuToNative` (90° CCW: `nx=-iy`, `ny=ix`) so the snap matches the aluminum case — fw 16 was one quadrant too far clockwise.
 
 ### USB recovery (black screen, no Wi-Fi, first flash)
 
