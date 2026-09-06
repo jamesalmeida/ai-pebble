@@ -143,6 +143,21 @@ static void fillEvenDisc(int16_t cx, int16_t cy, int16_t r, uint16_t color) {
   }
 }
 
+// Capsule: even end-caps via fillEvenDisc + even mid rect. Never fillCircle.
+static void fillEvenPill(int16_t x, int16_t y, int16_t w, int16_t h,
+                         uint16_t color) {
+  x &= ~1;
+  y &= ~1;
+  w &= ~1;
+  h &= ~1;
+  if (w < 8 || h < 8) return;
+  const int16_t r = (h / 2) & ~1;
+  fillEvenDisc(x + r, y + r, r, color);
+  fillEvenDisc(x + w - r, y + r, r, color);
+  const int16_t midW = w - 2 * r;
+  if (midW >= 2) fillEven(x + r, y, midW, h, color);
+}
+
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
 // Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
 static void beadRing(int16_t cx, int16_t cy, int16_t r, int n, int16_t s,
@@ -328,14 +343,37 @@ static String gSpeechBody;
 static bool gSpeechEyebrow = false;
 
 enum class Screen : uint8_t { Idle, Reply, Settings };
+enum class SetPane : uint8_t { Main, Fw };
 static Screen gScreen = Screen::Idle;
 static Screen gSettingsFrom = Screen::Idle;
+static SetPane gSetPane = SetPane::Main;
 static const uint32_t TAP_MS = 280;
+
+// Firmware detail (#47). Idle = version + check pill. Newer shows
+// Cancel / Yes discs. Errors stay on this pane (do not close settings).
+enum class FwUi : uint8_t {
+  Idle,
+  Checking,
+  Current,
+  Newer,
+  ErrWifi,
+  ErrNet,
+  ErrAuth,
+  ErrHmac,
+  ErrNone,
+  ErrBad,
+};
+static FwUi gFwUi = FwUi::Idle;
+static long gFwRemote = 0;
 
 static void showLastReply();
 static void goIdle();
 static void resetSettingsTouch();
 static void waitBootReleased();
+static void drawFwPane();
+static void checkFwUpdate();
+static void confirmFwOta();
+static bool runOta(bool force);
 static const char *rotPrefLabel();
 static bool rotIsAuto();
 static void persistRotPref();
@@ -360,6 +398,17 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
   gfx->print(s);
 }
 
+static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
+                           uint16_t color) {
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds(s, 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor((cx - (int16_t)tw / 2) & ~1, y & ~1);
+  gfx->print(s);
+}
+
 static const int16_t kSetRowX = 70;
 static const int16_t kSetRowW = 326;
 static const int16_t kSetRowH = 40;
@@ -370,6 +419,26 @@ static const int16_t kSetWifiY = 188;
 static const int16_t kSetRotY = 236;
 static const int16_t kSetMuteY = 284;
 static const int16_t kSetFwY = 332;
+// Firmware detail pane (#47). Own back row — title + large version
+// would collide with kSetBackY. All even for CO5300.
+static const int16_t kFwTitleY = 56;
+static const int16_t kFwVerY = 96;
+static const int16_t kFwBackY = 156;
+static const int16_t kFwPillX = 80;
+static const int16_t kFwPillY = 220;
+static const int16_t kFwPillW = 306;
+static const int16_t kFwPillH = 48;
+static const int16_t kFwStatY = 284;
+static const int16_t kFwNoCx = 148;
+static const int16_t kFwYesCx = 318;
+static const int16_t kFwYesCy = 380;
+static const int16_t kFwYesR = 36;
+static_assert((kFwPillX & 1) == 0 && (kFwPillY & 1) == 0 &&
+                  (kFwPillW & 1) == 0 && (kFwPillH & 1) == 0,
+              "fw check pill must be even");
+static_assert((kFwNoCx & 1) == 0 && (kFwYesCx & 1) == 0 &&
+                  (kFwYesCy & 1) == 0 && (kFwYesR & 1) == 0,
+              "fw Cancel/Yes discs must be even");
 static const int16_t kBatBodyX = 128;
 static const int16_t kBatBodyY = 110;
 static const int16_t kBatBodyW = 48;
@@ -466,7 +535,7 @@ static void drawBatteryMeter(const BatSnap &s) {
 }
 
 static void pollSettingsBattery() {
-  if (gScreen != Screen::Settings) return;
+  if (gScreen != Screen::Settings || gSetPane != SetPane::Main) return;
   const uint32_t now = millis();
   if (now - gBatMs < kBatPollMs) return;
   gBatMs = now;
@@ -503,11 +572,20 @@ static void clipLabel(const String &in, char *out, size_t maxn) {
 }
 
 static void showSettings() {
-  if (gScreen != Screen::Settings) gSettingsFrom = gScreen;
+  if (gScreen != Screen::Settings) {
+    gSettingsFrom = gScreen;
+    gSetPane = SetPane::Main;
+    gFwUi = FwUi::Idle;
+    gFwRemote = 0;
+  }
   resetSettingsTouch();
   stopOrb();
   ensureAwake();
   panel->setBrightness(200);
+  if (gSetPane == SetPane::Fw) {
+    drawFwPane();
+    return;
+  }
   gfx->fillScreen(gfx->color565(0, 8, 28));
   drawCentered("settings", 72, 3, RGB565_WHITE);
 
@@ -528,7 +606,7 @@ static void showSettings() {
   drawSettingRow(kSetWifiY, "wifi", wifi);
   drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
-  drawSettingRow(kSetFwY, "fw", fw);
+  drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
   gBat = readBattery();
   gBatMs = millis();
   drawBatteryMeter(gBat);
@@ -536,7 +614,102 @@ static void showSettings() {
   gScreen = Screen::Settings;
 }
 
+static bool inFwPill(int16_t x, int16_t y) {
+  return x >= kFwPillX && x < kFwPillX + kFwPillW && y >= kFwPillY &&
+         y < kFwPillY + kFwPillH;
+}
+
+static bool inDisc(int16_t x, int16_t y, int16_t cx, int16_t cy, int16_t r) {
+  const int32_t dx = (int32_t)x - cx;
+  const int32_t dy = (int32_t)y - cy;
+  const int32_t hit = (int32_t)r + 4;
+  return dx * dx + dy * dy <= hit * hit;
+}
+
+static void drawFwPane() {
+  stopOrb();
+  ensureAwake();
+  panel->setBrightness(200);
+  gfx->fillScreen(gfx->color565(0, 8, 28));
+  drawCentered("firmware", kFwTitleY, 3, RGB565_WHITE);
+  char ver[12];
+  snprintf(ver, sizeof(ver), "%d", FW_VERSION);
+  drawCentered(ver, kFwVerY, 5, RGB565_WHITE);
+  drawSettingRow(kFwBackY, "back", "tap");
+
+  const bool showPill = (gFwUi != FwUi::Checking && gFwUi != FwUi::Newer);
+  if (showPill) {
+    fillEvenPill(kFwPillX, kFwPillY, kFwPillW, kFwPillH,
+                 gfx->color565(16, 36, 70));
+    drawCentered("Check for updates", (kFwPillY + 14) & ~1, 2,
+                 gfx->color565(180, 220, 255));
+  }
+
+  const char *st = nullptr;
+  uint16_t stc = gfx->color565(140, 190, 255);
+  char newer[20];
+  int16_t sy = kFwStatY;
+  switch (gFwUi) {
+    case FwUi::Idle:
+      break;
+    case FwUi::Checking:
+      st = "checking";
+      sy = kFwPillY + 14;
+      break;
+    case FwUi::Current:
+      st = "you're current";
+      stc = gfx->color565(80, 210, 140);
+      break;
+    case FwUi::Newer:
+      snprintf(newer, sizeof(newer), "fw %ld", gFwRemote);
+      drawCentered(newer, kFwPillY, 3, RGB565_WHITE);
+      st = "update?";
+      sy = kFwPillY + 40;
+      break;
+    case FwUi::ErrWifi:
+      st = "wifi?";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    case FwUi::ErrNet:
+      st = "net?";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    case FwUi::ErrAuth:
+      st = "auth?";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    case FwUi::ErrHmac:
+      st = "hmac?";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    case FwUi::ErrNone:
+      st = "none";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    case FwUi::ErrBad:
+      st = "bad?";
+      stc = gfx->color565(255, 170, 120);
+      break;
+    default:
+      break;
+  }
+  if (st) drawCentered(st, sy, 2, stc);
+
+  if (gFwUi == FwUi::Newer) {
+    fillEvenDisc(kFwNoCx, kFwYesCy, kFwYesR, gfx->color565(16, 36, 70));
+    fillEvenDisc(kFwYesCx, kFwYesCy, kFwYesR, gfx->color565(20, 70, 50));
+    drawCenteredAt("no", kFwNoCx, kFwYesCy - 8, 2, RGB565_WHITE);
+    drawCenteredAt("yes", kFwYesCx, kFwYesCy - 8, 2, RGB565_WHITE);
+  }
+
+  present();
+  gScreen = Screen::Settings;
+}
+
 static void hideSettings() {
+  gSetPane = SetPane::Main;
+  gFwUi = FwUi::Idle;
+  gFwRemote = 0;
   if (gSettingsFrom == Screen::Reply && gLastReply.length()) {
     showLastReply();
   } else {
@@ -914,7 +1087,45 @@ static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
          y < rowY + kSetRowH;
 }
 
+static void handleFwTap(int16_t x, int16_t y) {
+  if (gFwUi == FwUi::Checking) return;
+  if (inSettingRow(x, y, kFwBackY)) {
+    gSetPane = SetPane::Main;
+    gFwUi = FwUi::Idle;
+    gFwRemote = 0;
+    showSettings();
+    return;
+  }
+  if (gFwUi == FwUi::Newer) {
+    if (inDisc(x, y, kFwNoCx, kFwYesCy, kFwYesR)) {
+      gFwUi = FwUi::Idle;
+      gFwRemote = 0;
+      drawFwPane();
+      Serial.println("fw ota cancel");
+      return;
+    }
+    if (inDisc(x, y, kFwYesCx, kFwYesCy, kFwYesR)) {
+      confirmFwOta();
+      return;
+    }
+    // Empty chrome keeps the confirm — do not dismiss Yes/Cancel.
+    return;
+  }
+  if (inFwPill(x, y)) {
+    checkFwUpdate();
+    return;
+  }
+  gSetPane = SetPane::Main;
+  gFwUi = FwUi::Idle;
+  gFwRemote = 0;
+  showSettings();
+}
+
 static void handleSettingsTap(int16_t x, int16_t y) {
+  if (gSetPane == SetPane::Fw) {
+    handleFwTap(x, y);
+    return;
+  }
   if (inSettingRow(x, y, kSetRotY)) {
     cycleRotPref();
     persistRotPref();
@@ -931,7 +1142,15 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     Serial.printf("OK mute %d tap\n", gMute ? 1 : 0);
     return;
   }
-  if (inSettingRow(x, y, kSetWifiY) || inSettingRow(x, y, kSetFwY)) {
+  if (inSettingRow(x, y, kSetFwY)) {
+    gSetPane = SetPane::Fw;
+    gFwUi = FwUi::Idle;
+    gFwRemote = 0;
+    showSettings();
+    Serial.println("fw pane");
+    return;
+  }
+  if (inSettingRow(x, y, kSetWifiY)) {
     return;
   }
   if (x >= kSetRowX && x < kSetRowX + kSetRowW && y >= kSetBatY &&
@@ -1572,74 +1791,185 @@ static bool hmacKeyOk() {
   return true;
 }
 
+// GET /v1/firmware (Convex). Same path boot OTA, serial OTA, and the
+// settings Check pill use. hmac + field checks stay here so Yes cannot
+// offer a garbage manifest.
+enum class ManSt : uint8_t {
+  Ok,
+  NotProv,
+  NoHmac,
+  NoWifi,
+  BeginFail,
+  None,
+  Http,
+  BadJson,
+  BadFields,
+  BadHmac,
+};
+
+struct OtaMan {
+  long version = 0;
+  long size = 0;
+  String sha;
+  String hmac;
+};
+
+static ManSt fetchManifest(OtaMan *out, int *httpOut) {
+  if (httpOut) *httpOut = 0;
+  if (!looksReal(gToken) || !looksReal(gSite)) return ManSt::NotProv;
+  if (!hmacKeyOk()) return ManSt::NoHmac;
+  if (WiFi.status() != WL_CONNECTED) return ManSt::NoWifi;
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  String manUrl = gSite + "/v1/firmware";
+  if (!http.begin(client, manUrl)) return ManSt::BeginFail;
+  http.addHeader("Authorization", String("Bearer ") + gToken);
+  http.setTimeout(15000);
+  const int code = http.GET();
+  if (httpOut) *httpOut = code;
+  if (code == 404) {
+    http.end();
+    return ManSt::None;
+  }
+  if (code != 200) {
+    Serial.printf("ERR ota manifest HTTP %d\n", code);
+    http.end();
+    return ManSt::Http;
+  }
+  String body = http.getString();
+  http.end();
+  if (!out) return ManSt::BadJson;
+  if (!jsonLong(body, "version", &out->version) ||
+      !jsonLong(body, "size", &out->size) || !jsonStr(body, "sha256", &out->sha) ||
+      !jsonStr(body, "hmac", &out->hmac)) {
+    return ManSt::BadJson;
+  }
+  out->sha.toLowerCase();
+  out->hmac.toLowerCase();
+  if (out->sha.length() != 64 || out->hmac.length() != 64 ||
+      out->size < 100 * 1024 || out->size > 6500000L) {
+    return ManSt::BadFields;
+  }
+  String msg = String(out->version) + "\n" + out->sha + "\n" + String(out->size);
+  String got = hmacSha256Hex(FIRMWARE_HMAC_KEY, msg);
+  if (!hexEq(got, out->hmac)) return ManSt::BadHmac;
+  return ManSt::Ok;
+}
+
+static void checkFwUpdate() {
+  gFwUi = FwUi::Checking;
+  gFwRemote = 0;
+  drawFwPane();
+  OtaMan man;
+  int http = 0;
+  const ManSt st = fetchManifest(&man, &http);
+  discardPwrEvents();
+  switch (st) {
+    case ManSt::Ok:
+      if (man.version > FW_VERSION) {
+        gFwUi = FwUi::Newer;
+        gFwRemote = man.version;
+        Serial.printf("fw check newer %ld (local %d)\n", man.version, FW_VERSION);
+      } else {
+        gFwUi = FwUi::Current;
+        Serial.printf("fw check current %ld\n", man.version);
+      }
+      break;
+    case ManSt::NoWifi:
+      gFwUi = FwUi::ErrWifi;
+      Serial.println("fw check wifi?");
+      break;
+    case ManSt::NotProv:
+      gFwUi = FwUi::ErrAuth;
+      Serial.println("fw check auth?");
+      break;
+    case ManSt::NoHmac:
+    case ManSt::BadHmac:
+      gFwUi = FwUi::ErrHmac;
+      Serial.println("fw check hmac?");
+      break;
+    case ManSt::None:
+      gFwUi = FwUi::ErrNone;
+      Serial.println("fw check none");
+      break;
+    case ManSt::BadJson:
+    case ManSt::BadFields:
+      gFwUi = FwUi::ErrBad;
+      Serial.println("fw check bad?");
+      break;
+    case ManSt::Http:
+      if (http == 401) {
+        gFwUi = FwUi::ErrAuth;
+        Serial.println("fw check auth?");
+      } else if (http == 503) {
+        gFwUi = FwUi::ErrHmac;
+        Serial.println("fw check hmac?");
+      } else {
+        gFwUi = FwUi::ErrNet;
+        Serial.printf("fw check net? HTTP %d\n", http);
+      }
+      break;
+    default:
+      gFwUi = FwUi::ErrNet;
+      Serial.println("fw check net?");
+      break;
+  }
+  drawFwPane();
+}
+
+static void confirmFwOta() {
+  Serial.println("fw ota yes");
+  const bool ok = runOta(false);
+  discardPwrEvents();
+  if (ok) return;
+  gSetPane = SetPane::Fw;
+  gFwUi = FwUi::Idle;
+  drawFwPane();
+}
+
 // Returns false if skipped or failed (old app still running). Success reboots.
 static bool runOta(bool force) {
-  if (!looksReal(gToken) || !looksReal(gSite)) {
-    Serial.println("ERR ota not provisioned");
-    return false;
-  }
-  if (!hmacKeyOk()) {
-    Serial.println("ERR ota hmac key");
-    return false;
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("ERR ota wifi");
-    return false;
-  }
-
-  long version = 0, size = 0;
-  String sha, hmac;
+  OtaMan man;
   int code = 0;
-  {
-    WiFiClientSecure client;
-    client.setInsecure();
-    HTTPClient http;
-    String manUrl = gSite + "/v1/firmware";
-    if (!http.begin(client, manUrl)) {
+  const ManSt st = fetchManifest(&man, &code);
+  switch (st) {
+    case ManSt::NotProv:
+      Serial.println("ERR ota not provisioned");
+      return false;
+    case ManSt::NoHmac:
+      Serial.println("ERR ota hmac key");
+      return false;
+    case ManSt::NoWifi:
+      Serial.println("ERR ota wifi");
+      return false;
+    case ManSt::BeginFail:
       Serial.println("ERR ota manifest begin");
       return false;
-    }
-    http.addHeader("Authorization", String("Bearer ") + gToken);
-    http.setTimeout(15000);
-    code = http.GET();
-    if (code == 404) {
+    case ManSt::None:
       Serial.println("OK ota none");
-      http.end();
       return false;
-    }
-    if (code != 200) {
-      Serial.printf("ERR ota manifest HTTP %d\n", code);
-      http.end();
+    case ManSt::Http:
       return false;
-    }
-    String body = http.getString();
-    http.end();
-    if (!jsonLong(body, "version", &version) || !jsonLong(body, "size", &size) ||
-        !jsonStr(body, "sha256", &sha) || !jsonStr(body, "hmac", &hmac)) {
+    case ManSt::BadJson:
       Serial.println("ERR ota bad manifest");
       return false;
-    }
+    case ManSt::BadFields:
+      Serial.println("ERR ota manifest fields");
+      return false;
+    case ManSt::BadHmac:
+      Serial.println("ERR ota hmac");
+      return false;
+    case ManSt::Ok:
+      break;
   }
-  sha.toLowerCase();
-  hmac.toLowerCase();
-  if (sha.length() != 64 || hmac.length() != 64 || size < 100 * 1024 ||
-      size > 6500000L) {
-    Serial.println("ERR ota manifest fields");
-    return false;
-  }
-
-  String msg = String(version) + "\n" + sha + "\n" + String(size);
-  String got = hmacSha256Hex(FIRMWARE_HMAC_KEY, msg);
-  if (!hexEq(got, hmac)) {
-    Serial.println("ERR ota hmac");
-    return false;
-  }
-  if (!force && version <= FW_VERSION) {
+  if (!force && man.version <= FW_VERSION) {
     Serial.printf("OK ota current fw %d\n", FW_VERSION);
     return false;
   }
 
-  Serial.printf("OTA fw %ld size %ld\n", version, size);
+  Serial.printf("OTA fw %ld size %ld\n", man.version, man.size);
   drawOtaChrome();
   drawOtaPct(0);
 
@@ -1648,8 +1978,8 @@ static bool runOta(bool force) {
   HTTPClient binHttp;
   // convex.site GET is Cloudflare-cached ~4h (public, max-age=14400) even
   // when we send Cache-Control: no-store. Query string is the bust.
-  String binUrl =
-      gSite + "/v1/firmware.bin?v=" + String(version) + "&h=" + sha.substring(0, 8);
+  String binUrl = gSite + "/v1/firmware.bin?v=" + String(man.version) +
+                  "&h=" + man.sha.substring(0, 8);
   if (!binHttp.begin(binClient, binUrl)) {
     show(Face::Error, "update?");
     delay(1500);
@@ -1667,15 +1997,15 @@ static bool runOta(bool force) {
   }
 
   int hinted = binHttp.getSize();
-  if (hinted > 0 && hinted != (int)size) {
-    Serial.printf("ERR ota size %d != %ld\n", hinted, size);
+  if (hinted > 0 && hinted != (int)man.size) {
+    Serial.printf("ERR ota size %d != %ld\n", hinted, man.size);
     binHttp.end();
     show(Face::Error, "update?");
     delay(1500);
     return false;
   }
 
-  if (!Update.begin((size_t)size, U_FLASH)) {
+  if (!Update.begin((size_t)man.size, U_FLASH)) {
     Serial.printf("ERR ota begin %s\n", Update.errorString());
     binHttp.end();
     show(Face::Error, "update?");
@@ -1700,7 +2030,7 @@ static bool runOta(bool force) {
   size_t gotBytes = 0;
   unsigned long last = millis();
   bool ok = true;
-  while (ok && gotBytes < (size_t)size) {
+  while (ok && gotBytes < (size_t)man.size) {
     if (millis() - last > 20000) {
       Serial.println("ERR ota stall");
       ok = false;
@@ -1711,7 +2041,7 @@ static bool runOta(bool force) {
       delay(5);
       continue;
     }
-    size_t want = (size_t)size - gotBytes;
+    size_t want = (size_t)man.size - gotBytes;
     if (want > 4096) want = 4096;
     if (want > avail) want = avail;
     int n = stream->readBytes(buf, want);
@@ -1727,7 +2057,7 @@ static bool runOta(bool force) {
     mbedtls_sha256_update(&shaCtx, buf, (size_t)n);
     gotBytes += (size_t)n;
     last = millis();
-    drawOtaPct((int)((gotBytes * 100) / (size_t)size));
+    drawOtaPct((int)((gotBytes * 100) / (size_t)man.size));
   }
   free(buf);
   binHttp.end();
@@ -1737,7 +2067,7 @@ static bool runOta(bool force) {
   mbedtls_sha256_free(&shaCtx);
   String digestHex = toHex(digest, 32);
 
-  if (!ok || gotBytes != (size_t)size || !hexEq(digestHex, sha)) {
+  if (!ok || gotBytes != (size_t)man.size || !hexEq(digestHex, man.sha)) {
     Serial.printf("ERR ota hash got=%s\n", digestHex.c_str());
     Update.abort();
     show(Face::Error, "update?");
