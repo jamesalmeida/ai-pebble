@@ -352,11 +352,119 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
 static const int16_t kSetRowX = 70;
 static const int16_t kSetRowW = 326;
 static const int16_t kSetRowH = 40;
+static const int16_t kSetBatY = 108;
+static const int16_t kSetBatH = 24;
 static const int16_t kSetBackY = 140;
 static const int16_t kSetWifiY = 188;
 static const int16_t kSetRotY = 236;
 static const int16_t kSetMuteY = 284;
 static const int16_t kSetFwY = 332;
+static const int16_t kBatBodyX = 128;
+static const int16_t kBatBodyY = 110;
+static const int16_t kBatBodyW = 48;
+static const int16_t kBatBodyH = 20;
+static const int16_t kBatNubX = 176;
+static const int16_t kBatNubY = 116;
+static const int16_t kBatNubW = 4;
+static const int16_t kBatNubH = 8;
+static const uint32_t kBatPollMs = 500;
+
+// AXP2101 STATUS1/2 + BAT_PERCENT_DATA. pct is -1 when no cell / PMU.
+struct BatSnap {
+  bool ok;
+  bool chg;
+  bool vbus;
+  int8_t pct;
+};
+
+static BatSnap gBat{};
+static uint32_t gBatMs = 0;
+
+static BatSnap readBattery() {
+  BatSnap s{};
+  if (!gPmuOk) {
+    s.pct = -1;
+    return s;
+  }
+  s.ok = gPmu.isBatteryConnect();
+  s.chg = gPmu.isCharging();
+  s.vbus = gPmu.isVbusIn();
+  const int p = gPmu.getBatteryPercent();
+  if (!s.ok || p < 0) {
+    s.pct = -1;
+  } else {
+    s.pct = (int8_t)(p > 100 ? 100 : p);
+  }
+  return s;
+}
+
+static bool batSame(const BatSnap &a, const BatSnap &b) {
+  return a.ok == b.ok && a.chg == b.chg && a.vbus == b.vbus && a.pct == b.pct;
+}
+
+static void batLabel(const BatSnap &s, char *out, size_t n) {
+  if (!gPmuOk) {
+    snprintf(out, n, "pmu?");
+  } else if (!s.ok || s.pct < 0) {
+    snprintf(out, n, "--");
+  } else if (s.chg) {
+    snprintf(out, n, "%d%% chg", (int)s.pct);
+  } else {
+    snprintf(out, n, "%d%%", (int)s.pct);
+  }
+}
+
+// Even-rect icon + percent. Not a row — label only. Redraw this strip
+// alone when the snap changes so settings does not flash.
+static void drawBatteryMeter(const BatSnap &s) {
+  const uint16_t bg = gfx->color565(0, 8, 28);
+  const uint16_t outline = gfx->color565(140, 190, 255);
+  fillEven(kSetRowX, kSetBatY, kSetRowW, kSetBatH, bg);
+
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setCursor(86, (kSetBatY + 4) & ~1);
+  gfx->print("bat");
+
+  fillEven(kBatBodyX, kBatBodyY, kBatBodyW, kBatBodyH, outline);
+  fillEven(kBatBodyX + 2, kBatBodyY + 2, kBatBodyW - 4, kBatBodyH - 4, bg);
+  fillEven(kBatNubX, kBatNubY, kBatNubW, kBatNubH, outline);
+
+  if (s.ok && s.pct > 0) {
+    const int innerW = kBatBodyW - 8;
+    int fw = ((int)s.pct * innerW) / 100;
+    fw &= ~1;
+    if (fw < 2) fw = 2;
+    if (fw > innerW) fw = innerW;
+    const uint16_t fill = s.pct <= 15 ? gfx->color565(220, 70, 70)
+                        : s.chg     ? gfx->color565(80, 210, 140)
+                                    : gfx->color565(90, 180, 255);
+    fillEven(kBatBodyX + 4, kBatBodyY + 4, (int16_t)fw, kBatBodyH - 8, fill);
+  }
+
+  char right[12];
+  batLabel(s, right, sizeof(right));
+  gfx->setTextColor(outline);
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds(right, 0, 0, &x1, &y1, &tw, &th);
+  int16_t rx = (380 - (int16_t)tw) & ~1;
+  if (rx < 190) rx = 190;
+  gfx->setCursor(rx, (kSetBatY + 4) & ~1);
+  gfx->print(right);
+}
+
+static void pollSettingsBattery() {
+  if (gScreen != Screen::Settings) return;
+  const uint32_t now = millis();
+  if (now - gBatMs < kBatPollMs) return;
+  gBatMs = now;
+  const BatSnap s = readBattery();
+  if (batSame(s, gBat)) return;
+  gBat = s;
+  drawBatteryMeter(s);
+  present();
+}
 
 static void drawSettingRow(int16_t y, const char *left, const char *right) {
   fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
@@ -409,6 +517,9 @@ static void showSettings() {
   drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
   drawSettingRow(kSetFwY, "fw", fw);
+  gBat = readBattery();
+  gBatMs = millis();
+  drawBatteryMeter(gBat);
   present();
   gScreen = Screen::Settings;
 }
@@ -450,9 +561,13 @@ static bool initPmu() {
     Serial.println("AXP2101 missing");
     return false;
   }
-  // Do not retune rails or the charger (cell max 200 mA if we ever
-  // touch charge current). Leave PEK long-press off-time at the chip
-  // default (~4 s). Do not disableLongPressShutdown().
+  // Fuel gauge for the settings meter. Do not retune rails or charge
+  // voltage. Cap CC at 200 mA (cell max on this puck). Leave PEK
+  // long-press off-time at the chip default (~4 s).
+  gPmu.enableBattDetection();
+  gPmu.enableBattVoltageMeasure();
+  gPmu.enableVbusVoltageMeasure();
+  gPmu.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_200MA);
   gPmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
   gPmu.clearIrqStatus();
   gPmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
@@ -724,6 +839,10 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     return;
   }
   if (inSettingRow(x, y, kSetWifiY) || inSettingRow(x, y, kSetFwY)) {
+    return;
+  }
+  if (x >= kSetRowX && x < kSetRowX + kSetRowW && y >= kSetBatY &&
+      y < kSetBatY + kSetBatH) {
     return;
   }
   hideSettings();
@@ -1550,7 +1669,7 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw version + rot (auto|0-3)
+//   VER                                          — print fw + rot + mute + bat
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
@@ -1558,8 +1677,11 @@ bool pollProvisionLine() {
   line.trim();
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
-    Serial.printf("OK fw %d %s rot %s mute %d\n", FW_VERSION,
-                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0);
+    const BatSnap bat = readBattery();
+    char batTxt[12];
+    batLabel(bat, batTxt, sizeof(batTxt));
+    Serial.printf("OK fw %d %s rot %s mute %d bat %s\n", FW_VERSION,
+                  p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0, batTxt);
     return false;
   }
   if (line == "ROT") {
@@ -2574,6 +2696,7 @@ void loop() {
   }
   if (gScreen == Screen::Settings) {
     pollSettingsTouch();
+    pollSettingsBattery();
   } else if (gScreen == Screen::Reply) {
     pollReplyTouch();
   }
