@@ -1,4 +1,8 @@
-/** Parent flag email (#55). Convex only — firmware unchanged. */
+/**
+ * Parent flag email (#55). Convex only — firmware unchanged.
+ * Scheduled from persistUtterTurn via runAfter(0) after History write.
+ * Resend I/O lives here so /v1/utter META/AUDIO/REPLY_DELTA never wait.
+ */
 
 import { v } from "convex/values";
 import { internal } from "./_generated/api";

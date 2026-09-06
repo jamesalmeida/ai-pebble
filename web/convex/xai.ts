@@ -1189,8 +1189,8 @@ export const voiceTurnStream = internalAction({
           }
         : {}),
     });
-    // Thread title (#38) is scheduled from persistUtterTurn after this History
-    // write — never before AUDIO / karaoke.
+    // Title (#38) and flag email (#55) are scheduled from persistUtterTurn
+    // after this History write — never before AUDIO / karaoke.
 
     await sink.end({ reply, transcript: userText });
     await ctx.runMutation(internal.utterStreamStore.finish, {

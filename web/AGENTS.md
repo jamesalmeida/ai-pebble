@@ -22,6 +22,10 @@ Convex agent skills for common tasks can be installed by running
 
 <!-- convex-ai-end -->
 
+## Latency (kid speech → reply audio)
+
+**Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag email (#55)**, and memory bookkeeping stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
+
 ## Parent desk / mobile
 
 iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) because the default Next viewport allows scale > 1 and inputs under 16px trigger auto-zoom that can stick. Root `viewport` now locks `maximumScale: 1` / `userScalable: false` and sets `viewportFit: "cover"`. `.desk-gutter` is 32px plus `env(safe-area-inset-*)`. Text inputs / select / textarea are `text-base` (16px) with `min-h-11` tap targets. Do not ship a `<16px` form control. Firmware unchanged.
@@ -54,4 +58,4 @@ Optional `threads.title` (3–6 kid-safe words). Generated after `persistUtterTu
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. Badge is parent History (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.
 
-**#55 email:** `persistUtterTurn` schedules `flagNotify.notifyNewFlag`. Resend HTTP to the device owner's Convex Auth `users.email`. Debounce via `flagNotifies` (one per thread; 15 min per device). `markFlagsSeen` deletes those rows. Convex env `RESEND_API_KEY` + `FLAG_NOTIFY_FROM` (optional `PARENT_DESK_URL`). Unset → log, no-op. Desk deep-link `/?device=<id>`. No SMS. Firmware unchanged.
+**#55 email:** `persistUtterTurn` `runAfter(0)`s `flagNotify.notifyNewFlag` **after** History rows — Resend is that action, not the stream. Debounce via `flagNotifies` (one per thread; 15 min per device). `markFlagsSeen` deletes those rows. Convex env `RESEND_API_KEY` + `FLAG_NOTIFY_FROM` (optional `PARENT_DESK_URL`). Unset → log, no-op. Desk deep-link `/?device=<id>`. No SMS. Firmware unchanged.
