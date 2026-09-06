@@ -37,6 +37,7 @@
     "assistantName.convex.test.ts",
     "flag.test.ts",
     "flags.convex.test.ts",
+    "devices.convex.test.ts",
     "utterStream.test.ts",
     "vitest.config.ts"
   ]
