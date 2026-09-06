@@ -30,6 +30,8 @@ export default defineSchema({
   threads: defineTable({
     deviceId: v.id("devices"),
     startedAt: v.number(),
+    // Optional 3–6 word parent History label (#38). Unset → timestamp only.
+    title: v.optional(v.string()),
   }).index("by_device", ["deviceId"]),
 
   // Per-device spoken facts (#7). Cap is ~2000 chars of `text`, not row count.

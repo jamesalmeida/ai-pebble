@@ -8,6 +8,7 @@ export default defineConfig({
       "assistantName.convex.test.ts",
       "devices.convex.test.ts",
       "memories.convex.test.ts",
+      "threadTitle.convex.test.ts",
     ],
     server: {
       deps: {

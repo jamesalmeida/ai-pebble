@@ -1,8 +1,14 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
 import { validateRememberFact } from "./memory";
+import {
+  isUsableTitleSource,
+  sanitizeThreadTitle,
+  threadHasTitle,
+} from "./threadTitle";
 
 export const getByTokenHash = internalQuery({
   args: { tokenHash: v.string() },
@@ -175,7 +181,81 @@ export const persistUtterTurn = internalMutation({
       createdAt,
       ...flagFields,
     });
+    const thread = await ctx.db.get(threadId);
+    // After History write only — never before AUDIO. Failures leave title unset.
+    if (thread && !threadHasTitle(thread.title)) {
+      await ctx.scheduler.runAfter(0, internal.xai.generateThreadTitle, {
+        threadId,
+      });
+    }
     return threadId;
+  },
+});
+
+const titleSeedResult = v.union(
+  v.object({ titled: v.literal(true) }),
+  v.object({
+    titled: v.literal(false),
+    userText: v.string(),
+    assistantText: v.string(),
+  }),
+  v.null(),
+);
+
+export const titleSeed = internalQuery({
+  args: { threadId: v.id("threads") },
+  returns: titleSeedResult,
+  handler: async (ctx, args) => {
+    const thread = await ctx.db.get(args.threadId);
+    if (!thread) return null;
+    if (threadHasTitle(thread.title)) {
+      return { titled: true as const };
+    }
+    const rows = await ctx.db
+      .query("messages")
+      .withIndex("by_thread", (q) => q.eq("threadId", args.threadId))
+      .order("asc")
+      .take(20);
+    let userText: string | undefined;
+    let assistantText: string | undefined;
+    for (const m of rows) {
+      if (!userText && m.role === "user" && isUsableTitleSource(m.text)) {
+        userText = m.text;
+        continue;
+      }
+      if (
+        userText &&
+        !assistantText &&
+        m.role === "assistant" &&
+        isUsableTitleSource(m.text)
+      ) {
+        assistantText = m.text;
+        break;
+      }
+    }
+    if (!userText || !assistantText) return null;
+    return {
+      titled: false as const,
+      userText: userText.slice(0, 400),
+      assistantText: assistantText.slice(0, 400),
+    };
+  },
+});
+
+export const setTitleIfEmpty = internalMutation({
+  args: {
+    threadId: v.id("threads"),
+    title: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const thread = await ctx.db.get(args.threadId);
+    if (!thread) return false;
+    if (threadHasTitle(thread.title)) return false;
+    const title = sanitizeThreadTitle(args.title);
+    if (!title) return false;
+    await ctx.db.patch(args.threadId, { title });
+    return true;
   },
 });
 

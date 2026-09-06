@@ -42,6 +42,10 @@ Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. P
 
 `voiceInstructions` / `DEFAULT_SYSTEM_PROMPT` allow a requested story past 1–2 sentences (still kid-safe, spoken-word). Numbers as **digits** (`5`, `20`) and math as **symbols** (`35 + 27 = 62`), not spelled-out words — firmware karaoke is a char/PCM prefix. Stream AUDIO soft-caps at **~60 s** (`STREAM_PCM_SOFT_CAP_BYTES`); extra PCM is dropped. Full WAV / `v.bytes()` clamps to **~30 s / 1 MB** (`FULL_WAV_PCM_CAP_BYTES`) instead of 502. Firmware owns swipe-scroll and the repeat arrow.
 
+## Parent desk / History titles (#38)
+
+Optional `threads.title` (3–6 kid-safe words). Generated after `persistUtterTurn` / History write — never before AUDIO. First write wins (empty title only) so a later parent rename can stick. Fail soft → timestamp-only label. Parent desk: title primary, `startedAt` subtitle. Firmware unchanged.
+
 ## Parent desk / flags (#2)
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. v1 badge is parent History only (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.

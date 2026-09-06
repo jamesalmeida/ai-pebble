@@ -3,7 +3,7 @@
  * Run with: npx vitest run flags.convex.test.ts
  */
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { api, internal } from "./convex/_generated/api";
 import schema from "./convex/schema";
 
@@ -129,6 +129,7 @@ test("persistUtterTurn writes user, optional name note, and assistant", async ()
   const t = convexTest(schema, modules);
   const { deviceId } = await seedOwnerAndOther(t);
 
+  vi.useFakeTimers();
   const threadId = await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId,
     wantNew: true,
@@ -139,6 +140,8 @@ test("persistUtterTurn writes user, optional name note, and assistant", async ()
     flagReason: "passwords",
     flagSeverity: "medium",
   });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
 
   const rows = await t.run(async (ctx) => {
     return await ctx.db
