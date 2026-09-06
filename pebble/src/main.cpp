@@ -6,6 +6,8 @@
 #include <HTTPClient.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <esp_sleep.h>
+#include <driver/gpio.h>
 #include "mbedtls/md.h"
 #include "mbedtls/sha256.h"
 #include <Wire.h>
@@ -282,13 +284,42 @@ static void orbTask(void *) {
 // gAsleep: unplug hides the chrome and displayOff()s without waking.
 static bool gSleepChg = false;
 static uint32_t gSleepBatMs = 0;
-static const uint32_t kSleepBatPollMs = 2000;
 static const uint8_t kSleepChgBright = 28;
+// VBUS insert/remove while light-sleeping (#72). PEK INTSTS still latches;
+// this only refreshes charge chrome, it does not wake the UI.
+static bool gSleepVbusEdge = false;
+// True only if we had to WIFI_OFF so light sleep could enter. Wake
+// begins the MRU join (non-blocking). Prefer leaving STA up.
+static bool gWifiSleeping = false;
+
+static void sleepWifiOff() {
+  if (WiFi.getMode() == WIFI_OFF) {
+    gWifiSleeping = false;
+    return;
+  }
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  gWifiSleeping = true;
+}
+
+static void wakeWifiOn() {
+  WiFi.setSleep(false);
+  if (!gWifiSleeping) return;
+  gWifiSleeping = false;
+  if (gWifiN <= 0) return;
+  // Off the utter path: begin only. postUtterance already handles
+  // WL_DISCONNECTED (wifi?/net?). Do not scan or wait here.
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
+}
 
 static void ensureAwake() {
   if (!gAsleep) return;
   gAsleep = false;
   gSleepChg = false;
+  gSleepVbusEdge = false;
+  digitalWrite(PA, HIGH);
+  wakeWifiOn();
   panel->displayOn();
   applyBright();
 }
@@ -955,14 +986,17 @@ static bool initPmu() {
   // IRQ latches. Do not enable LONG — chip default still power-off.
   gPmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ |
                  XPOWERS_AXP2101_PKEY_NEGATIVE_IRQ |
-                 XPOWERS_AXP2101_PKEY_POSITIVE_IRQ);
+                 XPOWERS_AXP2101_PKEY_POSITIVE_IRQ |
+                 XPOWERS_AXP2101_VBUS_INSERT_IRQ |
+                 XPOWERS_AXP2101_VBUS_REMOVE_IRQ);
   Serial.printf("AXP2101 id 0x%x\n", gPmu.getChipID());
   return true;
 }
 
 // PWR is AXP2101 PEK INTSTS (I2C), not a GPIO. The 1.75C schematic
-// does not route AXP_IRQ to a usable ESP32 pin. Chord = PEK down
-// while BOOT (GPIO0) is low, or BOOT still low when the short fires.
+// does not route AXP_IRQ to a usable ESP32 pin. Asleep, the CPU is in
+// light sleep; this runs after a timer / BOOT GPIO wake. Chord = PEK
+// down while BOOT (GPIO0) is low, or BOOT still low when the short fires.
 static PwrAct pollPwrEvent() {
   if (!gPmuOk) return PwrAct::None;
   const uint64_t st = gPmu.getIrqStatus();
@@ -970,6 +1004,7 @@ static PwrAct pollPwrEvent() {
   const bool press = gPmu.isPekeyNegativeIrq();
   const bool release = gPmu.isPekeyPositiveIrq();
   const bool tap = gPmu.isPekeyShortPressIrq();
+  if (gPmu.isVbusInsertIrq() || gPmu.isVbusRemoveIrq()) gSleepVbusEdge = true;
   gPmu.clearIrqStatus();
 
   if (press) {
@@ -1063,24 +1098,72 @@ static void applySleepFace(bool force) {
   gBat = s;
 }
 
-static void pollSleepBattery() {
-  if (!gAsleep) return;
-  const uint32_t now = millis();
-  if (now - gSleepBatMs < kSleepBatPollMs) return;
-  applySleepFace(false);
+// #72 — AXP_IRQ is not an ESP GPIO, so PEK cannot EXT-wake from deep
+// sleep (that would reboot every timer tick and drop PSRAM keep). Light
+// sleep gates the CPU; INTSTS latches until the next I2C read. ~200 ms
+// is plenty for a power key and keeps the board cool vs the old 50 Hz
+// busy-poll. BOOT (GPIO0) also GPIO-wakes so BOOT+PWR is not a tick late;
+// BOOT-only still does not raise the UI (pollPwrEvent sees no PEK short).
+static const uint64_t kSleepPollUs = 200000;
+
+static void armSleepWake() {
+  pinMode(BOOT_PIN, INPUT_PULLUP);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  esp_sleep_enable_timer_wakeup(kSleepPollUs);
+  gpio_wakeup_enable((gpio_num_t)BOOT_PIN, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
 }
 
-// Display suspend, not ESP deep sleep — PEK is not a wake GPIO.
-// stopOrb first (gfx is core 0). Keep gScreen so wake restores the face.
-// #52 / #69: if the cell is charging, stay dim with the battery-icon
-// chrome instead of displayOff. Unplug while asleep still goes fully off.
+static void sleepCpuUntilEvent() {
+  armSleepWake();
+  // Prefer STA still associated (kid path after wake stays instant).
+  // If the radio blocks light sleep, drop it and retry — wake begins
+  // the MRU join off the utter path.
+  esp_err_t err = esp_light_sleep_start();
+  if (err != ESP_OK && WiFi.getMode() != WIFI_OFF) {
+    sleepWifiOff();
+    armSleepWake();
+    err = esp_light_sleep_start();
+  }
+  gpio_wakeup_disable((gpio_num_t)BOOT_PIN);
+  pinMode(BOOT_PIN, INPUT_PULLUP);
+  // I2C is shared; a gated bus after light sleep would miss the next PEK.
+  Wire.begin(IIC_SDA, IIC_SCL);
+  if (err != ESP_OK) delay(50);
+}
+
+static void pollSleepChrome() {
+  if (!gAsleep || !gSleepVbusEdge) return;
+  gSleepVbusEdge = false;
+  applySleepFace(true);
+}
+
+static void runAsleepWait() {
+  pollSleepChrome();
+  // Held BOOT would GPIO-wake immediately — do not light-sleep-spin.
+  if (digitalRead(BOOT_PIN) == LOW) {
+    delay(20);
+    return;
+  }
+  sleepCpuUntilEvent();
+}
+
+// Light sleep, not a 50 Hz PEK busy-poll. stopOrb first (gfx is core 0).
+// Keep gScreen so wake restores the face. #52 / #69: if charging, paint
+// the battery-icon chrome once. Further % ticks wait for VBUS insert/
+// remove (drain fix beats continuous asleep updates). Unplug still goes
+// fully off. PA drops; STA stays up in modem sleep when it can. If light
+// sleep refuses the radio, WIFI_OFF and wake begins the MRU join.
 static void enterSleep() {
   if (gAsleep) return;
   gStopPlay = true;
   stopOrb();
   gAsleep = true;
   gSleepChg = false;
+  gSleepVbusEdge = false;
   applySleepFace(true);
+  digitalWrite(PA, LOW);
+  if (WiFi.status() == WL_CONNECTED) WiFi.setSleep(true);
   Serial.println("sleep");
 }
 
@@ -3553,13 +3636,12 @@ void loop() {
     if (!gAsleep && gScreen == Screen::Reply) paintSpeech(false, true);
   }
   if (gAsleep) {
-    pollSleepBattery();
-    delay(20);
+    runAsleepWait();
     return;
   }
   pollAwakeBattery();
   if (gAsleep) {
-    delay(20);
+    runAsleepWait();
     return;
   }
   if (gScreen == Screen::Settings) {
