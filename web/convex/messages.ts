@@ -3,6 +3,10 @@ import { v } from "convex/values";
 import { mutation, query, QueryCtx, MutationCtx } from "./_generated/server";
 import { Doc, Id } from "./_generated/dataModel";
 import { deleteFlagNotifiesForDevice } from "./flagNotify";
+import {
+  filterEarlierMessages,
+  filterHistoryThreads,
+} from "./historyFilter";
 
 const flagSeverity = v.union(
   v.literal("low"),
@@ -25,6 +29,24 @@ const historyMessage = v.object({
   flaggedAt: v.optional(v.number()),
   flagSeenAt: v.optional(v.number()),
 });
+
+const historyThread = v.object({
+  _id: v.id("threads"),
+  startedAt: v.number(),
+  title: v.optional(v.string()),
+  flagged: v.boolean(),
+  messages: v.array(historyMessage),
+});
+
+const historyBundle = v.object({
+  threads: v.array(historyThread),
+  earlier: v.array(historyMessage),
+  unreadFlagCount: v.number(),
+});
+
+const HISTORY_THREAD_TAKE = 40;
+const HISTORY_THREAD_MSG_TAKE = 40;
+const HISTORY_EARLIER_TAKE = 80;
 
 function toHistoryMessage(m: Doc<"messages">) {
   return {
@@ -82,69 +104,141 @@ export const unreadFlagCount = query({
   },
 });
 
+type HistoryMessage = ReturnType<typeof toHistoryMessage>;
+type HistoryThread = {
+  _id: Id<"threads">;
+  startedAt: number;
+  title?: string;
+  flagged: boolean;
+  messages: HistoryMessage[];
+};
+type HistoryBundle = {
+  threads: HistoryThread[];
+  earlier: HistoryMessage[];
+  unreadFlagCount: number;
+};
+
+const emptyHistory: HistoryBundle = {
+  threads: [],
+  earlier: [],
+  unreadFlagCount: 0,
+};
+
+async function unreadFlagCountForDevice(
+  ctx: QueryCtx,
+  deviceId: Id<"devices">,
+): Promise<number> {
+  const flagged = await ctx.db
+    .query("messages")
+    .withIndex("by_device_and_flagged", (q) =>
+      q.eq("deviceId", deviceId).eq("flagged", true),
+    )
+    .take(100);
+  return flagged.filter(
+    (m) => m.role === "assistant" && m.flagSeenAt === undefined,
+  ).length;
+}
+
+async function loadHistoryScope(
+  ctx: QueryCtx,
+  deviceId: Id<"devices">,
+): Promise<{ threads: HistoryThread[]; earlier: HistoryMessage[] }> {
+  const threadRows = await ctx.db
+    .query("threads")
+    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+    .order("desc")
+    .take(HISTORY_THREAD_TAKE);
+
+  const threads: HistoryThread[] = [];
+  for (const thread of threadRows) {
+    const msgs = await ctx.db
+      .query("messages")
+      .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
+      .order("asc")
+      .take(HISTORY_THREAD_MSG_TAKE);
+    threads.push({
+      _id: thread._id,
+      startedAt: thread.startedAt,
+      title: thread.title,
+      flagged: msgs.some((m) => m.flagged === true),
+      messages: msgs.map(toHistoryMessage),
+    });
+  }
+
+  const recent = await ctx.db
+    .query("messages")
+    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+    .order("desc")
+    .take(HISTORY_EARLIER_TAKE);
+  const earlier = recent
+    .filter((m) => m.threadId === undefined)
+    .reverse()
+    .map(toHistoryMessage);
+
+  return { threads, earlier };
+}
+
 export const listHistory = query({
-  args: { deviceId: v.id("devices") },
+  args: {
+    deviceId: v.id("devices"),
+    q: v.optional(v.string()),
+  },
+  returns: historyBundle,
+  handler: async (ctx, args) => {
+    const device = await requireOwnedDevice(ctx, args.deviceId);
+    if (!device) return emptyHistory;
+
+    const loaded = await loadHistoryScope(ctx, args.deviceId);
+    const threads = filterHistoryThreads(loaded.threads, { q: args.q });
+    const earlier = filterEarlierMessages(loaded.earlier, { q: args.q });
+    const unreadFlagCount = await unreadFlagCountForDevice(ctx, args.deviceId);
+    return { threads, earlier, unreadFlagCount };
+  },
+});
+
+export const exportHistory = query({
+  args: {
+    deviceId: v.id("devices"),
+    fromMs: v.optional(v.number()),
+    toMs: v.optional(v.number()),
+  },
   returns: v.object({
-    threads: v.array(
-      v.object({
-        _id: v.id("threads"),
-        startedAt: v.number(),
-        title: v.optional(v.string()),
-        flagged: v.boolean(),
-        messages: v.array(historyMessage),
-      }),
-    ),
+    deviceName: v.string(),
+    friendName: v.string(),
+    fromMs: v.optional(v.number()),
+    toMs: v.optional(v.number()),
+    threads: v.array(historyThread),
     earlier: v.array(historyMessage),
-    unreadFlagCount: v.number(),
   }),
   handler: async (ctx, args) => {
-    const empty = { threads: [], earlier: [], unreadFlagCount: 0 };
+    const range = {
+      ...(args.fromMs !== undefined ? { fromMs: args.fromMs } : {}),
+      ...(args.toMs !== undefined ? { toMs: args.toMs } : {}),
+    };
+    const empty = {
+      deviceName: "",
+      friendName: "Ara",
+      ...range,
+      threads: [],
+      earlier: [],
+    };
     const device = await requireOwnedDevice(ctx, args.deviceId);
     if (!device) return empty;
 
-    const threadRows = await ctx.db
-      .query("threads")
+    const settings = await ctx.db
+      .query("settings")
       .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
-      .order("desc")
-      .take(40);
+      .unique();
+    const friendName = settings?.assistantName?.trim() || "Ara";
 
-    const threads = [];
-    for (const thread of threadRows) {
-      const msgs = await ctx.db
-        .query("messages")
-        .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
-        .order("asc")
-        .take(40);
-      threads.push({
-        _id: thread._id,
-        startedAt: thread.startedAt,
-        title: thread.title,
-        flagged: msgs.some((m) => m.flagged === true),
-        messages: msgs.map(toHistoryMessage),
-      });
-    }
-
-    const recent = await ctx.db
-      .query("messages")
-      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
-      .order("desc")
-      .take(80);
-    const earlier = recent
-      .filter((m) => m.threadId === undefined)
-      .reverse()
-      .map(toHistoryMessage);
-
-    const flagged = await ctx.db
-      .query("messages")
-      .withIndex("by_device_and_flagged", (q) =>
-        q.eq("deviceId", args.deviceId).eq("flagged", true),
-      )
-      .take(100);
-    const unreadFlagCount = flagged.filter(
-      (m) => m.role === "assistant" && m.flagSeenAt === undefined,
-    ).length;
-
-    return { threads, earlier, unreadFlagCount };
+    const loaded = await loadHistoryScope(ctx, args.deviceId);
+    return {
+      deviceName: device.name,
+      friendName,
+      ...range,
+      threads: filterHistoryThreads(loaded.threads, range),
+      earlier: filterEarlierMessages(loaded.earlier, range),
+    };
   },
 });
 
