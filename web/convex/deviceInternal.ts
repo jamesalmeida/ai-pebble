@@ -96,6 +96,12 @@ export const resolveThread = internalMutation({
   },
 });
 
+const flagSeverity = v.union(
+  v.literal("low"),
+  v.literal("medium"),
+  v.literal("high"),
+);
+
 export const appendMessage = internalMutation({
   args: {
     deviceId: v.id("devices"),
@@ -106,17 +112,50 @@ export const appendMessage = internalMutation({
       v.literal("system"),
     ),
     text: v.string(),
+    flagged: v.optional(v.boolean()),
+    flagReason: v.optional(v.string()),
+    flagSeverity: v.optional(flagSeverity),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
+    const createdAt = Date.now();
     await ctx.db.insert("messages", {
       deviceId: args.deviceId,
       threadId: args.threadId,
       role: args.role,
       text: args.text,
-      createdAt: Date.now(),
+      createdAt,
+      ...(args.flagged
+        ? {
+            flagged: true,
+            flagReason: args.flagReason,
+            flagSeverity: args.flagSeverity,
+            flaggedAt: createdAt,
+          }
+        : {}),
     });
     return null;
+  },
+});
+
+export const applyFlagFromSpeech = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    reason: v.string(),
+    severity: flagSeverity,
+  },
+  returns: v.object({ paused: v.boolean() }),
+  handler: async (ctx, args) => {
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    if (!settings) return { paused: false };
+    if (settings.autoPauseOnFlag !== true) return { paused: false };
+    if (!settings.paused) {
+      await ctx.db.patch(settings._id, { paused: true });
+    }
+    return { paused: true };
   },
 });
 

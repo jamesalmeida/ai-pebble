@@ -11,6 +11,7 @@ const settingsDoc = v.object({
   systemPrompt: v.string(),
   voiceId: v.string(),
   paused: v.boolean(),
+  autoPauseOnFlag: v.optional(v.boolean()),
   quietHoursStart: v.optional(v.string()),
   quietHoursEnd: v.optional(v.string()),
 });
@@ -37,6 +38,7 @@ export const update = mutation({
     systemPrompt: v.string(),
     voiceId: v.string(),
     paused: v.boolean(),
+    autoPauseOnFlag: v.optional(v.boolean()),
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
   },
@@ -61,6 +63,7 @@ export const update = mutation({
       systemPrompt: args.systemPrompt,
       voiceId: args.voiceId,
       paused: args.paused,
+      autoPauseOnFlag: args.autoPauseOnFlag ?? existing.autoPauseOnFlag ?? false,
       quietHoursStart: args.quietHoursStart,
       quietHoursEnd: args.quietHoursEnd,
     });

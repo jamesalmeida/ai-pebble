@@ -11,6 +11,7 @@ type SettingsDraft = {
   systemPrompt: string;
   voiceId: string;
   paused: boolean;
+  autoPauseOnFlag: boolean;
 };
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -24,13 +25,24 @@ export default function Home() {
   const [shownToken, setShownToken] = useState<string | null>(null);
 
   const deviceId = selected ?? devices?.[0]?._id ?? null;
+  const unreadFlags = useQuery(
+    api.messages.unreadFlagCount,
+    deviceId ? { deviceId } : "skip",
+  );
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-6 py-10">
       <header className="flex items-start justify-between gap-4">
         <div>
           <p className="text-sm tracking-[0.2em] text-amber-200/80">GROK PEBBLE</p>
-          <h1 className="mt-2 text-3xl font-semibold">Parent desk</h1>
+          <h1 className="mt-2 flex flex-wrap items-center gap-3 text-3xl font-semibold">
+            Parent desk
+            {unreadFlags ? (
+              <span className="rounded-full bg-rose-500/20 px-3 py-1 text-sm font-medium text-rose-100">
+                {unreadFlags} unread flag{unreadFlags === 1 ? "" : "s"}
+              </span>
+            ) : null}
+          </h1>
           <p className="mt-1 text-zinc-400">
             Transcripts, pause, and the voice your kid hears.
           </p>
@@ -113,6 +125,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
   const history = useQuery(api.messages.listHistory, { deviceId });
   const update = useMutation(api.settings.update);
+  const markFlagsSeen = useMutation(api.messages.markFlagsSeen);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
 
@@ -135,6 +148,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       systemPrompt: settings.systemPrompt,
       voiceId: settings.voiceId,
       paused: settings.paused,
+      autoPauseOnFlag: settings.autoPauseOnFlag === true,
     };
   }, [draft, settings]);
 
@@ -144,7 +158,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       draft.childName !== settings.childName ||
       draft.systemPrompt !== settings.systemPrompt ||
       draft.voiceId !== settings.voiceId ||
-      draft.paused !== settings.paused
+      draft.paused !== settings.paused ||
+      draft.autoPauseOnFlag !== (settings.autoPauseOnFlag === true)
     );
   }, [draft, settings]);
 
@@ -223,6 +238,23 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           />
           Pause the pebble
         </label>
+        <label className="mt-3 flex items-start gap-2 text-sm text-zinc-300">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.autoPauseOnFlag}
+            onChange={(e) =>
+              edit({ ...form, autoPauseOnFlag: e.target.checked })
+            }
+          />
+          <span>
+            Auto-pause on flag
+            <span className="mt-0.5 block text-xs text-zinc-500">
+              Off by default. When on, a flagged turn also pauses the pebble
+              and tells the kid to ask a parent to unpause.
+            </span>
+          </span>
+        </label>
         <label className="mt-4 block text-sm text-zinc-400">
           System prompt
           <textarea
@@ -262,13 +294,35 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       </section>
 
       <section className="rounded-3xl border border-zinc-800 p-5">
-        <h2 className="text-lg font-medium">History</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-lg font-medium">
+            History
+            {history?.unreadFlagCount ? (
+              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-xs font-medium text-rose-100">
+                {history.unreadFlagCount} new
+              </span>
+            ) : null}
+          </h2>
+          {history?.unreadFlagCount ? (
+            <button
+              type="button"
+              onClick={() => void markFlagsSeen({ deviceId })}
+              className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300"
+            >
+              Mark flags seen
+            </button>
+          ) : null}
+        </div>
         <div className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
           {history?.threads.map((thread, i) => (
             <details
               key={thread._id}
-              open={i === 0}
-              className="rounded-2xl border border-zinc-800 bg-zinc-950/40"
+              open={i === 0 || thread.flagged}
+              className={`rounded-2xl border bg-zinc-950/40 ${
+                thread.flagged
+                  ? "border-rose-500/40"
+                  : "border-zinc-800"
+              }`}
             >
               <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-amber-100 marker:content-none [&::-webkit-details-marker]:hidden">
                 {new Date(thread.startedAt).toLocaleString(undefined, {
@@ -278,10 +332,23 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
                   hour: "numeric",
                   minute: "2-digit",
                 })}
+                {thread.flagged ? (
+                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-rose-300">
+                    Flagged
+                  </span>
+                ) : null}
               </summary>
               <ol className="flex flex-col gap-2 px-3 pb-3">
                 {thread.messages.map((m) => (
-                  <HistoryLine key={m._id} role={m.role} text={m.text} at={m.createdAt} />
+                  <HistoryLine
+                    key={m._id}
+                    role={m.role}
+                    text={m.text}
+                    at={m.createdAt}
+                    flagged={m.flagged}
+                    flagReason={m.flagReason}
+                    flagSeenAt={m.flagSeenAt}
+                  />
                 ))}
               </ol>
             </details>
@@ -293,7 +360,15 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
               </summary>
               <ol className="flex flex-col gap-2 px-3 pb-3">
                 {history.earlier.map((m) => (
-                  <HistoryLine key={m._id} role={m.role} text={m.text} at={m.createdAt} />
+                  <HistoryLine
+                    key={m._id}
+                    role={m.role}
+                    text={m.text}
+                    at={m.createdAt}
+                    flagged={m.flagged}
+                    flagReason={m.flagReason}
+                    flagSeenAt={m.flagSeenAt}
+                  />
                 ))}
               </ol>
             </details>
@@ -313,15 +388,22 @@ function HistoryLine({
   role,
   text,
   at,
+  flagged,
+  flagReason,
+  flagSeenAt,
 }: {
   role: "user" | "assistant" | "system";
   text: string;
   at: number;
+  flagged?: boolean;
+  flagReason?: string;
+  flagSeenAt?: number;
 }) {
   const label =
     role === "user" ? "Kid" : role === "system" ? "Note" : "Grok";
-  const tone =
-    role === "user"
+  const tone = flagged
+    ? "border border-rose-500/40 bg-rose-950/40 text-rose-50"
+    : role === "user"
       ? "bg-zinc-900 text-zinc-200"
       : role === "system"
         ? "bg-zinc-800/80 text-zinc-300"
@@ -330,6 +412,12 @@ function HistoryLine({
     <li className={`rounded-2xl px-3 py-2 text-sm ${tone}`}>
       <p className="text-[11px] uppercase tracking-wide text-zinc-500">
         {label} · {new Date(at).toLocaleString()}
+        {flagged ? (
+          <span className="ml-2 text-rose-300">
+            Flagged{!flagSeenAt ? " · new" : ""}
+            {flagReason ? ` · ${flagReason}` : ""}
+          </span>
+        ) : null}
       </p>
       <p className="mt-1 whitespace-pre-wrap">{text}</p>
     </li>

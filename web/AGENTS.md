@@ -25,3 +25,7 @@ Convex agent skills for common tasks can be installed by running
 ## Parent desk / child name
 
 `settings.childName` is authoritative (empty string = no name). Parent Save trims and persists `""`. Speech tools live in Convex (`childName.ts`, `deviceInternal.applyChildNameFromSpeech`); do not put name logic on the ESP32. Successful kid set/clear is a `system` History note. See root `AGENTS.md`.
+
+## Parent desk / flags (#2)
+
+Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. v1 badge is parent History only (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Firmware still only gets WAV + `X-Transcript` / `X-Reply`. Flags queries are device-owner only.
