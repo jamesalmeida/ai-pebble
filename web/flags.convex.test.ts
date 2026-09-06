@@ -125,6 +125,64 @@ test("markFlagsSeen is owner-only and clears the unread badge", async () => {
   ).toBe(0);
 });
 
+test("persistUtterTurn writes user, optional name note, and assistant", async () => {
+  const t = convexTest(schema, modules);
+  const { deviceId } = await seedOwnerAndOther(t);
+
+  const threadId = await t.mutation(internal.deviceInternal.persistUtterTurn, {
+    deviceId,
+    wantNew: true,
+    userText: "hi",
+    reply: "hello",
+    nameNote: "Kid asked to be called Sam.",
+    flagged: true,
+    flagReason: "passwords",
+    flagSeverity: "medium",
+  });
+
+  const rows = await t.run(async (ctx) => {
+    return await ctx.db
+      .query("messages")
+      .withIndex("by_thread", (q) => q.eq("threadId", threadId))
+      .collect();
+  });
+  expect(rows.map((m) => m.role)).toEqual(["user", "system", "assistant"]);
+  expect(rows[0]?.flagged).toBe(true);
+  expect(rows[2]?.flagged).toBe(true);
+});
+
+test("utter stream store push/takeAfter/cleanup", async () => {
+  const t = convexTest(schema, modules);
+  const requestId = "stream-test-1";
+  await t.mutation(internal.utterStreamStore.open, { requestId });
+  const hello = new TextEncoder().encode("hi");
+  await t.mutation(internal.utterStreamStore.push, {
+    requestId,
+    seq: 0,
+    type: 3,
+    payload: hello.buffer.slice(
+      hello.byteOffset,
+      hello.byteOffset + hello.byteLength,
+    ),
+  });
+  const batch = await t.query(internal.utterStreamStore.takeAfter, {
+    requestId,
+    afterSeq: -1,
+  });
+  expect(batch).toHaveLength(1);
+  expect(batch[0]?.type).toBe(3);
+  expect(batch[0]?.seq).toBe(0);
+
+  await t.mutation(internal.utterStreamStore.finish, {
+    requestId,
+    status: "done",
+  });
+  await t.mutation(internal.utterStreamStore.cleanup, { requestId });
+  expect(
+    await t.query(internal.utterStreamStore.getStatus, { requestId }),
+  ).toBeNull();
+});
+
 test("auto-pause on flag is off by default and optional", async () => {
   const t = convexTest(schema, modules);
   const { deviceId, settingsId } = await seedOwnerAndOther(t);

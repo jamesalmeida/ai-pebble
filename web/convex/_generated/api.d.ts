@@ -18,6 +18,8 @@ import type * as http from "../http.js";
 import type * as lib from "../lib.js";
 import type * as messages from "../messages.js";
 import type * as settings from "../settings.js";
+import type * as utterStream from "../utterStream.js";
+import type * as utterStreamStore from "../utterStreamStore.js";
 import type * as xai from "../xai.js";
 
 import type {
@@ -37,6 +39,8 @@ declare const fullApi: ApiFromModules<{
   lib: typeof lib;
   messages: typeof messages;
   settings: typeof settings;
+  utterStream: typeof utterStream;
+  utterStreamStore: typeof utterStreamStore;
   xai: typeof xai;
 }>;
 

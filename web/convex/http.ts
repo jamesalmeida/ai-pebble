@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
-import { httpAction } from "./_generated/server";
+import { httpAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { auth } from "./auth";
 import {
   firmwareHmacMessage,
@@ -9,8 +10,18 @@ import {
   sha256Hex,
 } from "./lib";
 import { childNameInstruction } from "./childName";
-import { resolveTurnFlag, withUnpauseAsk } from "./flag";
-import type { FlagHit } from "./flag";
+import {
+  FRAME,
+  UTTER_STREAM_CONTENT_TYPE,
+  encodeErrorFrame,
+  encodeFrame,
+  encodeMetaFrame,
+  foldUtterFrames,
+  legacyWavFromFold,
+  utf8Bytes,
+  wantsPebbleMute,
+  wantsPebbleStream,
+} from "./utterStream";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -71,139 +82,190 @@ http.route({
       }),
     );
 
-    let userText = "";
-    let reply = "";
-    let audio: ArrayBuffer | null = null;
-    let nameNote: string | null = null;
-    let toolFlag: FlagHit | null = null;
-
-    try {
-      const turn = await ctx.runAction(internal.xai.voiceTurn, {
-        wav,
-        systemPrompt,
-        history: prior,
-        voiceId: found.settings.voiceId,
-        deviceId: found.device._id,
-        autoPauseOnFlag,
-      });
-      userText = turn.transcript;
-      reply = turn.reply;
-      audio = turn.audio;
-      nameNote = turn.nameNote;
-      toolFlag = turn.flag;
-    } catch (err) {
-      console.error("s2s failed, falling back to stt/chat/tts", err);
-    }
-
-    if (!audio) {
-      try {
-        userText = await ctx.runAction(internal.xai.transcribe, { wav });
-      } catch (err) {
-        console.error(err);
-        return new Response("stt failed", { status: 502 });
-      }
-      if (!userText) userText = "I didn't catch that.";
-
-      try {
-        const chat = await ctx.runAction(internal.xai.chat, {
-          systemPrompt,
-          history: prior,
-          userText,
-          deviceId: found.device._id,
-          autoPauseOnFlag,
-        });
-        reply = chat.reply;
-        nameNote = chat.nameNote;
-        toolFlag = chat.flag;
-      } catch (err) {
-        console.error(err);
-        return new Response("chat failed", { status: 502 });
-      }
-
-      try {
-        audio = await ctx.runAction(internal.xai.speak, {
-          text: reply,
-          voiceId: found.settings.voiceId,
-        });
-      } catch (err) {
-        console.error(err);
-        return new Response("tts failed", { status: 502 });
-      }
-    }
-
-    const flag = resolveTurnFlag(toolFlag, userText, reply);
-    if (flag) {
-      const applied = await ctx.runMutation(
-        internal.deviceInternal.applyFlagFromSpeech,
-        {
-          deviceId: found.device._id,
-          reason: flag.reason,
-          severity: flag.severity,
-        },
-      );
-      if (applied.paused) {
-        const spoken = withUnpauseAsk(reply);
-        if (spoken !== reply) {
-          reply = spoken;
-          try {
-            audio = await ctx.runAction(internal.xai.speak, {
-              text: reply,
-              voiceId: found.settings.voiceId,
-            });
-          } catch (err) {
-            console.error("tts after auto-pause failed; keeping prior audio", err);
-          }
-        }
-      }
-    }
-
-    const threadId = await ctx.runMutation(
-      internal.deviceInternal.resolveThread,
-      {
-        deviceId: found.device._id,
-        wantNew,
-      },
-    );
-    const flagFields = flag
-      ? {
-          flagged: true as const,
-          flagReason: flag.reason,
-          flagSeverity: flag.severity,
-        }
-      : {};
-    await ctx.runMutation(internal.deviceInternal.appendMessage, {
+    const mute = wantsPebbleMute(request.headers);
+    const utter = {
+      wav,
       deviceId: found.device._id,
-      threadId,
-      role: "user",
-      text: userText,
-      ...flagFields,
-    });
-    if (nameNote) {
-      await ctx.runMutation(internal.deviceInternal.appendMessage, {
-        deviceId: found.device._id,
-        threadId,
-        role: "system",
-        text: nameNote,
-      });
+      wantNew,
+      systemPrompt,
+      history: prior,
+      voiceId: found.settings.voiceId,
+      autoPauseOnFlag,
+      mute,
+    };
+    // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
+    if (wantsPebbleStream(request.headers)) {
+      return await streamUtter(ctx, utter);
     }
-    await ctx.runMutation(internal.deviceInternal.appendMessage, {
-      deviceId: found.device._id,
-      threadId,
-      role: "assistant",
-      text: reply,
-      ...flagFields,
-    });
-
-    return new Response(audio, {
-      status: 200,
-      headers: {
-        "Content-Type": "audio/wav",
-        "X-Transcript": encodeURIComponent(userText),
-        "X-Reply": encodeURIComponent(reply),
-      },
-    });
+    return await wavFallbackUtter(ctx, utter);
   }),
 });
+
+const STREAM_POLL_MS = 20;
+const STREAM_TIMEOUT_MS = 40_000;
+
+type UtterArgs = {
+  wav: ArrayBuffer;
+  deviceId: Id<"devices">;
+  wantNew: boolean;
+  systemPrompt: string;
+  history: Array<{ role: "user" | "assistant"; text: string }>;
+  voiceId: string;
+  autoPauseOnFlag: boolean;
+  mute: boolean;
+};
+
+async function pumpUtterFrames(
+  ctx: ActionCtx,
+  args: UtterArgs,
+  onFrame: (type: number, payload: Uint8Array) => Promise<void>,
+): Promise<void> {
+  const requestId = crypto.randomUUID();
+  await ctx.runMutation(internal.utterStreamStore.open, { requestId });
+  const actionPromise = ctx.runAction(internal.xai.voiceTurnStream, {
+    requestId,
+    wav: args.wav,
+    systemPrompt: args.systemPrompt,
+    history: args.history,
+    voiceId: args.voiceId,
+    deviceId: args.deviceId,
+    autoPauseOnFlag: args.autoPauseOnFlag,
+    wantNew: args.wantNew,
+    mute: args.mute,
+  });
+  let lastSeq = -1;
+  const started = Date.now();
+  try {
+    let sawTerminal = false;
+    while (!sawTerminal) {
+      if (Date.now() - started > STREAM_TIMEOUT_MS) {
+        await onFrame(
+          FRAME.ERROR,
+          utf8Bytes(JSON.stringify({ message: "stream timed out" })),
+        );
+        break;
+      }
+      const batch = await ctx.runQuery(internal.utterStreamStore.takeAfter, {
+        requestId,
+        afterSeq: lastSeq,
+      });
+      for (const frame of batch) {
+        lastSeq = frame.seq;
+        await onFrame(frame.type, new Uint8Array(frame.payload));
+        if (frame.type === FRAME.END || frame.type === FRAME.ERROR) {
+          sawTerminal = true;
+        }
+      }
+      if (sawTerminal) break;
+      const status = await ctx.runQuery(internal.utterStreamStore.getStatus, {
+        requestId,
+      });
+      if (status?.status === "error" && batch.length === 0) {
+        await onFrame(
+          FRAME.ERROR,
+          utf8Bytes(
+            JSON.stringify({
+              message: status.errorMessage || "stream failed",
+            }),
+          ),
+        );
+        break;
+      }
+      if (status?.status === "done" && batch.length === 0) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, STREAM_POLL_MS));
+    }
+    try {
+      await actionPromise;
+    } catch (err) {
+      console.error("voiceTurnStream rejected", err);
+    }
+  } finally {
+    try {
+      await ctx.runMutation(internal.utterStreamStore.cleanup, { requestId });
+    } catch (err) {
+      console.error("utter stream cleanup failed", err);
+    }
+  }
+}
+
+async function streamUtter(
+  ctx: ActionCtx,
+  args: UtterArgs,
+): Promise<Response> {
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+
+  void (async () => {
+    try {
+      await writer.write(encodeMetaFrame());
+      await pumpUtterFrames(ctx, args, async (type, payload) => {
+        await writer.write(encodeFrame(type, payload));
+      });
+    } catch (err) {
+      console.error("utter stream pump failed", err);
+      try {
+        await writer.write(
+          encodeErrorFrame(
+            err instanceof Error ? err.message : "stream failed",
+          ),
+        );
+      } catch {
+        // writer may already be closed
+      }
+    } finally {
+      try {
+        await writer.close();
+      } catch {
+        // already closed
+      }
+    }
+  })();
+
+  return new Response(readable, {
+    status: 200,
+    headers: {
+      "Content-Type": UTTER_STREAM_CONTENT_TYPE,
+      "X-Pebble-Stream": "1",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+/** Same turn as stream; wrap AUDIO + END as today's full WAV until firmware opts in. */
+async function wavFallbackUtter(
+  ctx: ActionCtx,
+  args: UtterArgs,
+): Promise<Response> {
+  const collected: Array<{ type: number; payload: Uint8Array }> = [];
+  try {
+    await pumpUtterFrames(ctx, args, async (type, payload) => {
+      collected.push({ type, payload });
+    });
+  } catch (err) {
+    console.error("utter wav fallback failed", err);
+    return new Response(
+      err instanceof Error ? err.message : "utter failed",
+      { status: 502 },
+    );
+  }
+  const fold = foldUtterFrames(collected);
+  if (fold.error) {
+    return new Response(fold.error, { status: 502 });
+  }
+  if (!fold.ended) {
+    return new Response("utter failed", { status: 502 });
+  }
+  return new Response(legacyWavFromFold(fold), {
+    status: 200,
+    headers: {
+      "Content-Type": "audio/wav",
+      "X-Transcript": encodeURIComponent(fold.transcript),
+      "X-Reply": encodeURIComponent(fold.reply),
+    },
+  });
+}
 
 http.route({
   path: "/v1/health",

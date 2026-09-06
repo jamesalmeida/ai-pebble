@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  AUDIO_FLUSH_HOT,
+  AUDIO_FLUSH_MIN,
+  AUDIO_FRAME_MAX,
+  AudioChunker,
+  FRAME,
+  SAMPLE_RATE,
+  STREAM_META,
+  decodeFrames,
+  encodeEndFrame,
+  encodeErrorFrame,
+  encodeFrame,
+  encodeMetaFrame,
+  encodeTextFrame,
+  foldUtterFrames,
+  legacyWavFromFold,
+  pcmFromWavBytes,
+  silentWav,
+  utf8String,
+  wantsPebbleMute,
+  wantsPebbleStream,
+} from "./convex/utterStream.ts";
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const n = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+test("X-Pebble-Mute: 1 is independent of stream opt-in", () => {
+  assert.equal(wantsPebbleMute(new Headers()), false);
+  assert.equal(wantsPebbleMute(new Headers({ "X-Pebble-Mute": "1" })), true);
+  assert.equal(wantsPebbleMute(new Headers({ "x-pebble-mute": "1" })), true);
+  assert.equal(wantsPebbleMute(new Headers({ "X-Pebble-Mute": "0" })), false);
+  assert.equal(
+    wantsPebbleStream(new Headers({ "X-Pebble-Mute": "1" })),
+    false,
+  );
+  assert.equal(
+    wantsPebbleMute(
+      new Headers({ "X-Pebble-Stream": "1", "X-Pebble-Mute": "1" }),
+    ),
+    true,
+  );
+  assert.equal(
+    wantsPebbleStream(
+      new Headers({ "X-Pebble-Stream": "1", "X-Pebble-Mute": "1" }),
+    ),
+    true,
+  );
+});
+
+test("X-Pebble-Stream: 1 is a soft landing flag; absent stays the WAV wrap", () => {
+  assert.equal(wantsPebbleStream(new Headers()), false);
+  assert.equal(wantsPebbleStream(new Headers({ "X-Pebble-Stream": "1" })), true);
+  assert.equal(
+    wantsPebbleStream(new Headers({ "x-pebble-stream": "1" })),
+    true,
+  );
+  assert.equal(wantsPebbleStream(new Headers({ "X-Pebble-Stream": " 1 " })), true);
+  assert.equal(wantsPebbleStream(new Headers({ "X-Pebble-Stream": "0" })), false);
+  assert.equal(
+    wantsPebbleStream(new Headers({ "X-Pebble-Stream": "true" })),
+    false,
+  );
+});
+
+test("frame encode/decode round-trips type, big-endian length, and payload", () => {
+  const payload = new Uint8Array([1, 2, 3, 9]);
+  const wire = encodeFrame(FRAME.AUDIO, payload);
+  assert.equal(wire[0], FRAME.AUDIO);
+  assert.equal(wire[1], 0);
+  assert.equal(wire[2], 0);
+  assert.equal(wire[3], 0);
+  assert.equal(wire[4], 4);
+  const { frames, rest } = decodeFrames(wire);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0]?.type, FRAME.AUDIO);
+  assert.deepEqual(Array.from(frames[0]?.payload ?? []), [1, 2, 3, 9]);
+  assert.equal(rest.length, 0);
+});
+
+test("decodeFrames walks a concatenated META / REPLY_DELTA / AUDIO / END stream", () => {
+  const meta = encodeMetaFrame();
+  const delta = encodeTextFrame(FRAME.REPLY_DELTA, "hello");
+  const audio = encodeFrame(FRAME.AUDIO, new Uint8Array(16).fill(7));
+  const end = encodeEndFrame({ reply: "hello", transcript: "hi" });
+  const { frames, rest } = decodeFrames(concat(meta, delta, audio, end));
+  assert.equal(rest.length, 0);
+  assert.equal(frames.length, 4);
+  assert.equal(frames[0]?.type, FRAME.META);
+  const parsed = JSON.parse(utf8String(frames[0]!.payload)) as typeof STREAM_META;
+  assert.deepEqual(parsed, {
+    v: 1,
+    sampleRate: SAMPLE_RATE,
+    channels: 1,
+    encoding: "pcm_s16le",
+  });
+  assert.equal(frames[1]?.type, FRAME.REPLY_DELTA);
+  assert.equal(utf8String(frames[1]!.payload), "hello");
+  assert.equal(frames[2]?.type, FRAME.AUDIO);
+  assert.equal(frames[2]?.payload.length, 16);
+  assert.equal(frames[3]?.type, FRAME.END);
+  assert.deepEqual(JSON.parse(utf8String(frames[3]!.payload)), {
+    reply: "hello",
+    transcript: "hi",
+    ok: true,
+  });
+});
+
+test("decodeFrames holds a partial trailing frame in rest", () => {
+  const full = encodeTextFrame(FRAME.USER_TRANSCRIPT, "kid");
+  const truncated = full.subarray(0, 6);
+  const { frames, rest } = decodeFrames(concat(full, truncated));
+  assert.equal(frames.length, 1);
+  assert.equal(utf8String(frames[0]!.payload), "kid");
+  assert.deepEqual(Array.from(rest), Array.from(truncated));
+});
+
+test("ERROR frame is JSON { message }", () => {
+  const wire = encodeErrorFrame("voice session failed");
+  const { frames } = decodeFrames(wire);
+  assert.equal(frames[0]?.type, FRAME.ERROR);
+  assert.deepEqual(JSON.parse(utf8String(frames[0]!.payload)), {
+    message: "voice session failed",
+  });
+});
+
+test("AudioChunker flushes first AUDIO immediately, then 1024–2048, max 4096", () => {
+  const chunker = new AudioChunker();
+  const first = chunker.push(new Uint8Array(80).fill(1));
+  assert.equal(first.length, 1);
+  assert.equal(first[0]?.length, 80);
+
+  const tiny = chunker.push(new Uint8Array(200).fill(2));
+  assert.equal(tiny.length, 0);
+
+  const hot = chunker.push(new Uint8Array(AUDIO_FLUSH_MIN).fill(3));
+  assert.equal(hot.length, 1);
+  assert.ok((hot[0]?.length ?? 0) >= AUDIO_FLUSH_MIN);
+  assert.ok((hot[0]?.length ?? 0) <= AUDIO_FLUSH_HOT);
+
+  const huge = chunker.push(new Uint8Array(AUDIO_FRAME_MAX + 100).fill(4));
+  assert.ok(huge.some((c) => c.length === AUDIO_FRAME_MAX));
+  for (const c of huge) {
+    assert.ok(c.length <= AUDIO_FRAME_MAX);
+  }
+  const tail = chunker.flush();
+  for (const c of tail) {
+    assert.ok(c.length <= AUDIO_FRAME_MAX);
+  }
+});
+
+test("REPLY_DELTA bytes never change AUDIO chunking", () => {
+  const chunker = new AudioChunker();
+  const text = encodeTextFrame(FRAME.REPLY_DELTA, "word ");
+  const audio = chunker.push(new Uint8Array(64).fill(9));
+  assert.equal(audio[0]?.length, 64);
+  assert.notEqual(audio[0]?.[0], text[0]);
+});
+
+test("WAV fallback folds the same frames: AUDIO+END wrap PCM; mute is silent + text", () => {
+  const pcm = new Uint8Array(8).fill(3);
+  const withAudio = foldUtterFrames([
+    { type: FRAME.REPLY_DELTA, payload: new TextEncoder().encode("hi") },
+    { type: FRAME.AUDIO, payload: pcm },
+    {
+      type: FRAME.END,
+      payload: new TextEncoder().encode(
+        JSON.stringify({ reply: "hi", transcript: "hey", ok: true }),
+      ),
+    },
+  ]);
+  assert.equal(withAudio.ended, true);
+  assert.equal(withAudio.error, null);
+  assert.equal(withAudio.reply, "hi");
+  assert.equal(withAudio.transcript, "hey");
+  assert.deepEqual(Array.from(withAudio.pcm), Array.from(pcm));
+  assert.deepEqual(
+    Array.from(new Uint8Array(pcmFromWavBytes(legacyWavFromFold(withAudio)))),
+    Array.from(pcm),
+  );
+
+  const muted = foldUtterFrames([
+    { type: FRAME.REPLY_DELTA, payload: new TextEncoder().encode("ok") },
+    {
+      type: FRAME.END,
+      payload: new TextEncoder().encode(
+        JSON.stringify({ reply: "ok", transcript: "q", ok: true }),
+      ),
+    },
+  ]);
+  assert.equal(muted.pcm.length, 0);
+  const silent = new Uint8Array(pcmFromWavBytes(legacyWavFromFold(muted)));
+  assert.ok(silent.length > 0);
+  assert.ok(silent.every((b) => b === 0));
+
+  const failed = foldUtterFrames([
+    {
+      type: FRAME.ERROR,
+      payload: new TextEncoder().encode(JSON.stringify({ message: "boom" })),
+    },
+  ]);
+  assert.equal(failed.error, "boom");
+  assert.equal(failed.ended, false);
+});
+
+test("silentWav is a tiny valid PCM WAV with no audible samples", () => {
+  const wav = silentWav();
+  assert.ok(wav.byteLength < 512);
+  const pcm = pcmFromWavBytes(wav);
+  assert.ok(pcm.length > 0);
+  assert.ok(pcm.length % 2 === 0);
+  assert.ok(pcm.every((b) => b === 0));
+});
+
+test("pcmFromWavBytes strips a RIFF header and leaves raw PCM", () => {
+  const pcm = new Uint8Array([9, 8, 7, 6]);
+  const wav = new Uint8Array(44 + pcm.length);
+  const view = new DataView(wav.buffer);
+  wav.set([0x52, 0x49, 0x46, 0x46], 0); // RIFF
+  view.setUint32(4, 36 + pcm.length, true);
+  wav.set([0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20], 8);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  wav.set([0x64, 0x61, 0x74, 0x61], 36);
+  view.setUint32(40, pcm.length, true);
+  wav.set(pcm, 44);
+  assert.deepEqual(Array.from(pcmFromWavBytes(wav.buffer)), [9, 8, 7, 6]);
+});

@@ -1,7 +1,8 @@
 "use node";
 
-import { internalAction } from "./_generated/server";
+import { internalAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import WebSocket from "ws";
 import {
@@ -15,11 +16,21 @@ import {
   FLAG_CHAT_TOOLS,
   FLAG_VOICE_TOOLS,
   FlagHit,
+  UNPAUSE_ASK,
   flagToolInstructions,
   flagToolPayload,
   isFlagTool,
   parseFlagToolArgs,
+  resolveTurnFlag,
+  withUnpauseAsk,
 } from "./flag";
+import {
+  AudioChunker,
+  FRAME,
+  bytesToArrayBuffer,
+  pcmFromWavBytes,
+  utf8Bytes,
+} from "./utterStream";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
@@ -146,6 +157,12 @@ type VoiceTurn = {
   pcm: Buffer;
 };
 
+type StreamSink = {
+  userTranscript: (text: string) => void;
+  replyDelta: (text: string) => void;
+  audio: (pcm: Uint8Array) => void;
+};
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object"
     ? (value as Record<string, unknown>)
@@ -157,6 +174,7 @@ async function speechToSpeech(args: {
   instructions: string;
   voiceId: string;
   onFunctionCall?: ToolHandler;
+  stream?: StreamSink;
 }): Promise<VoiceTurn> {
   const url = `wss://api.x.ai/v1/realtime?model=${VOICE_MODEL}&reasoning.effort=none`;
   const started = Date.now();
@@ -283,19 +301,28 @@ async function speechToSpeech(args: {
         case "conversation.item.input_audio_transcription.updated": {
           const text =
             typeof event.transcript === "string" ? event.transcript : "";
-          if (text) transcript = text;
+          if (text) {
+            transcript = text;
+            args.stream?.userTranscript(text);
+          }
           break;
         }
         case "response.output_audio.delta":
         case "response.audio.delta": {
           if (typeof event.delta === "string" && event.delta) {
-            audioChunks.push(Buffer.from(event.delta, "base64"));
+            const pcm = Buffer.from(event.delta, "base64");
+            audioChunks.push(pcm);
+            // AUDIO first — never wait on REPLY_DELTA.
+            if (!toolsInFlight) args.stream?.audio(pcm);
           }
           break;
         }
         case "response.output_audio_transcript.delta":
         case "response.audio_transcript.delta": {
-          if (typeof event.delta === "string") reply += event.delta;
+          if (typeof event.delta === "string") {
+            reply += event.delta;
+            if (!toolsInFlight) args.stream?.replyDelta(event.delta);
+          }
           break;
         }
         case "response.output_audio_transcript.done":
@@ -345,6 +372,7 @@ async function speechToSpeech(args: {
             expectSpokenAfterTools = true;
             audioChunks.length = 0;
             reply = "";
+            // Pause AUDIO until the post-tool spoken response (same as today).
             void (async () => {
               try {
                 for (const call of calls) {
@@ -463,6 +491,7 @@ function nameToolPayload(result: ChildNameSpeechResult): Record<string, unknown>
   };
 }
 
+/** One-shot S2S helper (laptop / tests). HTTP /v1/utter uses voiceTurnStream only. */
 export const voiceTurn = internalAction({
   args: {
     wav: v.bytes(),
@@ -541,27 +570,31 @@ export const voiceTurn = internalAction({
   },
 });
 
+async function transcribeWav(wav: ArrayBuffer): Promise<string> {
+  const form = new FormData();
+  form.set("language", "en");
+  form.set(
+    "file",
+    new Blob([wav], { type: "audio/wav" }),
+    "utterance.wav",
+  );
+  const res = await fetch(`${XAI}/stt`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey()}` },
+    body: form,
+  });
+  if (!res.ok) {
+    throw new Error(`STT failed ${res.status}: ${await res.text()}`);
+  }
+  const json = (await res.json()) as { text?: string };
+  return (json.text ?? "").trim();
+}
+
 export const transcribe = internalAction({
   args: { wav: v.bytes() },
   returns: v.string(),
   handler: async (_ctx, args) => {
-    const form = new FormData();
-    form.set("language", "en");
-    form.set(
-      "file",
-      new Blob([args.wav], { type: "audio/wav" }),
-      "utterance.wav",
-    );
-    const res = await fetch(`${XAI}/stt`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey()}` },
-      body: form,
-    });
-    if (!res.ok) {
-      throw new Error(`STT failed ${res.status}: ${await res.text()}`);
-    }
-    const json = (await res.json()) as { text?: string };
-    return (json.text ?? "").trim();
+    return await transcribeWav(args.wav);
   },
 });
 
@@ -576,23 +609,16 @@ type ChatMessage = {
   tool_call_id?: string;
 };
 
-export const chat = internalAction({
+async function runChat(
+  ctx: ActionCtx,
   args: {
-    systemPrompt: v.string(),
-    history: historyValidator,
-    userText: v.string(),
-    deviceId: v.id("devices"),
-    autoPauseOnFlag: v.boolean(),
+    systemPrompt: string;
+    history: Array<{ role: "user" | "assistant"; text: string }>;
+    userText: string;
+    deviceId: Id<"devices">;
+    autoPauseOnFlag: boolean;
   },
-  returns: v.object({
-    reply: v.string(),
-    nameNote: nameNoteReturn,
-    flag: flagReturn,
-  }),
-  handler: async (
-    ctx,
-    args,
-  ): Promise<{ reply: string; nameNote: string | null; flag: FlagHit | null }> => {
+): Promise<{ reply: string; nameNote: string | null; flag: FlagHit | null }> {
     const messages: ChatMessage[] = [
       {
         role: "system",
@@ -695,6 +721,23 @@ export const chat = internalAction({
       nameNote,
       flag,
     };
+}
+
+export const chat = internalAction({
+  args: {
+    systemPrompt: v.string(),
+    history: historyValidator,
+    userText: v.string(),
+    deviceId: v.id("devices"),
+    autoPauseOnFlag: v.boolean(),
+  },
+  returns: v.object({
+    reply: v.string(),
+    nameNote: nameNoteReturn,
+    flag: flagReturn,
+  }),
+  handler: async (ctx, args) => {
+    return await runChat(ctx, args);
   },
 });
 
@@ -703,5 +746,313 @@ export const speak = internalAction({
   returns: v.bytes(),
   handler: async (_ctx, args) => {
     return await ttsWav(args.text, args.voiceId);
+  },
+});
+
+type StreamWriter = {
+  userTranscript: (text: string) => void;
+  replyDelta: (text: string) => void;
+  audio: (pcm: Uint8Array) => void;
+  flushAudio: () => Promise<void>;
+  end: (args: { reply: string; transcript: string }) => Promise<void>;
+  error: (message: string) => Promise<void>;
+  wait: () => Promise<void>;
+};
+
+function streamWriter(
+  push: (type: number, payload: ArrayBuffer) => Promise<void>,
+): StreamWriter {
+  const audio = new AudioChunker();
+  let chain = Promise.resolve();
+  let lastTranscript = "";
+
+  const enqueue = (type: number, payload: ArrayBuffer) => {
+    chain = chain.then(() => push(type, payload));
+  };
+
+  const emitAudioChunks = (chunks: Uint8Array[]) => {
+    for (const chunk of chunks) {
+      enqueue(FRAME.AUDIO, bytesToArrayBuffer(chunk));
+    }
+  };
+
+  return {
+    userTranscript: (text) => {
+      if (!text || text === lastTranscript) return;
+      lastTranscript = text;
+      enqueue(FRAME.USER_TRANSCRIPT, bytesToArrayBuffer(utf8Bytes(text)));
+    },
+    replyDelta: (text) => {
+      if (!text) return;
+      enqueue(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(text)));
+    },
+    audio: (pcm) => {
+      emitAudioChunks(audio.push(pcm));
+    },
+    flushAudio: async () => {
+      emitAudioChunks(audio.flush());
+      await chain;
+    },
+    end: async ({ reply, transcript }) => {
+      emitAudioChunks(audio.flush());
+      enqueue(
+        FRAME.END,
+        bytesToArrayBuffer(
+          utf8Bytes(JSON.stringify({ reply, transcript, ok: true })),
+        ),
+      );
+      await chain;
+    },
+    error: async (message) => {
+      enqueue(
+        FRAME.ERROR,
+        bytesToArrayBuffer(utf8Bytes(JSON.stringify({ message }))),
+      );
+      await chain;
+    },
+    wait: () => chain,
+  };
+}
+
+export const voiceTurnStream = internalAction({
+  args: {
+    requestId: v.string(),
+    wav: v.bytes(),
+    systemPrompt: v.string(),
+    history: historyValidator,
+    voiceId: v.string(),
+    deviceId: v.id("devices"),
+    autoPauseOnFlag: v.boolean(),
+    wantNew: v.boolean(),
+    mute: v.boolean(),
+  },
+  returns: v.object({
+    transcript: v.string(),
+    reply: v.string(),
+    streamedAudio: v.boolean(),
+    nameNote: nameNoteReturn,
+    flag: flagReturn,
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    transcript: string;
+    reply: string;
+    streamedAudio: boolean;
+    nameNote: string | null;
+    flag: FlagHit | null;
+  }> => {
+    let seq = 0;
+    const push = async (type: number, payload: ArrayBuffer) => {
+      await ctx.runMutation(internal.utterStreamStore.push, {
+        requestId: args.requestId,
+        seq: seq++,
+        type,
+        payload,
+      });
+    };
+    const sink = streamWriter(push);
+    let streamedAudio = false;
+    const countingSink: StreamSink = {
+      userTranscript: sink.userTranscript,
+      replyDelta: sink.replyDelta,
+      audio: (pcm) => {
+        if (pcm.length > 0) streamedAudio = true;
+        sink.audio(pcm);
+      },
+    };
+
+    let userText = "";
+    let reply = "";
+    let nameNote: string | null = null;
+    let toolFlag: FlagHit | null = null;
+
+    if (args.mute) {
+      streamedAudio = false;
+    } else {
+      try {
+        const pcm = pcmFromWav(args.wav);
+        if (pcm.length < 100) throw new Error("empty pcm");
+        const turn = await speechToSpeech({
+          pcm,
+          instructions: voiceInstructions(args.systemPrompt, args.history),
+          voiceId: args.voiceId,
+          stream: countingSink,
+          onFunctionCall: async (toolName, argsJson) => {
+            if (isFlagTool(toolName)) {
+              toolFlag = parseFlagToolArgs(argsJson);
+              return flagToolPayload(args.autoPauseOnFlag);
+            }
+            const call = nameToolAction(toolName, argsJson);
+            const result: ChildNameSpeechResult = await ctx.runMutation(
+              internal.deviceInternal.applyChildNameFromSpeech,
+              {
+                deviceId: args.deviceId,
+                action: call.action,
+                name: call.name,
+              },
+            );
+            if (result.ok && result.note) nameNote = result.note;
+            return nameToolPayload(result);
+          },
+        });
+        userText = turn.transcript || "I didn't catch that.";
+        if (!nameNote) {
+          const inferred = inferChildNameIntent(userText);
+          if (inferred) {
+            const result = await ctx.runMutation(
+              internal.deviceInternal.applyChildNameFromSpeech,
+              {
+                deviceId: args.deviceId,
+                action: inferred.action,
+                name: inferred.action === "set" ? inferred.name : null,
+              },
+            );
+            if (result.ok && result.note) nameNote = result.note;
+          }
+        }
+        reply = turn.reply || "Hmm, I am not sure. Ask me again?";
+        if (!streamedAudio && turn.pcm.length >= 100) {
+          countingSink.audio(turn.pcm);
+        }
+      } catch (err) {
+        console.error("s2s stream failed", err);
+        if (streamedAudio) {
+          const message =
+            err instanceof Error ? err.message : "voice session failed";
+          await sink.error(message);
+          await ctx.runMutation(internal.utterStreamStore.finish, {
+            requestId: args.requestId,
+            status: "error",
+            errorMessage: message,
+          });
+          return {
+            transcript: userText,
+            reply,
+            streamedAudio: true,
+            nameNote,
+            flag: toolFlag,
+          };
+        }
+      }
+    }
+
+    if (!streamedAudio) {
+      try {
+        userText = await transcribeWav(args.wav);
+      } catch (err) {
+        console.error(err);
+        await sink.error("stt failed");
+        await ctx.runMutation(internal.utterStreamStore.finish, {
+          requestId: args.requestId,
+          status: "error",
+          errorMessage: "stt failed",
+        });
+        throw err instanceof Error ? err : new Error("stt failed");
+      }
+      if (!userText) userText = "I didn't catch that.";
+      sink.userTranscript(userText);
+
+      try {
+        const chatResult = await runChat(ctx, {
+          systemPrompt: args.systemPrompt,
+          history: args.history,
+          userText,
+          deviceId: args.deviceId,
+          autoPauseOnFlag: args.autoPauseOnFlag,
+        });
+        reply = chatResult.reply;
+        nameNote = chatResult.nameNote;
+        toolFlag = chatResult.flag;
+      } catch (err) {
+        console.error(err);
+        await sink.error("chat failed");
+        await ctx.runMutation(internal.utterStreamStore.finish, {
+          requestId: args.requestId,
+          status: "error",
+          errorMessage: "chat failed",
+        });
+        throw err instanceof Error ? err : new Error("chat failed");
+      }
+      sink.replyDelta(reply);
+
+      if (!args.mute) {
+        try {
+          const wav = await ttsWav(reply, args.voiceId);
+          countingSink.audio(pcmFromWavBytes(wav));
+        } catch (err) {
+          console.error(err);
+          await sink.error("tts failed");
+          await ctx.runMutation(internal.utterStreamStore.finish, {
+            requestId: args.requestId,
+            status: "error",
+            errorMessage: "tts failed",
+          });
+          throw err instanceof Error ? err : new Error("tts failed");
+        }
+      }
+    }
+
+    if (userText && userText !== "I didn't catch that.") {
+      sink.userTranscript(userText);
+    }
+
+    const flag = resolveTurnFlag(toolFlag, userText, reply);
+    if (flag) {
+      const applied = await ctx.runMutation(
+        internal.deviceInternal.applyFlagFromSpeech,
+        {
+          deviceId: args.deviceId,
+          reason: flag.reason,
+          severity: flag.severity,
+        },
+      );
+      if (applied.paused) {
+        const spoken = withUnpauseAsk(reply);
+        if (spoken !== reply) {
+          reply = spoken;
+          if (!args.mute) {
+            try {
+              const extra = await ttsWav(UNPAUSE_ASK, args.voiceId);
+              countingSink.audio(pcmFromWavBytes(extra));
+            } catch (err) {
+              console.error(
+                "tts after auto-pause failed; keeping streamed audio",
+                err,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    await ctx.runMutation(internal.deviceInternal.persistUtterTurn, {
+      deviceId: args.deviceId,
+      wantNew: args.wantNew,
+      userText,
+      reply,
+      nameNote,
+      ...(flag
+        ? {
+            flagged: true as const,
+            flagReason: flag.reason,
+            flagSeverity: flag.severity,
+          }
+        : {}),
+    });
+
+    await sink.end({ reply, transcript: userText });
+    await ctx.runMutation(internal.utterStreamStore.finish, {
+      requestId: args.requestId,
+      status: "done",
+    });
+    return {
+      transcript: userText,
+      reply,
+      streamedAudio,
+      nameNote,
+      flag,
+    };
   },
 });
