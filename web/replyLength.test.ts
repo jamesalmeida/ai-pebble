@@ -4,6 +4,7 @@ import {
   DEFAULT_SYSTEM_PROMPT,
   REPLY_LENGTH_GUIDANCE,
   VOICE_CRITICAL_LENGTH,
+  VOICE_NUMERAL_DIGITS,
   VOICE_STYLE_RULES,
 } from "./convex/lib.ts";
 
@@ -23,4 +24,12 @@ test("voice style no longer forces a few-second 1–2 sentence cap", () => {
   assert.doesNotMatch(VOICE_STYLE_RULES, /1–2 short sentences/);
   assert.doesNotMatch(VOICE_CRITICAL_LENGTH, /few seconds/);
   assert.match(VOICE_CRITICAL_LENGTH, /minute/);
+});
+
+test("voice and default prompts ask for digit numerals, not spelled-out numbers", () => {
+  assert.match(VOICE_NUMERAL_DIGITS, /digits/);
+  assert.match(VOICE_NUMERAL_DIGITS, /5, 20/);
+  assert.match(VOICE_NUMERAL_DIGITS, /not spelled-out words/);
+  assert.match(VOICE_STYLE_RULES, /Write numbers as digits/);
+  assert.match(DEFAULT_SYSTEM_PROMPT, /Write numbers as digits/);
 });
