@@ -28,7 +28,7 @@ python3 ../scripts/provision-pebble.py
 # Wi-Fi name, password, and pb_ token (blank token = add this network only)
 ```
 
-Bump `-DFW_VERSION` in `platformio.ini` before publishing so boot will pull a newer image. USB serial: `VER`, `OTA`, `OTA FORCE`, `ROT` / `ROT 0-3` (90° steps; default 1). PWR short-press is polled from AXP2101 INTSTS over I2C (not a GPIO).
+Bump `-DFW_VERSION` in `platformio.ini` before publishing so boot will pull a newer image. USB serial: `VER`, `OTA`, `OTA FORCE`, `ROT` / `ROT 0-3` (90° steps; default 1). PWR short-press is polled from AXP2101 INTSTS over I2C (not a GPIO). The last-reply face has one round Stop/Replay disc (`fillEvenDisc` + even `fillRect` play/stop icons — never `fillCircle` or font glyphs). Mute hides it.
 
 USB-Serial/JTAG on this board is picky. Full gotchas (OTA vs ROM): repo-root `AGENTS.md`.
 
