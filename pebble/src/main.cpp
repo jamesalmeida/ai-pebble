@@ -51,10 +51,11 @@ static uint8_t gRot = 1; // live canvas/touch 0–3 (0/90/180/270 CW)
 static const uint8_t kRotAuto = 4;
 static uint8_t gRotPref = 1; // NVS `rot`: 0–3 fixed, 4 = Auto
 static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
-// #57 — local NVS only (desk sync is #58). `brt` 10–100 → CO5300 0–255.
-// `vol` 0–100 → ES8311 DAC. Independent of mute. Defaults match the
-// old hardcoded awake ~180 / speaker 80. Never touch these on the
-// utter / first-AUDIO path — apply at boot and on settings/serial.
+// #57 — NVS `brt` 10–100 → CO5300 0–255. `vol` 0–100 → ES8311 DAC.
+// Independent of mute. Defaults match the old hardcoded awake ~180 /
+// speaker 80. Apply at boot, settings/serial, and once from utter
+// META extras (#58). Never write NVS or I2C volume from playPcm /
+// first AUDIO.
 static const uint8_t kBrtMin = 10;
 static const uint8_t kBrtMax = 100;
 static const uint8_t kBrtDefault = 70;
@@ -1296,7 +1297,8 @@ static uint8_t clampVol(int n) {
   return (uint8_t)n;
 }
 
-// ES8311 I2C — loop/setup only. Never from the orb or the utter path.
+// ES8311 I2C — loop/setup only. Never from the orb or playPcm.
+// META desk sync (#58) may call once before first AUDIO.
 static void applyVol() {
   if (!gEs) return;
   es8311_voice_volume_set(gEs, (int)gVol, nullptr);
@@ -2166,6 +2168,31 @@ static bool jsonLong(const String &j, const char *key, long *out) {
   while (i < (int)j.length() && j[i] == ' ') i++;
   *out = j.substring(i).toInt();
   return true;
+}
+
+// #58 desk sync — optional META ints. Absent key keeps NVS. Clamp
+// then persist + apply only when the value changed (one NVS write +
+// one I2C/panel set). Call from META only, before first AUDIO.
+static void applyMetaLevels(const String &json) {
+  long n = 0;
+  if (jsonLong(json, "brt", &n)) {
+    const uint8_t v = clampBrt((int)n);
+    if (v != gBrt) {
+      gBrt = v;
+      persistBrt();
+      applyBright();
+      Serial.printf("utter meta brt %d\n", (int)gBrt);
+    }
+  }
+  if (jsonLong(json, "vol", &n)) {
+    const uint8_t v = clampVol((int)n);
+    if (v != gVol) {
+      gVol = v;
+      persistVol();
+      applyVol();
+      Serial.printf("utter meta vol %d\n", (int)gVol);
+    }
+  }
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -3427,7 +3454,15 @@ static UtterStatus readUtterStream(UtterBody *b) {
       endTurnAudio();
       return UtterStatus::StreamError;
     } else if (type == kFrmMeta) {
-      // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
+      // PCM format is locked (16 kHz s16le mono). Optional #58
+      // brt/vol ints — clamp, persist if changed, apply before
+      // first AUDIO. Missing keys keep NVS. Never from playPcm.
+      if (take) {
+        String json;
+        json.reserve(take + 1);
+        for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
+        applyMetaLevels(json);
+      }
     }
 
     // After I2S (AUDIO) or append (DELTA). Never gate on socket idle —
