@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as childName from "../childName.js";
 import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
 import type * as firmware from "../firmware.js";
@@ -26,6 +27,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  childName: typeof childName;
   deviceInternal: typeof deviceInternal;
   devices: typeof devices;
   firmware: typeof firmware;
