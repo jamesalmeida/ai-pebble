@@ -115,7 +115,10 @@ export function encodeErrorFrame(message: string): Uint8Array {
   return encodeJsonFrame(FRAME.ERROR, { message });
 }
 
-export function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+export function concatBytes(
+  a: Uint8Array,
+  b: Uint8Array,
+): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(new ArrayBuffer(a.length + b.length));
   out.set(a, 0);
   out.set(b, a.length);
@@ -194,9 +197,70 @@ export function wavFromPcmBytes(
   return bytesToArrayBuffer(concatBytes(header, pcm));
 }
 
-/** ~10 ms of silence so a muted legacy client still gets a valid WAV. */
+/** ~10 ms of silence when mute (or no AUDIO) wraps the same turn as a WAV. */
 export function silentWav(sampleRate = SAMPLE_RATE): ArrayBuffer {
-  return wavFromPcmBytes(new Uint8Array(sampleRate / 100 * 2), sampleRate);
+  return wavFromPcmBytes(new Uint8Array((sampleRate / 100) * 2), sampleRate);
+}
+
+export type FoldedUtter = {
+  transcript: string;
+  reply: string;
+  pcm: Uint8Array;
+  error: string | null;
+  ended: boolean;
+};
+
+/** Thin WAV fallback: same frames as the stream path, wrapped at the end. */
+export function foldUtterFrames(
+  frames: Array<{ type: number; payload: Uint8Array }>,
+): FoldedUtter {
+  let transcript = "";
+  let reply = "";
+  let pcm = new Uint8Array(new ArrayBuffer(0));
+  let error: string | null = null;
+  let ended = false;
+  for (const frame of frames) {
+    if (frame.type === FRAME.AUDIO) {
+      pcm = concatBytes(pcm, frame.payload);
+      continue;
+    }
+    if (frame.type === FRAME.END) {
+      ended = true;
+      try {
+        const parsed: unknown = JSON.parse(utf8String(frame.payload));
+        if (parsed && typeof parsed === "object") {
+          const rec = parsed as { reply?: unknown; transcript?: unknown };
+          if (typeof rec.reply === "string") reply = rec.reply;
+          if (typeof rec.transcript === "string") transcript = rec.transcript;
+        }
+      } catch {
+        error = error ?? "bad END frame";
+      }
+      continue;
+    }
+    if (frame.type === FRAME.ERROR) {
+      try {
+        const parsed: unknown = JSON.parse(utf8String(frame.payload));
+        if (
+          parsed &&
+          typeof parsed === "object" &&
+          "message" in parsed &&
+          typeof (parsed as { message: unknown }).message === "string"
+        ) {
+          error = (parsed as { message: string }).message;
+        } else {
+          error = "stream failed";
+        }
+      } catch {
+        error = "stream failed";
+      }
+    }
+  }
+  return { transcript, reply, pcm, error, ended };
+}
+
+export function legacyWavFromFold(fold: FoldedUtter): ArrayBuffer {
+  return fold.pcm.length > 0 ? wavFromPcmBytes(fold.pcm) : silentWav();
 }
 
 export function pcmFromWavBytes(wav: ArrayBuffer): Uint8Array {

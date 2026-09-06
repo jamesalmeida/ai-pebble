@@ -491,6 +491,7 @@ function nameToolPayload(result: ChildNameSpeechResult): Record<string, unknown>
   };
 }
 
+/** One-shot S2S helper (laptop / tests). HTTP /v1/utter uses voiceTurnStream only. */
 export const voiceTurn = internalAction({
   args: {
     wav: v.bytes(),

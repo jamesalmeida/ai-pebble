@@ -14,6 +14,8 @@ import {
   encodeFrame,
   encodeMetaFrame,
   encodeTextFrame,
+  foldUtterFrames,
+  legacyWavFromFold,
   pcmFromWavBytes,
   silentWav,
   utf8String,
@@ -55,7 +57,7 @@ test("X-Pebble-Mute: 1 is independent of stream opt-in", () => {
   );
 });
 
-test("X-Pebble-Stream: 1 opts in; absent or other values stay legacy", () => {
+test("X-Pebble-Stream: 1 is a soft landing flag; absent stays the WAV wrap", () => {
   assert.equal(wantsPebbleStream(new Headers()), false);
   assert.equal(wantsPebbleStream(new Headers({ "X-Pebble-Stream": "1" })), true);
   assert.equal(
@@ -162,6 +164,52 @@ test("REPLY_DELTA bytes never change AUDIO chunking", () => {
   const audio = chunker.push(new Uint8Array(64).fill(9));
   assert.equal(audio[0]?.length, 64);
   assert.notEqual(audio[0]?.[0], text[0]);
+});
+
+test("WAV fallback folds the same frames: AUDIO+END wrap PCM; mute is silent + text", () => {
+  const pcm = new Uint8Array(8).fill(3);
+  const withAudio = foldUtterFrames([
+    { type: FRAME.REPLY_DELTA, payload: new TextEncoder().encode("hi") },
+    { type: FRAME.AUDIO, payload: pcm },
+    {
+      type: FRAME.END,
+      payload: new TextEncoder().encode(
+        JSON.stringify({ reply: "hi", transcript: "hey", ok: true }),
+      ),
+    },
+  ]);
+  assert.equal(withAudio.ended, true);
+  assert.equal(withAudio.error, null);
+  assert.equal(withAudio.reply, "hi");
+  assert.equal(withAudio.transcript, "hey");
+  assert.deepEqual(Array.from(withAudio.pcm), Array.from(pcm));
+  assert.deepEqual(
+    Array.from(new Uint8Array(pcmFromWavBytes(legacyWavFromFold(withAudio)))),
+    Array.from(pcm),
+  );
+
+  const muted = foldUtterFrames([
+    { type: FRAME.REPLY_DELTA, payload: new TextEncoder().encode("ok") },
+    {
+      type: FRAME.END,
+      payload: new TextEncoder().encode(
+        JSON.stringify({ reply: "ok", transcript: "q", ok: true }),
+      ),
+    },
+  ]);
+  assert.equal(muted.pcm.length, 0);
+  const silent = new Uint8Array(pcmFromWavBytes(legacyWavFromFold(muted)));
+  assert.ok(silent.length > 0);
+  assert.ok(silent.every((b) => b === 0));
+
+  const failed = foldUtterFrames([
+    {
+      type: FRAME.ERROR,
+      payload: new TextEncoder().encode(JSON.stringify({ message: "boom" })),
+    },
+  ]);
+  assert.equal(failed.error, "boom");
+  assert.equal(failed.ended, false);
 });
 
 test("silentWav is a tiny valid PCM WAV with no audible samples", () => {
