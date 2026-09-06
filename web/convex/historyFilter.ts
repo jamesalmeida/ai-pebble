@@ -16,7 +16,8 @@ export function normalizeHistorySearch(q: string | undefined): string {
 }
 
 export function textMatchesNeedle(text: string, needle: string): boolean {
-  return needle.length > 0 && text.toLowerCase().includes(needle);
+  if (needle.length === 0) return false;
+  return text.toLowerCase().includes(needle.toLowerCase());
 }
 
 export function timestampInRange(
