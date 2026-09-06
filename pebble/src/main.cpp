@@ -216,17 +216,24 @@ static volatile bool gBatWarn = false;
 static volatile bool gBatCrit = false;
 static uint32_t gCritGraceUntil = 0;
 static void drawLowWarnChrome();
-// #89 puck half — META `rtt` 1 paints an on-glass timer from
+// #89 puck — META `rtt` 1 paints an on-glass timer from
 // hold-to-talk start until first I2S / AUDIO. 0 / absent = off.
 // Cached from the last META so listen/think of the next turn can
 // paint before this turn's META. No NVS. App owns the desk toggle.
+// fw 31: when THIS utter's META had rtt:1 and first AUDIO set
+// gRttLastMs, POST /v1/latency after stream END (off the hot path).
 static volatile bool gRtt = false;
+static volatile bool gRttThisUtter = false;
+static volatile bool gRttHaveMs = false;
+static volatile bool gLatencyPending = false;
 static volatile uint32_t gRttStartMs = 0;
 static volatile uint32_t gRttHoldMs = 0;
 static volatile uint32_t gRttLastMs = 0;
+static volatile uint32_t gLatencyPendingMs = 0;
 static void drawRttChrome();
 static void startRttClock();
 static void stopRttClock();
+static void pollLatencyReport();
 
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
 // Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
@@ -567,6 +574,7 @@ static void drawRttChrome() {
 static void startRttClock() {
   gRttStartMs = millis();
   gRttHoldMs = 0;
+  gRttHaveMs = false;
 }
 
 static void stopRttClock() {
@@ -575,6 +583,7 @@ static void stopRttClock() {
     const uint32_t now = millis();
     gRttHoldMs = now >= gRttStartMs ? now - gRttStartMs : 0;
     gRttLastMs = gRttHoldMs;
+    gRttHaveMs = true;
     if (gRtt) Serial.printf("utter rtt %lu\n", (unsigned long)gRttLastMs);
   }
   gRttStartMs = 0;
@@ -2852,11 +2861,13 @@ static void applyMetaLevels(const String &json) {
     }
   }
   // #89 puck: `rtt` 1 = on-glass timer. 0 / absent = off (App owns
-  // the desk toggle). No extra network. Do not stall AUDIO.
+  // the desk toggle). Do not stall AUDIO. fw 31 POSTs /v1/latency
+  // after stream END only when THIS META had rtt:1.
   long rtt = 0;
   const bool on = jsonLong(json, "rtt", &rtt) && rtt != 0;
   if (on != gRtt) Serial.printf("utter meta rtt %d\n", on ? 1 : 0);
   gRtt = on;
+  gRttThisUtter = on;
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -2941,6 +2952,54 @@ static bool hmacKeyOk() {
   if (k.length() < 16) return false;
   if (k.indexOf("change-me") >= 0) return false;
   return true;
+}
+
+// #89 / fw 31 — POST /v1/latency after first AUDIO is known.
+// Same Convex site + device Bearer as utter. Locked: header
+// X-Pebble-T-First-Audio and/or JSON { tFirstAudioMs }. Optional
+// X-Pebble-Firmware. 204 = stored or toggle-off no-op; 401 = bad
+// token. Never on the stream / first-I2S / karaoke path. No retry
+// / poll / heartbeat. Skip if Wi-Fi is already down.
+static void postLatencySample(uint32_t tFirstAudioMs) {
+  if (!looksReal(gToken) || !looksReal(gSite)) return;
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("latency skip wifi");
+    return;
+  }
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  const String url = gSite + "/v1/latency";
+  if (!http.begin(client, url)) {
+    Serial.println("latency begin?");
+    return;
+  }
+  http.addHeader("Authorization", String("Bearer ") + gToken);
+  http.addHeader("X-Pebble-T-First-Audio", String(tFirstAudioMs));
+  http.addHeader("X-Pebble-Firmware", String(FW_VERSION));
+  http.addHeader("Content-Type", "application/json");
+  http.setTimeout(3000);
+  http.setReuse(false);
+  const String body =
+      String("{\"tFirstAudioMs\":") + String(tFirstAudioMs) + "}";
+  const int code = http.POST(body);
+  http.end();
+  Serial.printf("latency HTTP %d %lu\n", code, (unsigned long)tFirstAudioMs);
+}
+
+// One-shot after stream END (loop, not readUtterStream). Queue only
+// when this utter's META had rtt:1 and stopRttClock ran.
+static void queueLatencyReport() {
+  if (!gRttThisUtter || !gRttHaveMs) return;
+  gLatencyPendingMs = gRttLastMs;
+  gLatencyPending = true;
+}
+
+static void pollLatencyReport() {
+  if (!gLatencyPending) return;
+  if (gAsleep || gOtaBusy) return;
+  gLatencyPending = false;
+  postLatencySample(gLatencyPendingMs);
 }
 
 // GET /v1/firmware (Convex). Same path boot OTA, serial OTA, and the
@@ -4156,10 +4215,9 @@ static UtterStatus readUtterStream(UtterBody *b) {
         playPcm(gPendPcm, gPendPcmLen);
         pcmWritten = gPendPcmLen;
       }
-      // #89: WAV POST is already closed before first AUDIO, so
-      // X-Pebble-T-First-Audio cannot ride this request. Do not
-      // invent a follow-up poll. Serial logs `utter rtt N` when the
-      // toggle is on. Needs an END ack to send gRttLastMs.
+      // #89 / fw 31: WAV POST is already closed before first AUDIO.
+      // Do not POST /v1/latency here — that would sit on the stream
+      // / play path. queueLatencyReport after utterTeardown.
       commitPendPcm();
       endTurnAudio();
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
@@ -4226,6 +4284,8 @@ static bool waitWifiReady(uint32_t ms) {
 }
 
 static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread) {
+  gRttThisUtter = false;
+  gRttHaveMs = false;
   if (gCancelUtter) {
     utterTeardown();
     return UtterStatus::Canceled;
@@ -4362,6 +4422,10 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     st = readLegacyWav(&body, replyHdr);
   }
   utterTeardown();
+  // After first AUDIO (gRttHaveMs) and stream/WAV read — never before.
+  // pollLatencyReport fires from loop so karaoke / last-reply paint
+  // are not behind this TLS. rtt off / absent / cancel → no POST.
+  if (!gCancelUtter) queueLatencyReport();
   if (gCancelUtter && st != UtterStatus::Ok) return UtterStatus::Canceled;
   return st;
 }
@@ -4431,6 +4495,11 @@ void loop() {
     return;
   }
   pollAwakeBattery();
+  if (gAsleep) {
+    runAsleepWait();
+    return;
+  }
+  pollLatencyReport();
   if (gAsleep) {
     runAsleepWait();
     return;
