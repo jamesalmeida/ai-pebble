@@ -1376,8 +1376,19 @@ enum : uint8_t {
 static const uint32_t kAudioFrameMax = 4096;
 static const uint32_t kTextFrameMax = 4096;
 static const size_t kReplyMax = 1400;
-static const size_t kPaintAfterPcm = 3200; // ~100 ms @ 16 kHz s16le
-static const uint32_t kPaintMinMs = 180;
+// First I2S write must land before any karaoke blit (~100 ms @ 16 kHz s16le).
+static const size_t kPaintAfterPcm = 3200;
+// fw 11 waited for !rawPending (socket idle) + 180 ms. Convex does not
+// coalesce type=3 (each xAI transcript.delta is its own frame) but a
+// hot stream never goes idle, so firmware painted late sentence blobs.
+// xAI may still send multi-word deltas; AUDIO mutations can also delay
+// later REPLY_DELTA. Paint between frames; reveal by heard PCM.
+static const uint32_t kPaintMinMs = 50;
+// 16 kHz s16le mono. ~14 chars/s English + a small lead so the first
+// word is not stuck behind the 100 ms audio-priority gate.
+static const uint32_t kPcmBytesPerSec = 32000;
+static const uint32_t kSpeechCharsPerSec = 14;
+static const size_t kRevealLeadChars = 4;
 // Convex #23 pumps frames via table poll (~20 ms) into a TransformStream.
 // META is early; first AUDIO waits on S2S (or STT→chat→TTS if S2S dies
 // before any PCM). Idle must cover that gap — do not assume tight frames.
@@ -1413,10 +1424,6 @@ static bool headerBodySplit(const String &hdrs, String *head, String *rest) {
     return true;
   }
   return false;
-}
-
-static bool rawPending(const UtterBody *b) {
-  return b->push.length() > 0 || gUtterTls.available() > 0;
 }
 
 static int rawRead(UtterBody *b, uint8_t *dst, size_t n, unsigned long deadline) {
@@ -1560,6 +1567,61 @@ static void paintLiveReply(const String &live) {
   showSpeech("", live);
 }
 
+static size_t utf8Floor(const String &s, size_t i) {
+  if (i >= s.length()) return s.length();
+  while (i > 0 && ((uint8_t)s[i] & 0xC0) == 0x80) i--;
+  return i;
+}
+
+// Heard PCM: never ahead of bytes written to I2S, but do not treat a
+// write-burst as already spoken (speaker playhead ≈ wall clock).
+static size_t heardPcmBytes(size_t pcmWritten, uint32_t firstPcmMs) {
+  if (!pcmWritten) return 0;
+  if (!firstPcmMs) return pcmWritten;
+  const size_t heard = (size_t)(millis() - firstPcmMs) * (kPcmBytesPerSec / 1000);
+  return heard < pcmWritten ? heard : pcmWritten;
+}
+
+// Prefix of `live` for this much heard PCM. Mute / END snap to the full
+// string. Word-boundary when we can (last space) so we do not blit a
+// mid-word glyph; first in-progress word still grows so "Hi" is not
+// delayed until a later space. Late deltas (spoken >= live) show all
+// we have; early / multi-word xAI blobs drip as speech progresses.
+static String revealReply(const String &live, size_t heardPcm, bool snapFull) {
+  if (!live.length()) return String();
+  if (snapFull) return live;
+  const size_t spoken =
+      (size_t)((heardPcm * (uint64_t)kSpeechCharsPerSec) / kPcmBytesPerSec) +
+      kRevealLeadChars;
+  if (spoken >= live.length()) return live;
+  size_t cut = utf8Floor(live, spoken);
+  size_t sp = cut;
+  while (sp > 0 && live[sp - 1] != ' ' && live[sp - 1] != '\n') {
+    sp--;
+  }
+  if (sp > 0) cut = sp;
+  if (!cut) return String();
+  return live.substring(0, cut);
+}
+
+static void maybePaintKaraoke(const String &live, size_t pcmWritten,
+                             uint32_t firstPcmMs, bool ended, uint32_t *lastPaint,
+                             String *lastShown) {
+  if (!live.length()) return;
+  const bool snapFull = gMute || ended;
+  if (!snapFull && pcmWritten < kPaintAfterPcm) return;
+  const String shown =
+      revealReply(live, heardPcmBytes(pcmWritten, firstPcmMs), snapFull);
+  if (!shown.length()) return;
+  const bool due =
+      ended || *lastPaint == 0 || (millis() - *lastPaint >= kPaintMinMs);
+  if (!due) return;
+  if (!ended && shown == *lastShown) return;
+  paintLiveReply(shown);
+  *lastPaint = millis();
+  *lastShown = shown;
+}
+
 void playWav(const uint8_t *data, size_t len);
 
 static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
@@ -1608,9 +1670,10 @@ static UtterStatus readUtterStream(UtterBody *b) {
 
   String live;
   live.reserve(256);
+  String lastShown;
   size_t pcmWritten = 0;
+  uint32_t firstPcmMs = 0;
   bool ended = false;
-  bool pendingPaint = false;
   uint32_t lastPaint = 0;
   const unsigned long t0 = millis();
 
@@ -1658,11 +1721,11 @@ static UtterStatus readUtterStream(UtterBody *b) {
       // Kid question — never paint (fw 10 hide-you).
     } else if (type == kFrmDelta) {
       appendDelta(&live, pay, take);
-      pendingPaint = true;
     } else if (type == kFrmAudio) {
       // Start I2S on the first PCM chunk. Poll latency may precede this;
       // never wait on REPLY_DELTA / END / gfx before writing.
       if (pcmWritten == 0 && take) {
+        firstPcmMs = millis();
         Serial.printf("utter audio first %u\n", (unsigned)take);
       }
       playPcm(pay, take);
@@ -1679,7 +1742,6 @@ static UtterStatus readUtterStream(UtterBody *b) {
       }
       gLastReply = live;
       ended = true;
-      pendingPaint = live.length() > 0;
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
     } else if (type == kFrmErr) {
       // After AUDIO started, Convex sends ERROR and does not mix in STT/TTS.
@@ -1699,16 +1761,11 @@ static UtterStatus readUtterStream(UtterBody *b) {
       // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
     }
 
-    const bool canPaint =
-        gMute || ended || pcmWritten >= kPaintAfterPcm;
-    if (pendingPaint && canPaint && live.length()) {
-      const bool slack = ended || !rawPending(b);
-      if (ended || (slack && (lastPaint == 0 || millis() - lastPaint >= kPaintMinMs))) {
-        paintLiveReply(live);
-        lastPaint = millis();
-        pendingPaint = false;
-      }
-    }
+    // After I2S (AUDIO) or append (DELTA). Never gate on socket idle —
+    // a hot stream never goes !rawPending, which is why fw 11 painted
+    // late sentence blobs. Rate-limit blit so gfx cannot starve PCM.
+    maybePaintKaraoke(live, pcmWritten, firstPcmMs, ended, &lastPaint,
+                     &lastShown);
   }
 
   free(pay);
