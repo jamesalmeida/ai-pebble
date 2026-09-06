@@ -35,8 +35,16 @@ static const size_t MAX_SAMPLES = SAMPLE_RATE * MAX_SECONDS;
 
 Arduino_DataBus *bus = new Arduino_ESP32QSPI(
     LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
-Arduino_CO5300 *gfx = new Arduino_CO5300(
+// CO5300 MADCTL has MX/MY only — no 90° hardware rotate. Draw into a
+// PSRAM canvas (logical 0°) and blit; gRot 0–3 is 0/90/180/270 CW.
+Arduino_CO5300 *panel = new Arduino_CO5300(
     bus, LCD_RESET, 0, LCD_WIDTH, LCD_HEIGHT, 6, 0, 0, 0);
+Arduino_Canvas *gfx = new Arduino_Canvas(
+    LCD_WIDTH, LCD_HEIGHT, panel, 0, 0, 0);
+
+static uint8_t gRot = 1; // default 90° CW so BOOT/PWR sit at the top when reading
+
+static void present() { gfx->flush(); }
 
 I2SClass i2s;
 Preferences prefs;
@@ -88,6 +96,7 @@ void show(Face face, const char *label) {
   int16_t y = ((LCD_HEIGHT - (int16_t)th) / 2) & ~1;
   gfx->setCursor(x, y);
   gfx->print(label);
+  present();
 }
 
 // CO5300: x, y, w, h must all be even or the panel tears.
@@ -122,15 +131,16 @@ static void drawIdleFrame(uint32_t ms) {
   const float t = ms * 0.001f;
   const float breathe = 0.5f + 0.5f * sinf(t * 1.15f);
   gfx->fillScreen(gfx->color565(0, 8, 28));
-  gfx->setBrightness((uint8_t)(90 + breathe * 70));
+  panel->setBrightness((uint8_t)(90 + breathe * 70));
   const int16_t r = (int16_t)(118 + breathe * 28) & ~1;
   beadRing(232, 232, r, 16, 18, gfx->color565(80, 160, 255));
   fillEven(232 - 10, 232 - 10, 20, 20, gfx->color565(180, 220, 255));
+  present();
 }
 
 static void drawListeningFrame(uint32_t ms) {
   gfx->fillScreen(RGB565_BLACK);
-  gfx->setBrightness(200);
+  panel->setBrightness(200);
   const float t = ms * 0.001f;
   for (int k = 0; k < 3; k++) {
     const int16_t r = (int16_t)fmodf(t * 110.0f + k * 58.0f, 190.0f) & ~1;
@@ -138,11 +148,12 @@ static void drawListeningFrame(uint32_t ms) {
     beadRing(232, 232, r < 20 ? 20 : r, 18, 12, gfx->color565(40, v, 255));
   }
   fillEven(232 - 12, 232 - 12, 24, 24, gfx->color565(255, 255, 255));
+  present();
 }
 
 static void drawThinkingFrame(uint32_t ms) {
   gfx->fillScreen(gfx->color565(18, 10, 0));
-  gfx->setBrightness(190);
+  panel->setBrightness(190);
   const float t = ms * 0.001f;
   const float spin = t * 1.7f;
   for (int i = 0; i < 3; i++) {
@@ -152,6 +163,7 @@ static void drawThinkingFrame(uint32_t ms) {
     fillEven(x - 16, y - 16, 32, 32, gfx->color565(255, 170, 40));
   }
   fillEven(232 - 8, 232 - 8, 16, 16, gfx->color565(255, 220, 120));
+  present();
 }
 
 static volatile OrbMode gOrb = OrbMode::Off;
@@ -188,7 +200,7 @@ static void stopOrb() {
     delay(10);
   }
   gOrbTask = nullptr;
-  gfx->setBrightness(180);
+  panel->setBrightness(180);
 }
 
 static String urlDecode(const String &in) {
@@ -210,7 +222,7 @@ static String urlDecode(const String &in) {
 
 static void showSpeech(const String &eyebrow, const String &body) {
   stopOrb();
-  gfx->setBrightness(200);
+  panel->setBrightness(200);
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextSize(2);
   gfx->setTextWrap(false);
@@ -263,6 +275,7 @@ static void showSpeech(const String &eyebrow, const String &body) {
     gfx->print(lines[i]);
     y += lineH;
   }
+  present();
 }
 
 static String gLastUser;
@@ -285,6 +298,15 @@ static void showLastReply() {
 static void goIdle() {
   gScreen = Screen::Idle;
   startOrb(OrbMode::Idle);
+}
+
+static void persistRot() { prefs.putUChar("rot", gRot); }
+
+static void applyRot() {
+  stopOrb();
+  gfx->setRotation(gRot);
+  persistRot();
+  goIdle();
 }
 
 static bool looksReal(const String &s) {
@@ -358,6 +380,9 @@ static bool removeWifi(const String &ssid) {
 
 void loadConfig() {
   prefs.begin("pebble", false);
+  gRot = prefs.isKey("rot") ? prefs.getUChar("rot", 1) : 1;
+  if (gRot > 3) gRot = 1;
+  if (!prefs.isKey("rot")) prefs.putUChar("rot", gRot);
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -466,7 +491,7 @@ static int gOtaLastPct = -1;
 
 static void drawOtaChrome() {
   stopOrb();
-  gfx->setBrightness(200);
+  panel->setBrightness(200);
   gfx->fillScreen(gfx->color565(0, 8, 28));
   gfx->setTextColor(RGB565_WHITE);
   gfx->setTextSize(3);
@@ -478,6 +503,7 @@ static void drawOtaChrome() {
   gfx->print(title);
   fillEven(80, 292, 306, 24, gfx->color565(20, 40, 70));
   gOtaLastPct = -1;
+  present();
 }
 
 static void drawOtaPct(int pct) {
@@ -498,6 +524,7 @@ static void drawOtaPct(int pct) {
   gfx->getTextBounds(buf, 0, 0, &x1, &y1, &tw, &th);
   gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 332);
   gfx->print(buf);
+  present();
   if (pct % 10 == 0) Serial.printf("OTA %d%%\n", pct);
 }
 
@@ -700,14 +727,32 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw version
+//   VER                                          — print fw version + rot
+//   ROT / ROT n                                  — cycle or set 0–3 (90° CW steps)
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
-    Serial.printf("OK fw %d %s\n", FW_VERSION, p ? p->label : "?");
+    Serial.printf("OK fw %d %s rot %d\n", FW_VERSION, p ? p->label : "?", gRot);
+    return false;
+  }
+  if (line == "ROT") {
+    gRot = (gRot + 1) & 3;
+    applyRot();
+    Serial.printf("OK rot %d\n", gRot);
+    return false;
+  }
+  if (line.startsWith("ROT ")) {
+    int n = line.substring(4).toInt();
+    if (n < 0 || n > 3) {
+      Serial.println("ERR rot 0-3");
+      return false;
+    }
+    gRot = (uint8_t)n;
+    applyRot();
+    Serial.printf("OK rot %d\n", gRot);
     return false;
   }
   if (line == "OTA" || line.startsWith("OTA ")) {
@@ -967,11 +1012,13 @@ void setup() {
     return;
   }
 
-  if (!gfx->begin()) Serial.println("display begin failed");
-  gfx->fillScreen(RGB565_BLACK);
-  gfx->setBrightness(160);
-
   loadConfig();
+  if (!gfx->begin()) Serial.println("display begin failed");
+  gfx->setRotation(gRot);
+  panel->setBrightness(160);
+  gfx->fillScreen(RGB565_BLACK);
+  present();
+  Serial.printf("rot %d\n", gRot);
   if (!configured()) {
     waitForUsbProvision();
   }
