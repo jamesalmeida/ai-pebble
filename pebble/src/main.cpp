@@ -118,18 +118,40 @@ static void fillEven(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t c) {
   gfx->fillRect(x, y, w, h, c);
 }
 
+// Filled disc via even 2 px scanlines. fillCircle() uses odd windows
+// and tears the CO5300 — never call it. r and the center are forced
+// even; each span is [cx-hw, cx+hw) × [cy+dy, cy+dy+2) with even hw.
+static void fillEvenDisc(int16_t cx, int16_t cy, int16_t r, uint16_t color) {
+  cx &= ~1;
+  cy &= ~1;
+  r &= ~1;
+  if (r < 4) r = 4;
+  const int32_t r2 = (int32_t)r * r;
+  for (int16_t dy = -r; dy < r; dy += 2) {
+    const int16_t yMid = dy + 1;
+    const int32_t rem = r2 - (int32_t)yMid * yMid;
+    if (rem <= 0) continue;
+    int16_t hw = (int16_t)sqrtf((float)rem);
+    hw &= ~1;
+    if (hw < 2) continue;
+    fillEven(cx - hw, cy + dy, hw * 2, 2, color);
+  }
+}
+
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
+// Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
 static void beadRing(int16_t cx, int16_t cy, int16_t r, int n, int16_t s,
                      uint16_t color) {
   r &= ~1;
   s &= ~1;
-  if (s < 4) s = 4;
+  if (s < 8) s = 8;
   if (n < 3) n = 3;
+  const int16_t br = s / 2;
   for (int i = 0; i < n; i++) {
     const float a = i * 6.283185f / n;
     const int16_t x = (int16_t)(cx + r * cosf(a)) & ~1;
     const int16_t y = (int16_t)(cy + r * sinf(a)) & ~1;
-    fillEven(x - s / 2, y - s / 2, s, s, color);
+    fillEvenDisc(x, y, br, color);
   }
 }
 
@@ -142,7 +164,7 @@ static void drawIdleFrame(uint32_t ms) {
   panel->setBrightness((uint8_t)(90 + breathe * 70));
   const int16_t r = (int16_t)(118 + breathe * 28) & ~1;
   beadRing(232, 232, r, 16, 18, gfx->color565(80, 160, 255));
-  fillEven(232 - 10, 232 - 10, 20, 20, gfx->color565(180, 220, 255));
+  fillEvenDisc(232, 232, 10, gfx->color565(180, 220, 255));
   present();
 }
 
@@ -155,7 +177,7 @@ static void drawListeningFrame(uint32_t ms) {
     const uint8_t v = (uint8_t)(220 - k * 50);
     beadRing(232, 232, r < 20 ? 20 : r, 18, 12, gfx->color565(40, v, 255));
   }
-  fillEven(232 - 12, 232 - 12, 24, 24, gfx->color565(255, 255, 255));
+  fillEvenDisc(232, 232, 12, gfx->color565(255, 255, 255));
   present();
 }
 
@@ -168,9 +190,9 @@ static void drawThinkingFrame(uint32_t ms) {
     const float a = spin + i * 2.0944f;
     const int16_t x = (int16_t)(232 + 96 * cosf(a)) & ~1;
     const int16_t y = (int16_t)(232 + 96 * sinf(a)) & ~1;
-    fillEven(x - 16, y - 16, 32, 32, gfx->color565(255, 170, 40));
+    fillEvenDisc(x, y, 16, gfx->color565(255, 170, 40));
   }
-  fillEven(232 - 8, 232 - 8, 16, 16, gfx->color565(255, 220, 120));
+  fillEvenDisc(232, 232, 8, gfx->color565(255, 220, 120));
   present();
 }
 
@@ -705,26 +727,6 @@ static void clampSpeechScroll() {
   const int maxS = gSpeechN > kSpeechVis ? gSpeechN - kSpeechVis : 0;
   if (gSpeechScroll < 0) gSpeechScroll = 0;
   if (gSpeechScroll > maxS) gSpeechScroll = maxS;
-}
-
-// Filled disc via even 2 px scanlines. fillCircle() uses odd windows
-// and tears the CO5300 — never call it. r and the center are forced
-// even; each span is [cx-hw, cx+hw) × [cy+dy, cy+dy+2) with even hw.
-static void fillEvenDisc(int16_t cx, int16_t cy, int16_t r, uint16_t color) {
-  cx &= ~1;
-  cy &= ~1;
-  r &= ~1;
-  if (r < 4) r = 4;
-  const int32_t r2 = (int32_t)r * r;
-  for (int16_t dy = -r; dy < r; dy += 2) {
-    const int16_t yMid = dy + 1;
-    const int32_t rem = r2 - (int32_t)yMid * yMid;
-    if (rem <= 0) continue;
-    int16_t hw = (int16_t)sqrtf((float)rem);
-    hw &= ~1;
-    if (hw < 2) continue;
-    fillEven(cx - hw, cy + dy, hw * 2, 2, color);
-  }
 }
 
 // Right-pointing play triangle. Even horizontal spans from a vertical

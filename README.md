@@ -21,7 +21,7 @@ The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), n
 
 ```
 pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
-                         |  (stream + mute are the product; fw 14 always sends the flag)
+                         |  (stream + mute are the product; fw 15 always sends the flag)
                          +-- tables: devices, settings, threads, messages, memories, firmware
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
@@ -121,7 +121,7 @@ cd pebble
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
-Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** added swipe-to-scroll and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path). **fw 14** keeps that behavior and draws the control as a filled circle with a geometric stop square / play triangle (even scanline blits; no font glyphs).
+Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches. **fw 13** added swipe-to-scroll and one Stop/Replay control for the last audio in PSRAM (up to ~60 s on the stream path). **fw 14** draws that control as a filled circle with a geometric stop square / play triangle (even scanline blits; no font glyphs). **fw 15** uses the same even-scanline discs for idle, listening, and thinking orbs (no more square beads).
 
 ### USB recovery (black screen, no Wi-Fi, first flash)
 
