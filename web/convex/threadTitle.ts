@@ -3,9 +3,6 @@
  * Generated after History write; never on the /v1/utter audio hot path.
  */
 
-import { v } from "convex/values";
-import { internalMutation, internalQuery } from "./_generated/server";
-
 export const TITLE_MIN_WORDS = 3;
 export const TITLE_MAX_WORDS = 6;
 export const TITLE_MAX_CHARS = 48;
@@ -33,7 +30,8 @@ function titleCaseWord(word: string): string {
 }
 
 export function sanitizeThreadTitle(raw: string): string | null {
-  let text = raw
+  if (URL_RE.test(raw) || UNSAFE_RE.test(raw)) return null;
+  const text = raw
     .replace(/["'`“”‘’]/g, "")
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
     .replace(/^(title|thread)\s*:\s*/i, "")
@@ -56,70 +54,3 @@ export function sanitizeThreadTitle(raw: string): string | null {
 export function threadHasTitle(title: string | undefined): boolean {
   return title !== undefined && title.trim() !== "";
 }
-
-const titleSeedResult = v.union(
-  v.object({ titled: v.literal(true) }),
-  v.object({
-    titled: v.literal(false),
-    userText: v.string(),
-    assistantText: v.string(),
-  }),
-  v.null(),
-);
-
-export const titleSeed = internalQuery({
-  args: { threadId: v.id("threads") },
-  returns: titleSeedResult,
-  handler: async (ctx, args) => {
-    const thread = await ctx.db.get(args.threadId);
-    if (!thread) return null;
-    if (threadHasTitle(thread.title)) {
-      return { titled: true as const };
-    }
-    const rows = await ctx.db
-      .query("messages")
-      .withIndex("by_thread", (q) => q.eq("threadId", args.threadId))
-      .order("asc")
-      .take(20);
-    let userText: string | undefined;
-    let assistantText: string | undefined;
-    for (const m of rows) {
-      if (!userText && m.role === "user" && isUsableTitleSource(m.text)) {
-        userText = m.text;
-        continue;
-      }
-      if (
-        userText &&
-        !assistantText &&
-        m.role === "assistant" &&
-        isUsableTitleSource(m.text)
-      ) {
-        assistantText = m.text;
-        break;
-      }
-    }
-    if (!userText || !assistantText) return null;
-    return {
-      titled: false as const,
-      userText: userText.slice(0, 400),
-      assistantText: assistantText.slice(0, 400),
-    };
-  },
-});
-
-export const setTitleIfEmpty = internalMutation({
-  args: {
-    threadId: v.id("threads"),
-    title: v.string(),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, args) => {
-    const thread = await ctx.db.get(args.threadId);
-    if (!thread) return false;
-    if (threadHasTitle(thread.title)) return false;
-    const title = sanitizeThreadTitle(args.title);
-    if (!title) return false;
-    await ctx.db.patch(args.threadId, { title });
-    return true;
-  },
-});

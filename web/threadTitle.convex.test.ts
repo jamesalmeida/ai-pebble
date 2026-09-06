@@ -3,7 +3,7 @@
  * Run with: npx vitest run threadTitle.convex.test.ts
  */
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { api, internal } from "./convex/_generated/api";
 import schema from "./convex/schema";
 
@@ -81,13 +81,13 @@ test("setTitleIfEmpty writes once and listHistory returns it", async () => {
     text: "2 + 2 = 4",
   });
 
-  const first = await t.mutation(internal.threadTitle.setTitleIfEmpty, {
+  const first = await t.mutation(internal.deviceInternal.setTitleIfEmpty, {
     threadId,
     title: "adding two plus two",
   });
   expect(first).toBe(true);
 
-  const again = await t.mutation(internal.threadTitle.setTitleIfEmpty, {
+  const again = await t.mutation(internal.deviceInternal.setTitleIfEmpty, {
     threadId,
     title: "should not overwrite this",
   });
@@ -128,18 +128,18 @@ test("titleSeed uses first usable turn and reports titled", async () => {
     text: "Once there was a tiny t-rex.",
   });
 
-  const seed = await t.query(internal.threadTitle.titleSeed, { threadId });
+  const seed = await t.query(internal.deviceInternal.titleSeed, { threadId });
   expect(seed).toEqual({
     titled: false,
     userText: "tell me a dinosaur story",
     assistantText: "Once there was a tiny t-rex.",
   });
 
-  await t.mutation(internal.threadTitle.setTitleIfEmpty, {
+  await t.mutation(internal.deviceInternal.setTitleIfEmpty, {
     threadId,
     title: "Dinosaur Story Time",
   });
-  expect(await t.query(internal.threadTitle.titleSeed, { threadId })).toEqual({
+  expect(await t.query(internal.deviceInternal.titleSeed, { threadId })).toEqual({
     titled: true,
   });
 });
@@ -148,6 +148,7 @@ test("persistUtterTurn leaves title unset when generation fails soft", async () 
   const t = convexTest(schema, modules);
   const { ownerId, deviceId } = await seedOwnerAndThread(t);
 
+  vi.useFakeTimers();
   const threadId = await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId,
     wantNew: true,
@@ -155,9 +156,11 @@ test("persistUtterTurn leaves title unset when generation fails soft", async () 
     reply: "Once there was a tiny t-rex.",
     nameNote: null,
   });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
 
-  const before = await t.run(async (ctx) => ctx.db.get(threadId));
-  expect(before?.title).toBeUndefined();
+  const afterJob = await t.run(async (ctx) => ctx.db.get(threadId));
+  expect(afterJob?.title).toBeUndefined();
 
   const history = await t
     .withIdentity(identity(String(ownerId)))
@@ -171,6 +174,7 @@ test("persistUtterTurn does not overwrite an existing title", async () => {
   const t = convexTest(schema, modules);
   const { deviceId } = await seedOwnerAndThread(t);
 
+  vi.useFakeTimers();
   const threadId = await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId,
     wantNew: true,
@@ -178,12 +182,15 @@ test("persistUtterTurn does not overwrite an existing title", async () => {
     reply: "Once there was a tiny t-rex.",
     nameNote: null,
   });
-  const wrote = await t.mutation(internal.threadTitle.setTitleIfEmpty, {
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+  const wrote = await t.mutation(internal.deviceInternal.setTitleIfEmpty, {
     threadId,
     title: "Manual Parent Rename",
   });
   expect(wrote).toBe(true);
 
+  vi.useFakeTimers();
   await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId,
     wantNew: false,
@@ -191,6 +198,8 @@ test("persistUtterTurn does not overwrite an existing title", async () => {
     reply: "Rockets go very fast.",
     nameNote: null,
   });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
 
   const thread = await t.run(async (ctx) => ctx.db.get(threadId));
   expect(thread?.title).toBe("Manual Parent Rename");

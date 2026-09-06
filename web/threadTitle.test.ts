@@ -25,7 +25,9 @@ test("sanitize clips to six words and title-cases", () => {
     sanitizeThreadTitle("one two three four five six seven"),
     "One Two Three Four Five Six",
   );
-  assert.equal(sanitizeThreadTitle("one two three four five six").split(" ").length, TITLE_MAX_WORDS);
+  const six = sanitizeThreadTitle("one two three four five six");
+  assert.ok(six);
+  assert.equal(six.split(" ").length, TITLE_MAX_WORDS);
 });
 
 test("sanitize rejects short, empty, or unsafe titles", () => {

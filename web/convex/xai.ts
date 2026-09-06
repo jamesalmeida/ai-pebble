@@ -1189,13 +1189,13 @@ export const generateThreadTitle = internalAction({
   returns: v.null(),
   handler: async (ctx, args) => {
     try {
-      const seed = await ctx.runQuery(internal.threadTitle.titleSeed, {
+      const seed = await ctx.runQuery(internal.deviceInternal.titleSeed, {
         threadId: args.threadId,
       });
       if (!seed || seed.titled) return null;
       const raw = await suggestThreadTitle(seed.userText, seed.assistantText);
       if (!raw) return null;
-      await ctx.runMutation(internal.threadTitle.setTitleIfEmpty, {
+      await ctx.runMutation(internal.deviceInternal.setTitleIfEmpty, {
         threadId: args.threadId,
         title: raw,
       });
