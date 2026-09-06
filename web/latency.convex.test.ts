@@ -54,6 +54,7 @@ function latencyPost(
   init: {
     token?: string | null;
     headerMs?: string;
+    turnId?: string;
     body?: unknown;
     firmware?: string;
   },
@@ -64,6 +65,9 @@ function latencyPost(
   }
   if (init.headerMs !== undefined) {
     headers.set("X-Pebble-T-First-Audio", init.headerMs);
+  }
+  if (init.turnId !== undefined) {
+    headers.set("X-Pebble-Turn-Id", init.turnId);
   }
   if (init.firmware !== undefined) {
     headers.set("X-Pebble-Firmware", init.firmware);
@@ -308,4 +312,76 @@ test("POST /v1/latency is 204 no-op when the toggle is off or marks are missing"
     .withIdentity(identity(String(ownerId)))
     .query(api.latency.listRecent, { deviceId });
   expect(listed).toEqual([]);
+});
+
+test("recordSample stores optional turnId", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId, settingsId } = await seedOwnerDevice(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(settingsId, { responseTimer: true });
+  });
+
+  await t.mutation(internal.latency.recordSample, {
+    deviceId,
+    source: "server",
+    tFirstAudioMs: 2100,
+    turnId: "abcd1234ef567890",
+  });
+  await t.mutation(internal.latency.recordSample, {
+    deviceId,
+    source: "device",
+    tFirstAudioMs: 40_000,
+    turnId: "abcd1234ef567890",
+    firmwareVersion: 32,
+  });
+  await t.mutation(internal.latency.recordSample, {
+    deviceId,
+    source: "server",
+    tFirstAudioMs: 100,
+    turnId: "bad tid!",
+  });
+
+  const listed = await t
+    .withIdentity(identity(String(ownerId)))
+    .query(api.latency.listRecent, { deviceId });
+  expect(listed).toHaveLength(3);
+  expect(listed[0]?.turnId).toBeUndefined();
+  expect(listed[1]?.turnId).toBe("abcd1234ef567890");
+  expect(listed[1]?.source).toBe("device");
+  expect(listed[2]?.turnId).toBe("abcd1234ef567890");
+  expect(listed[2]?.source).toBe("server");
+});
+
+test("POST /v1/latency stores turnId from header or JSON", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId, settingsId } = await seedOwnerDevice(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(settingsId, { responseTimer: true });
+  });
+
+  const viaHeader = await latencyPost(t, {
+    headerMs: "910",
+    turnId: "headerTurnId12",
+  });
+  expect(viaHeader.status).toBe(204);
+
+  const viaBody = await latencyPost(t, {
+    body: { tFirstAudioMs: 842, turnId: "bodyTurnId1234" },
+  });
+  expect(viaBody.status).toBe(204);
+
+  const headerWins = await latencyPost(t, {
+    headerMs: "777",
+    turnId: "headerWinsTurn1",
+    body: { tFirstAudioMs: 1, turnId: "bodyLosesTurn12" },
+  });
+  expect(headerWins.status).toBe(204);
+
+  const listed = await t
+    .withIdentity(identity(String(ownerId)))
+    .query(api.latency.listRecent, { deviceId });
+  expect(listed).toHaveLength(3);
+  expect(listed[0]?.turnId).toBe("headerWinsTurn1");
+  expect(listed[1]?.turnId).toBe("bodyTurnId1234");
+  expect(listed[2]?.turnId).toBe("headerTurnId12");
 });

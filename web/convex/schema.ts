@@ -122,6 +122,7 @@ export default defineSchema({
   // #89 admin response-timer samples. Written only when settings.responseTimer
   // is on. Device source is POST /v1/latency (header and/or JSON tFirstAudioMs);
   // /v1/utter header is legacy. Server is Convex request-start → first AUDIO.
+  // Optional turnId joins device + server (META `tid` echo; opaque ≤32).
   // Optional unused stage fields are leftover.
   latencySamples: defineTable({
     deviceId: v.id("devices"),
@@ -132,6 +133,7 @@ export default defineSchema({
     tFirstDeltaMs: v.optional(v.number()),
     tRecordMs: v.optional(v.number()),
     firmwareVersion: v.optional(v.number()),
+    turnId: v.optional(v.string()),
   }).index("by_device", ["deviceId"]),
 
   // #66 optional parent-desk PIN. Per signed-in user, not per device.

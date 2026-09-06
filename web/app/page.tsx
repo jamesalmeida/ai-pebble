@@ -27,6 +27,7 @@ import {
   DEFAULT_QUIET_HOURS_START,
   browserTimeZone,
 } from "../convex/quietHours";
+import { pairLatencyTurns } from "../convex/latencyLib";
 import {
   DeskLock,
   DeskPinErrorBoundary,
@@ -867,15 +868,15 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show hold-to-talk → first I2S (what the kid hears). After
-              that I2S the device reports{" "}
-              <span className="font-mono text-zinc-400">POST /v1/latency</span>{" "}
-              (
-              <span className="font-mono text-zinc-400">
-                X-Pebble-T-First-Audio
-              </span>{" "}
-              or JSON <span className="font-mono text-zinc-400">tFirstAudioMs</span>
-              ). Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
+              puck can show hold-to-talk → first I2S (what the kid hears).
+              The Latency log pairs{" "}
+              <span className="text-zinc-400">Device (to ear)</span> (that
+              hold→ear mark from{" "}
+              <span className="font-mono text-zinc-400">POST /v1/latency</span>
+              ) with{" "}
+              <span className="text-zinc-400">Server (first-byte)</span>{" "}
+              (Convex request start → first AUDIO on the wire) on one card.
+              Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
               and never logs. Not a parent feature.
             </span>
           </span>
@@ -1457,64 +1458,75 @@ function formatLatencyMs(ms: number | undefined): string | null {
   return `${ms} ms`;
 }
 
-function latencyMarks(
-  row: {
-    tFirstAudioMs?: number;
-    tMetaMs?: number;
-  },
-): string {
-  const parts: string[] = [];
-  const first = formatLatencyMs(row.tFirstAudioMs);
-  if (first) parts.push(`first audio ${first}`);
-  const meta = formatLatencyMs(row.tMetaMs);
-  if (meta) parts.push(`META ${meta}`);
-  return parts.join(" · ") || "no marks";
+function latencySide(
+  label: string,
+  ms: number | undefined,
+): { label: string; value: string } {
+  return {
+    label,
+    value: formatLatencyMs(ms) ?? "—",
+  };
 }
 
 function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
   const samples = useQuery(api.latency.listRecent, { deviceId });
+  const turns = samples ? pairLatencyTurns(samples) : undefined;
 
   return (
     <section className="rounded-3xl border border-dashed border-zinc-700 p-5 lg:col-span-2">
       <div>
         <h2 className="text-lg font-medium">Latency log (admin)</h2>
         <p className="mt-1 text-xs text-zinc-500">
-          Debug samples for this pebble.{" "}
-          <span className="text-zinc-400">Device</span> is{" "}
+          One card per talk.{" "}
+          <span className="text-zinc-400">Device (to ear)</span> is{" "}
           <span className="font-mono">POST /v1/latency</span> after the first
-          successful I2S write (hold→ear;{" "}
-          <span className="font-mono">X-Pebble-T-First-Audio</span> /{" "}
-          <span className="font-mono">tFirstAudioMs</span>).{" "}
-          <span className="text-zinc-400">Server</span> is Convex request start
-          → first AUDIO frame scheduled — not puck-to-ear if Wi-Fi stalled
-          before play. Off the audio path — no poll.
+          successful I2S write (hold→ear).{" "}
+          <span className="text-zinc-400">Server (first-byte)</span> is Convex
+          request start → first AUDIO frame scheduled — not puck-to-ear if
+          Wi-Fi stalled before play. Incomplete means only one side landed.
+          Off the audio path — no poll.
         </p>
       </div>
-      {samples === undefined ? (
+      {turns === undefined ? (
         <p className="mt-4 text-sm text-zinc-500">Loading latency samples…</p>
-      ) : samples.length === 0 ? (
+      ) : turns.length === 0 ? (
         <p className="mt-4 text-sm text-zinc-500">
           No samples yet. Hold-to-talk once with the timer on.
         </p>
       ) : (
         <ul className="mt-4 flex flex-col gap-2">
-          {samples.map((row) => (
-            <li
-              key={row._id}
-              className="rounded-2xl bg-zinc-950/40 px-3 py-2 text-sm text-zinc-300"
-            >
-              <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-                {row.source === "device" ? "Device" : "Server"}
-                {row.firmwareVersion !== undefined
-                  ? ` · fw ${row.firmwareVersion}`
-                  : ""}{" "}
-                · {new Date(row.createdAt).toLocaleString()}
-              </p>
-              <p className="mt-0.5 font-mono text-xs text-zinc-200">
-                {latencyMarks(row)}
-              </p>
-            </li>
-          ))}
+          {turns.map((turn) => {
+            const server = latencySide("Server (first-byte)", turn.serverMs);
+            const device = latencySide("Device (to ear)", turn.deviceMs);
+            return (
+              <li
+                key={turn.key}
+                className="rounded-2xl bg-zinc-950/40 px-3 py-2 text-sm text-zinc-300"
+              >
+                <p className="text-[11px] tracking-wide text-zinc-500">
+                  {turn.complete ? "Turn" : "Incomplete"}
+                  {turn.firmwareVersion !== undefined
+                    ? ` · fw ${turn.firmwareVersion}`
+                    : ""}{" "}
+                  · {new Date(turn.createdAt).toLocaleString()}
+                </p>
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="text-[11px] text-zinc-500">{server.label}</p>
+                    <p className="font-mono text-xs text-zinc-200">
+                      {server.value}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-zinc-500">{device.label}</p>
+                    <p className="font-mono text-xs text-zinc-200">
+                      {device.value}
+                    </p>
+                  </div>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
