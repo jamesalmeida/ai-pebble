@@ -14,6 +14,7 @@ export default defineConfig({
       "history.convex.test.ts",
       "favorites.convex.test.ts",
       "deskPin.convex.test.ts",
+      "latency.convex.test.ts",
     ],
     server: {
       deps: {
