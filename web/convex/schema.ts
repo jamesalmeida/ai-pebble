@@ -24,12 +24,20 @@ export default defineSchema({
     quietHoursEnd: v.optional(v.string()),
   }).index("by_device", ["deviceId"]),
 
+  threads: defineTable({
+    deviceId: v.id("devices"),
+    startedAt: v.number(),
+  }).index("by_device", ["deviceId"]),
+
   messages: defineTable({
     deviceId: v.id("devices"),
+    threadId: v.optional(v.id("threads")),
     role: v.union(v.literal("user"), v.literal("assistant")),
     text: v.string(),
     createdAt: v.number(),
-  }).index("by_device", ["deviceId"]),
+  })
+    .index("by_device", ["deviceId"])
+    .index("by_thread", ["threadId"]),
 
   // Singleton-ish: publish replaces prior rows. Pebble OTA reads latest.
   firmware: defineTable({

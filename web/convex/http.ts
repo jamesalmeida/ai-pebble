@@ -45,9 +45,20 @@ http.route({
       return new Response("empty audio", { status: 400 });
     }
 
-    const history = await ctx.runQuery(internal.deviceInternal.recentMessages, {
-      deviceId: found.device._id,
-    });
+    const threadHeader = (request.headers.get("X-Thread") ?? "continue")
+      .trim()
+      .toLowerCase();
+    const wantNew = threadHeader === "new";
+    const openId = wantNew
+      ? null
+      : await ctx.runQuery(internal.deviceInternal.openThreadId, {
+          deviceId: found.device._id,
+        });
+    const history = openId
+      ? await ctx.runQuery(internal.deviceInternal.recentInThread, {
+          threadId: openId,
+        })
+      : [];
     const child = found.settings.childName.trim();
     const systemPrompt = child
       ? `${found.settings.systemPrompt}\nThe child's name is ${child}.`
@@ -108,13 +119,22 @@ http.route({
       }
     }
 
+    const threadId = await ctx.runMutation(
+      internal.deviceInternal.resolveThread,
+      {
+        deviceId: found.device._id,
+        wantNew,
+      },
+    );
     await ctx.runMutation(internal.deviceInternal.appendMessage, {
       deviceId: found.device._id,
+      threadId,
       role: "user",
       text: userText,
     });
     await ctx.runMutation(internal.deviceInternal.appendMessage, {
       deviceId: found.device._id,
+      threadId,
       role: "assistant",
       text: reply,
     });

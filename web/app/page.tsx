@@ -111,7 +111,7 @@ export default function Home() {
 
 function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
-  const messages = useQuery(api.messages.listForDevice, { deviceId });
+  const history = useQuery(api.messages.listHistory, { deviceId });
   const update = useMutation(api.settings.update);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -258,28 +258,73 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
 
       <section className="rounded-3xl border border-zinc-800 p-5">
         <h2 className="text-lg font-medium">History</h2>
-        <ol className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
-          {messages?.map((m) => (
-            <li
-              key={m._id}
-              className={`rounded-2xl px-3 py-2 text-sm ${
-                m.role === "user"
-                  ? "bg-zinc-900 text-zinc-200"
-                  : "bg-amber-300/10 text-amber-50"
-              }`}
+        <div className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
+          {history?.threads.map((thread, i) => (
+            <details
+              key={thread._id}
+              open={i === 0}
+              className="rounded-2xl border border-zinc-800 bg-zinc-950/40"
             >
-              <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-                {m.role === "user" ? "Kid" : "Grok"} ·{" "}
-                {new Date(m.createdAt).toLocaleString()}
-              </p>
-              <p className="mt-1 whitespace-pre-wrap">{m.text}</p>
-            </li>
+              <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-amber-100 marker:content-none [&::-webkit-details-marker]:hidden">
+                {new Date(thread.startedAt).toLocaleString(undefined, {
+                  weekday: "short",
+                  month: "short",
+                  day: "numeric",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}
+              </summary>
+              <ol className="flex flex-col gap-2 px-3 pb-3">
+                {thread.messages.map((m) => (
+                  <HistoryLine key={m._id} role={m.role} text={m.text} at={m.createdAt} />
+                ))}
+              </ol>
+            </details>
           ))}
-          {messages?.length === 0 ? (
+          {history?.earlier.length ? (
+            <details className="rounded-2xl border border-zinc-800 bg-zinc-950/40">
+              <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-zinc-400 marker:content-none [&::-webkit-details-marker]:hidden">
+                Earlier
+              </summary>
+              <ol className="flex flex-col gap-2 px-3 pb-3">
+                {history.earlier.map((m) => (
+                  <HistoryLine key={m._id} role={m.role} text={m.text} at={m.createdAt} />
+                ))}
+              </ol>
+            </details>
+          ) : null}
+          {history &&
+          history.threads.length === 0 &&
+          history.earlier.length === 0 ? (
             <p className="text-zinc-500">No questions yet.</p>
           ) : null}
-        </ol>
+        </div>
       </section>
     </div>
+  );
+}
+
+function HistoryLine({
+  role,
+  text,
+  at,
+}: {
+  role: "user" | "assistant";
+  text: string;
+  at: number;
+}) {
+  return (
+    <li
+      className={`rounded-2xl px-3 py-2 text-sm ${
+        role === "user"
+          ? "bg-zinc-900 text-zinc-200"
+          : "bg-amber-300/10 text-amber-50"
+      }`}
+    >
+      <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+        {role === "user" ? "Kid" : "Grok"} · {new Date(at).toLocaleString()}
+      </p>
+      <p className="mt-1 whitespace-pre-wrap">{text}</p>
+    </li>
   );
 }

@@ -953,7 +953,8 @@ bool initAudio() {
   return true;
 }
 
-bool postUtterance(const uint8_t *wav, size_t len, uint8_t **out, size_t *outLen) {
+bool postUtterance(const uint8_t *wav, size_t len, uint8_t **out, size_t *outLen,
+                   bool newThread) {
   WiFiClientSecure client;
   client.setInsecure();
   HTTPClient http;
@@ -963,6 +964,7 @@ bool postUtterance(const uint8_t *wav, size_t len, uint8_t **out, size_t *outLen
   http.collectHeaders(keys, 2);
   http.addHeader("Authorization", String("Bearer ") + gToken);
   http.addHeader("Content-Type", "audio/wav");
+  http.addHeader("X-Thread", newThread ? "new" : "continue");
   http.setTimeout(60000);
   int code = http.POST(const_cast<uint8_t *>(wav), len);
   if (code != 200) {
@@ -1064,6 +1066,7 @@ void loop() {
     return;
   }
 
+  const bool newThread = (gScreen == Screen::Idle);
   startOrb(OrbMode::Listening);
   size_t samples = 0;
   uint8_t chunk[1024];
@@ -1097,7 +1100,7 @@ void loop() {
 
   uint8_t *reply = nullptr;
   size_t replyLen = 0;
-  bool ok = postUtterance(wav, 44 + dataBytes, &reply, &replyLen);
+  bool ok = postUtterance(wav, 44 + dataBytes, &reply, &replyLen, newThread);
   free(wav);
   stopOrb();
   if (!ok || !reply) {
