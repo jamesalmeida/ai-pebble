@@ -34,6 +34,10 @@ Convex agent skills for common tasks can be installed by running
 
 iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) because the default Next viewport allows scale > 1 and inputs under 16px trigger auto-zoom that can stick. Root `viewport` now locks `maximumScale: 1` / `userScalable: false` and sets `viewportFit: "cover"`. `.desk-gutter` is 32px plus `env(safe-area-inset-*)`. Text inputs / select / textarea are `text-base` (16px) with `min-h-11` tap targets. Do not ship a `<16px` form control. Firmware unchanged.
 
+## Parent desk / quiet hours (#54)
+
+Optional per-device daily bedtime window. `settings.quietHoursEnabled` + `quietHoursStart` / `quietHoursEnd` (`HH:MM` 24h wall-clock) + `quietHoursTimeZone` (IANA, e.g. `America/Los_Angeles`). Desk shows local time pickers; times are stored as `HH:MM` in that zone (not UTC minutes). DST is the zone’s. One window; start later than end wraps midnight. `/v1/utter` 423 `quiet hours` **before** WAV / STT / TTS when now is inside the window — same settings row already loaded for pause, no extra query, no device heartbeat. Does not write `paused`. Manual pause still 423 `device paused` first. Firmware on-glass chrome later.
+
 ## Parent desk / brightness + volume (#58)
 
 Optional `settings.brightness` (10–100, default **70**) and `settings.volume` (0–100, default **80**) — same ranges as firmware NVS `brt` / `vol`. Parent Save clamps (`deviceLevels.ts`). Desk Settings: stepped sliders with −/+ (step 10, ≥16px). The next `/v1/utter` META JSON includes `brt` and `vol` (ints) from the settings row **already loaded** for that request — no extra Convex query, no device heartbeat, no poll loop. Hardware applies META `brt`/`vol` → NVS at **utter start (before first AUDIO)** — not after END, not a poll. Unset → META defaults 70/80.

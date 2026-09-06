@@ -12,6 +12,7 @@ import {
 import { assistantNameInstruction } from "./assistantName";
 import { childNameInstruction } from "./childName";
 import { memoryFactsInstruction } from "./memory";
+import { QUIET_HOURS_423_BODY, utterRefuseReason } from "./quietHours";
 import {
   FRAME,
   UTTER_STREAM_CONTENT_TYPE,
@@ -54,8 +55,14 @@ http.route({
     if (!found?.device || !found.settings) {
       return new Response("unknown device", { status: 401 });
     }
-    if (found.settings.paused) {
+    // Pause and quiet hours refuse before reading WAV / STT / TTS.
+    // Arithmetic only — no extra query. Allowed turns are unchanged.
+    const refuse = utterRefuseReason(found.settings, Date.now());
+    if (refuse === "paused") {
       return new Response("device paused", { status: 423 });
+    }
+    if (refuse === "quiet") {
+      return new Response(QUIET_HOURS_423_BODY, { status: 423 });
     }
 
     const wav = await request.arrayBuffer();
