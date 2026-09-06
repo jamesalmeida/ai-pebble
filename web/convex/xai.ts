@@ -1118,6 +1118,8 @@ export const voiceTurnStream = internalAction({
           }
         : {}),
     });
+    // Thread title (#38) is scheduled from persistUtterTurn after this History
+    // write — never before AUDIO / karaoke.
 
     await sink.end({ reply, transcript: userText });
     await ctx.runMutation(internal.utterStreamStore.finish, {
@@ -1131,5 +1133,75 @@ export const voiceTurnStream = internalAction({
       nameNote: state.nameNote,
       flag,
     };
+  },
+});
+
+const TITLE_TIMEOUT_MS = 8_000;
+const TITLE_MAX_TOKENS = 24;
+
+async function suggestThreadTitle(
+  userText: string,
+  assistantText: string,
+): Promise<string | null> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), TITLE_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${XAI}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey()}`,
+        "Content-Type": "application/json",
+      },
+      signal: ac.signal,
+      body: JSON.stringify({
+        model: "grok-4-fast-non-reasoning",
+        messages: [
+          {
+            role: "system",
+            content:
+              "Write a 3 to 6 word History title for a parent of a young child. Return only those words. No quotes. No punctuation. Kid-safe and boring. No names, addresses, health, passwords, or secrets. Topic only.",
+          },
+          {
+            role: "user",
+            content: `Child: ${userText}\nFriend: ${assistantText}`,
+          },
+        ],
+        max_tokens: TITLE_MAX_TOKENS,
+        temperature: 0.2,
+      }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = json.choices?.[0]?.message?.content?.trim();
+    return text || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** After History write only. Fail soft — leave threads.title unset. */
+export const generateThreadTitle = internalAction({
+  args: { threadId: v.id("threads") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    try {
+      const seed = await ctx.runQuery(internal.threadTitle.titleSeed, {
+        threadId: args.threadId,
+      });
+      if (!seed || seed.titled) return null;
+      const raw = await suggestThreadTitle(seed.userText, seed.assistantText);
+      if (!raw) return null;
+      await ctx.runMutation(internal.threadTitle.setTitleIfEmpty, {
+        threadId: args.threadId,
+        title: raw,
+      });
+    } catch (err) {
+      console.error("thread title failed", err);
+    }
+    return null;
   },
 });

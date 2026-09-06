@@ -21,6 +21,7 @@ import type * as memories from "../memories.js";
 import type * as memory from "../memory.js";
 import type * as messages from "../messages.js";
 import type * as settings from "../settings.js";
+import type * as threadTitle from "../threadTitle.js";
 import type * as utterStream from "../utterStream.js";
 import type * as utterStreamStore from "../utterStreamStore.js";
 import type * as xai from "../xai.js";
@@ -45,6 +46,7 @@ declare const fullApi: ApiFromModules<{
   memory: typeof memory;
   messages: typeof messages;
   settings: typeof settings;
+  threadTitle: typeof threadTitle;
   utterStream: typeof utterStream;
   utterStreamStore: typeof utterStreamStore;
   xai: typeof xai;

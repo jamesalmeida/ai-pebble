@@ -1,8 +1,10 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
 import { validateRememberFact } from "./memory";
+import { threadHasTitle } from "./threadTitle";
 
 export const getByTokenHash = internalQuery({
   args: { tokenHash: v.string() },
@@ -175,6 +177,13 @@ export const persistUtterTurn = internalMutation({
       createdAt,
       ...flagFields,
     });
+    const thread = await ctx.db.get(threadId);
+    // After History write only — never before AUDIO. Failures leave title unset.
+    if (thread && !threadHasTitle(thread.title)) {
+      await ctx.scheduler.runAfter(0, internal.xai.generateThreadTitle, {
+        threadId,
+      });
+    }
     return threadId;
   },
 });

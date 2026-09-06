@@ -88,6 +88,7 @@ export const listHistory = query({
       v.object({
         _id: v.id("threads"),
         startedAt: v.number(),
+        title: v.optional(v.string()),
         flagged: v.boolean(),
         messages: v.array(historyMessage),
       }),
@@ -116,6 +117,7 @@ export const listHistory = query({
       threads.push({
         _id: thread._id,
         startedAt: thread.startedAt,
+        title: thread.title,
         flagged: msgs.some((m) => m.flagged === true),
         messages: msgs.map(toHistoryMessage),
       });

@@ -568,18 +568,11 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
               }`}
             >
               <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-amber-100 marker:content-none [&::-webkit-details-marker]:hidden">
-                {new Date(thread.startedAt).toLocaleString(undefined, {
-                  weekday: "short",
-                  month: "short",
-                  day: "numeric",
-                  hour: "numeric",
-                  minute: "2-digit",
-                })}
-                {thread.flagged ? (
-                  <span className="ml-2 text-xs font-medium uppercase tracking-wide text-rose-300">
-                    Flagged
-                  </span>
-                ) : null}
+                <ThreadHistoryLabel
+                  title={thread.title}
+                  startedAt={thread.startedAt}
+                  flagged={thread.flagged}
+                />
               </summary>
               <ol className="flex flex-col gap-2 px-3 pb-3">
                 {thread.messages.map((m) => (
@@ -762,6 +755,50 @@ function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {
         </p>
       ) : null}
     </section>
+  );
+}
+
+function formatThreadWhen(startedAt: number): string {
+  return new Date(startedAt).toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function ThreadHistoryLabel({
+  title,
+  startedAt,
+  flagged,
+}: {
+  title?: string;
+  startedAt: number;
+  flagged: boolean;
+}) {
+  const when = formatThreadWhen(startedAt);
+  const flag = flagged ? (
+    <span className="ml-2 text-xs font-medium uppercase tracking-wide text-rose-300">
+      Flagged
+    </span>
+  ) : null;
+  if (!title?.trim()) {
+    return (
+      <>
+        {when}
+        {flag}
+      </>
+    );
+  }
+  return (
+    <span className="flex flex-col items-start gap-0.5">
+      <span>
+        {title.trim()}
+        {flag}
+      </span>
+      <span className="text-xs font-normal text-zinc-400">{when}</span>
+    </span>
   );
 }
 
