@@ -111,7 +111,8 @@ http.route({
 });
 
 const STREAM_POLL_MS = 20;
-const STREAM_TIMEOUT_MS = 40_000;
+/** Must outlast a ~60 s streamed story plus S2S setup (VOICE_TIMEOUT_MS is 75 s). */
+const STREAM_TIMEOUT_MS = 90_000;
 const STREAM_TAKE = 32;
 
 async function takeUtterBatch(

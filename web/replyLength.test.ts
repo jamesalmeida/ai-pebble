@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  DEFAULT_SYSTEM_PROMPT,
+  REPLY_LENGTH_GUIDANCE,
+  VOICE_CRITICAL_LENGTH,
+  VOICE_NUMERAL_DIGITS,
+  VOICE_STYLE_RULES,
+} from "./convex/lib.ts";
+
+test("default system prompt allows a requested story past 1–2 sentences", () => {
+  assert.match(DEFAULT_SYSTEM_PROMPT, /story/i);
+  assert.match(DEFAULT_SYSTEM_PROMPT, /minute/i);
+  assert.doesNotMatch(DEFAULT_SYSTEM_PROMPT, /under four sentences/);
+  assert.doesNotMatch(DEFAULT_SYSTEM_PROMPT, /1–2 short sentences/);
+  assert.match(REPLY_LENGTH_GUIDANCE, /kid-safe/);
+  assert.match(REPLY_LENGTH_GUIDANCE, /spoken-word/);
+});
+
+test("voice style no longer forces a few-second 1–2 sentence cap", () => {
+  assert.match(VOICE_STYLE_RULES, /Spoken word only/);
+  assert.match(VOICE_STYLE_RULES, /story/i);
+  assert.match(VOICE_STYLE_RULES, /minute/i);
+  assert.doesNotMatch(VOICE_STYLE_RULES, /1–2 short sentences/);
+  assert.doesNotMatch(VOICE_CRITICAL_LENGTH, /few seconds/);
+  assert.match(VOICE_CRITICAL_LENGTH, /minute/);
+});
+
+test("voice and default prompts ask for digit numerals, not spelled-out numbers", () => {
+  assert.match(VOICE_NUMERAL_DIGITS, /digits/);
+  assert.match(VOICE_NUMERAL_DIGITS, /5, 20/);
+  assert.match(VOICE_NUMERAL_DIGITS, /not spelled-out words/);
+  assert.match(VOICE_STYLE_RULES, /Write numbers as digits/);
+  assert.match(DEFAULT_SYSTEM_PROMPT, /Write numbers as digits/);
+});

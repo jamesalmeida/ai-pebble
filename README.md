@@ -94,6 +94,8 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 
 **Streaming utter (#21):** product path is framed PCM (`application/x-pebble-utter-v1`) plus `X-Pebble-Mute: 1` to skip TTS / `AUDIO`. `X-Pebble-Stream: 1` is a soft landing flag — one puck, no long-term dual client. Omit the header and Convex still runs the same turn, then wraps it as a full WAV + `X-Transcript` / `X-Reply`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.
 
+**Longer replies (#1, Convex/web):** the voice friend can tell a short story when asked (not stuck at 1–2 sentences). Numbers in the reply are written as digits (`5`, `20`) so on-device karaoke stays simple. Streamed speech is soft-capped at about **60 seconds**. A full assembled WAV (legacy wrap / Convex `v.bytes()`) stays under about **30 seconds / 1 MB** and is truncated instead of failing. Swipe-to-scroll and the on-screen repeat arrow are firmware — Hardware’s track.
+
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
 ```bash
