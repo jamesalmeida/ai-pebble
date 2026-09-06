@@ -11,16 +11,18 @@ import { internal } from "./_generated/api";
 export const replay = action({
   args: { messageId: v.id("messages") },
   returns: v.bytes(),
-  handler: async (ctx, args) => {
-    const source = await ctx.runQuery(internal.favorites.replaySource, {
-      messageId: args.messageId,
-    });
+  handler: async (ctx, args): Promise<ArrayBuffer> => {
+    const source: { text: string; voiceId: string } | null =
+      await ctx.runQuery(internal.favorites.replaySource, {
+        messageId: args.messageId,
+      });
     if (!source) {
       throw new Error("Message not found");
     }
-    return await ctx.runAction(internal.xai.speak, {
+    const wav: ArrayBuffer = await ctx.runAction(internal.xai.speak, {
       text: source.text,
       voiceId: source.voiceId,
     });
+    return wav;
   },
 });

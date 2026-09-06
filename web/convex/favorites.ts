@@ -48,9 +48,12 @@ export const listFavorites = query({
     const assistant = rows
       .filter((m) => m.role === "assistant")
       .slice()
-      .sort(
-        (a, b) => (b.favoritedAt ?? b.createdAt) - (a.favoritedAt ?? a.createdAt),
-      );
+      .sort((a, b) => {
+        const byStar =
+          (b.favoritedAt ?? b.createdAt) - (a.favoritedAt ?? a.createdAt);
+        if (byStar !== 0) return byStar;
+        return b.createdAt - a.createdAt;
+      });
     const favorites = [];
     for (const m of assistant) {
       let threadTitle: string | undefined;
