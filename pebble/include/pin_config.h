@@ -1,6 +1,13 @@
 #pragma once
 
+#ifndef XPOWERS_CHIP_AXP2101
 #define XPOWERS_CHIP_AXP2101
+#endif
+
+// AXP2101 sits on this I2C bus (SDA 15 / SCL 14). The 1.75C schematic
+// labels AXP_IRQ at the PMU (chip pin 38) but does not route it to a
+// usable ESP32 GPIO — GPIO26–35 are OPI PSRAM. Poll INTSTS over I2C.
+// Do not digitalRead PWR; it is the AXP PEK, not a second BOOT_PIN.
 
 #define LCD_SDIO0 4
 #define LCD_SDIO1 5

@@ -18,11 +18,11 @@ Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VE
 
 ## Handoff (2026-09-06)
 
-On-device firmware is **5** (`-DFW_VERSION=5` in `pebble/platformio.ini`), published to Convex, verified via OTA (power-cycle, no USB). `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Git `main` @ `462918d` plus this docs commit.
+On-device firmware is still **5** until this change is USB-flashed or OTA’d. Tree is **6** (`-DFW_VERSION=6` in `pebble/platformio.ini`). `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Git `main` @ `68c6083` plus #9.
 
 | Closed | Open (suggested next) |
 | --- | --- |
-| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1 | **#13 child-name** (this change: parent empty Save + speech set/clear + History notes). Then **#9 PWR tap settings** (same NVS `rot`; AXP2101 — do not mix with unrelated gfx). Then #1 scroll+repeat, #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. #11 v1.1 web Wi-Fi manager still later. |
+| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1, #13 child-name, **#9 PWR tap settings** (v1 placeholder; rotate row is display-only) | **#1 scroll+repeat**. Then #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. PWR settings follow-ups: make rotate write NVS `rot`, Wi-Fi list, brightness. #11 v1.1 web Wi-Fi manager still later. |
 
 Serial (app alive, DTR/RTS off; open may still USB-reset): `VER`, `OTA` / `OTA FORCE`, `ROT` / `ROT 0-3`, `P`/`W`/`WDEL`. Provision/flash: `/tmp/espvenv/bin/python` (pyserial). Build: `/tmp/piovenv/bin/pio`.
 
@@ -52,7 +52,7 @@ This is the **C** (aluminum case) board, not the open 1.75 or 1.75-B. Listing ma
 
 **Pins (C variant — not the non-C 1.75):** QSPI D0–D3 = 4,5,6,7; CLK 38; CS 12; LCD RST **1**; I2C 15/14; touch INT 11 RST **2**; I2S BCLK 9, LRCK 45, DIN 10, MCLK 16, DOUT 8. See `pebble/include/pin_config.h`.
 
-**BOOT (GPIO0)** = PTT + tap. Arduino-ESP32 already defines `BOOT_PIN`; do not redeclare it. **PWR** = AXP2101 on/off (long hold can shut down).
+**BOOT (GPIO0)** = PTT + tap. Arduino-ESP32 already defines `BOOT_PIN`; do not redeclare it. **PWR** = AXP2101 PEK: short tap opens/closes the settings pane; long hold (~4 s, chip default) is hardware power-off. Not a GPIO — see **PWR / AXP2101** below.
 
 ## USB / serial (this machine)
 
@@ -99,8 +99,8 @@ platform = https://github.com/pioarduino/platform-espressif32/releases/download/
 - PIO CLI: `/tmp/piovenv/bin/pio`. Packages in `~/.platformio`.
 - Drivers under `pebble/lib/` are copies of Waveshare 1.75C Arduino examples.
 - CO5300 QSPI: every update window x, y, w, h must be **even** or the panel tears/shifts. Do not `fillCircle()` (odd scanlines). `fillScreen` on 466×466 is even; the round glass already clips. Center text on even coordinates.
-- **Rotation:** CO5300 MADCTL has MX/MY only (0°/180°/mirrors) — **no 90° hardware**. Faces draw into a PSRAM `Arduino_Canvas` and `flush()` a 466×466 even blit. NVS `rot` is 0–3 (0/90/180/270° clockwise). **Default 1 (90° CW)** so BOOT/PWR sit at the top when the reply is upright. Serial `ROT` cycles, `ROT n` sets; later PWR settings (#9) should write the same key. USB-C stays on the rim; only the picture rotates. Touch (#1) must use the same `gRot`.
-- Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle (next hold is a **new** thread); tap from idle restores that reply (next hold **continues**); hold from either records. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1. **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
+- **Rotation:** CO5300 MADCTL has MX/MY only (0°/180°/mirrors) — **no 90° hardware**. Faces draw into a PSRAM `Arduino_Canvas` and `flush()` a 466×466 even blit. NVS `rot` is 0–3 (0/90/180/270° clockwise). **Default 1 (90° CW)** so BOOT/PWR sit at the top when the reply is upright. Serial `ROT` cycles, `ROT n` sets. Settings v1 (#9) **shows** the current degrees only — it does not write `rot` yet. USB-C stays on the rim; only the picture rotates. Touch (#1) must use the same `gRot`.
+- Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle (next hold is a **new** thread); tap from idle restores that reply (next hold **continues**); hold from either records. **PWR short** from idle or last-reply → settings placeholder (title + even `fillRect` rows: back, wifi, rotate, fw); PWR short again returns to that face. Stop the orb before drawing settings. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1. **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
 - WAV is 16 kHz 16-bit mono. xAI TTS WAV sometimes has a bogus `data` size (`0x7FFFFFFF`); Convex `pcmFromWav` clamps to file length. Pebble-recorded WAVs are a normal 44-byte header.
 
 **Provisioning:** never paste onto the round screen. After a blank-NVS flash the pebble shows `usb`.
@@ -145,6 +145,21 @@ Pebble checks Convex on boot if the published `version` > `FW_VERSION` (`-DFW_VE
 
 First OTA-capable image still needs **one USB flash**. After that, prefer OTA. Keep this USB section; do not delete `flash-pebble.py`.
 
+## PWR / AXP2101 (#9)
+
+PWR is the AXP2101 power key (PEK), **not** `digitalRead` like BOOT/GPIO0.
+
+- **Short tap:** while idle or showing the last reply, stop the orb and show a full-screen settings placeholder (even `fillRect` rows). Tap again (or the Back row, same key) returns to that face. Rows are labels only in v1: connected/saved Wi-Fi SSID, current `rot` in degrees, `FW_VERSION`.
+- **Long hold:** leave the chip default (~4 s) power-off. Do not call `disableLongPressShutdown()` or change `setPowerKeyPressOffTime`.
+- **During listen / think / HTTP:** ignore. `discardPwrEvents()` clears INTSTS so a bump mid-turn does not open settings afterward.
+- **BOOT** tap/hold is unchanged. Settings is an overlay: BOOT uses the face underneath (idle = new thread, reply = continue).
+
+**How the key is read:** after `Wire.begin(IIC_SDA, IIC_SCL)` (15/14), `XPowersPMU::begin` on `AXP2101_SLAVE_ADDRESS` (`lewisxhe/XPowersLib`). Enable `XPOWERS_AXP2101_PKEY_SHORT_IRQ`. The main loop polls `getIrqStatus()` / `isPekeyShortPressIrq()` and `clearIrqStatus()`. I2C is shared with ES7210/ES8311/touch — PMU init is right after `Wire.begin`, before the codecs. Do not attach a GPIO ISR: the 1.75**C** schematic labels `AXP_IRQ` at the PMU (chip pin 38) but does **not** route it to a usable ESP32 GPIO (GPIO26–35 are OPI PSRAM). Waveshare’s 1.75C `pin_config.h` has no PMU IRQ pin.
+
+Do not touch charger settings unless you cap constant current at **200 mA** (`XPOWERS_AXP2101_CHG_CUR_200MA`). v1 does not change the charger or rails.
+
+Flash/test: `/tmp/piovenv/bin/pio run -e esp32s3_175c` then `scripts/flash-pebble.py` (not `pio upload`). After boot, short-tap PWR from the bead ring and from a last reply. Long-hold still powers off. Serial `VER` prints `fw 6`.
+
 ## Web / Convex
 
 - App: `web/` Next.js. Local: `localhost:3000`. Hosted: **https://grok-pebble.vercel.app** — Vercel team **GSV** (`team_gp1cUmGzNlWDjibIfMYzNqkJ` / slug `gsv-2`), project **grok-pebble** (`prj_2miLBZZYPg2CEs83w4LWiRxQmuQR`), GitHub `jamesalmeida/grok-pebble`, **root directory `web/`**. Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`. The pebble does **not** go through Vercel — it still POSTs to `*.convex.site`. Vercel SSO is on for non-custom domains except production aliases that already serve the Convex sign-in page.
@@ -170,7 +185,7 @@ First OTA-capable image still needs **one USB flash**. After that, prefer OTA. K
 - OTA a bin without HMAC + SHA256 (do not treat `setInsecure()` as the firmware check).
 - Drop USB ROM recovery once OTA exists. ROM still cannot paint.
 - Put `XAI_API_KEY`, Wi-Fi password, `DEVICE_TOKEN`, `FIRMWARE_HMAC_KEY`, or `FIRMWARE_PUBLISH_SECRET` in git.
-- Use PWR as hold-to-talk.
+- Use PWR as hold-to-talk (short tap is settings; long hold stays AXP power-off).
 - Commit `web/.env.local` or `pebble/secrets.h`.
 - Keep retrying flash in a process that already hit EPROTO — kill, chmod, `--from-addr`.
 - Assume GitHub `gh` or serial access without checking (`gh auth status`, `ls /dev/ttyACM*`, `test -w` that port).
