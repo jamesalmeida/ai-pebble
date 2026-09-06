@@ -303,6 +303,18 @@ static bool gSleepVbusEdge = false;
 // begins the MRU join (non-blocking). Prefer leaving STA up.
 static bool gWifiSleeping = false;
 
+// #61 tap-to-wake. CST9217 INT (TP_INT / GPIO 11) is a light-sleep
+// GPIO source. A pre-sleep finger must lift before a new tap counts
+// (idle auto-sleep while the puck is in a hand). INT already LOW is
+// not armed as a wake source, so a stuck line cannot busy-wake.
+static bool gSleepTouchNeedUp = false;
+static bool gSleepIntLive = false;
+static uint32_t gSleepTouchArmAt = 0;
+static uint32_t gSleepTouchPollAt = 0;
+static const uint32_t kTouchWakeArmMs = 400;
+static const uint32_t kTouchWakeHoldMs = 100;
+static const uint32_t kTouchWakePollMs = 400;
+
 static void sleepWifiOff() {
   if (WiFi.getMode() == WIFI_OFF) {
     gWifiSleeping = false;
@@ -460,6 +472,7 @@ static void showLastReply();
 static void goIdle();
 static void resetSettingsTouch();
 static void waitBootReleased();
+static bool readRawTouch(int16_t *nx, int16_t *ny);
 static void drawFwPane();
 static void checkFwUpdate();
 static void confirmFwOta();
@@ -971,6 +984,9 @@ static void handlePwrAct(PwrAct act);
 
 static bool initTouch() {
   // Waveshare 1.75C Arduino: SensorLib CST9217 on the shared I2C bus.
+  // INT is open-drain; pull-up so light-sleep GPIO-wake (#61) sees HIGH
+  // when the glass is idle.
+  pinMode(TP_INT, INPUT_PULLUP);
   gTouch.setPins(TP_RST, TP_INT);
   if (!gTouch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL)) {
     Serial.println("CST9217 missing");
@@ -1118,15 +1134,22 @@ static void applySleepFace(bool force) {
 // sleep (that would reboot every timer tick and drop PSRAM keep). Light
 // sleep gates the CPU; INTSTS latches until the next I2C read. ~200 ms
 // is plenty for a power key and keeps the board cool vs the old 50 Hz
-// busy-poll. BOOT (GPIO0) also GPIO-wakes so BOOT+PWR is not a tick late;
-// BOOT-only still does not raise the UI (pollPwrEvent sees no PEK short).
+// busy-poll. BOOT (GPIO0) GPIO-wakes so BOOT+PWR is not a tick late.
+// #61 — short BOOT (no PEK) and CST9217 INT (GPIO 11) also GPIO-wake
+// and raise the previous face. Awake / asleep BOOT+PWR is still settings.
 static const uint64_t kSleepPollUs = 200000;
 
 static void armSleepWake() {
   pinMode(BOOT_PIN, INPUT_PULLUP);
+  pinMode(TP_INT, INPUT_PULLUP);
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
   esp_sleep_enable_timer_wakeup(kSleepPollUs);
   gpio_wakeup_enable((gpio_num_t)BOOT_PIN, GPIO_INTR_LOW_LEVEL);
+  // Skip INT wake while a pre-sleep finger is still down, or if INT is
+  // already LOW — either would busy-wake every call.
+  if (gTouchOk && !gSleepTouchNeedUp && digitalRead(TP_INT) != LOW) {
+    gpio_wakeup_enable((gpio_num_t)TP_INT, GPIO_INTR_LOW_LEVEL);
+  }
   esp_sleep_enable_gpio_wakeup();
 }
 
@@ -1142,7 +1165,9 @@ static void sleepCpuUntilEvent() {
     err = esp_light_sleep_start();
   }
   gpio_wakeup_disable((gpio_num_t)BOOT_PIN);
+  gpio_wakeup_disable((gpio_num_t)TP_INT);
   pinMode(BOOT_PIN, INPUT_PULLUP);
+  pinMode(TP_INT, INPUT_PULLUP);
   // I2C is shared; a gated bus after light sleep would miss the next PEK.
   Wire.begin(IIC_SDA, IIC_SCL);
   if (err != ESP_OK) delay(50);
@@ -1154,9 +1179,99 @@ static void pollSleepChrome() {
   applySleepFace(true);
 }
 
+// #61 — short BOOT while asleep wakes the previous face (same as PWR
+// wake). Wait TAP_MS / PEK so a BOOT+PWR overlap is still settings, not
+// this path. After wake, wait for BOOT release so it cannot become PTT
+// or an idle/reply tap on the next loop.
+static bool pollAsleepBootWake() {
+  if (digitalRead(BOOT_PIN) != LOW) return false;
+  const uint32_t t0 = millis();
+  while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {
+    const PwrAct act = pollPwrEvent();
+    if (act != PwrAct::None) {
+      handlePwrAct(act);
+      return true;
+    }
+    delay(10);
+  }
+  if (gChordArmed) {
+    const uint32_t c0 = millis();
+    while (gChordArmed && millis() - c0 < 2000) {
+      const PwrAct act = pollPwrEvent();
+      if (act != PwrAct::None) {
+        handlePwrAct(act);
+        return true;
+      }
+      delay(10);
+    }
+    gChordArmed = false;
+  }
+  if (!gAsleep) return true;
+  Serial.println("wake boot");
+  wakeFromSleep();
+  waitBootReleased();
+  discardPwrEvents();
+  return true;
+}
+
+// CST9217 stays powered through CO5300 DISPOFF on this 1.75C — INT can
+// GPIO-wake without keeping the panel bright. If INT never goes LOW
+// this sleep (touch VDD gated with the panel on some boards), one
+// getPoint every 400 ms on the existing timer wake is the fallback.
+// Do not 50 Hz poll. Pocket debounce: ignore 400 ms after enterSleep,
+// require the pre-sleep finger to lift, then 100 ms of a real point.
+static bool sleepTouchDown() {
+  if (!gTouchOk) return false;
+  int16_t nx, ny;
+  if (digitalRead(TP_INT) == LOW) {
+    if (!readRawTouch(&nx, &ny)) return false;
+    gSleepIntLive = true;
+    return true;
+  }
+  if (gSleepIntLive) return false;
+  const uint32_t now = millis();
+  if (now - gSleepTouchPollAt < kTouchWakePollMs) return false;
+  gSleepTouchPollAt = now;
+  return readRawTouch(&nx, &ny);
+}
+
+static bool pollAsleepTouchWake() {
+  if (!gTouchOk || !gAsleep) return false;
+  if ((int32_t)(millis() - gSleepTouchArmAt) < 0) return false;
+  const bool down = sleepTouchDown();
+  if (gSleepTouchNeedUp) {
+    if (!down) gSleepTouchNeedUp = false;
+    return false;
+  }
+  if (!down) return false;
+  const uint32_t t0 = millis();
+  while (millis() - t0 < kTouchWakeHoldMs) {
+    const PwrAct act = pollPwrEvent();
+    if (act != PwrAct::None) {
+      handlePwrAct(act);
+      return true;
+    }
+    if (digitalRead(BOOT_PIN) == LOW) return pollAsleepBootWake();
+    delay(10);
+    // Confirm with getPoint — do not use the 400 ms fallback throttle
+    // or a real tap fails the hold window.
+    int16_t nx, ny;
+    if (!readRawTouch(&nx, &ny)) return false;
+  }
+  if (!gAsleep) return true;
+  Serial.println("wake touch");
+  wakeFromSleep();
+  resetSettingsTouch();
+  resetReplyTouch();
+  return true;
+}
+
 static void runAsleepWait() {
   pollSleepChrome();
+  if (pollAsleepBootWake()) return;
+  if (pollAsleepTouchWake()) return;
   // Held BOOT would GPIO-wake immediately — do not light-sleep-spin.
+  // Stuck / resting INT is handled by skipping INT as a wake source.
   if (digitalRead(BOOT_PIN) == LOW) {
     delay(20);
     return;
@@ -1177,6 +1292,10 @@ static void enterSleep() {
   gAsleep = true;
   gSleepChg = false;
   gSleepVbusEdge = false;
+  gSleepTouchNeedUp = true;
+  gSleepIntLive = false;
+  gSleepTouchArmAt = millis() + kTouchWakeArmMs;
+  gSleepTouchPollAt = 0;
   applySleepFace(true);
   digitalWrite(PA, LOW);
   if (WiFi.status() == WL_CONNECTED) WiFi.setSleep(true);
