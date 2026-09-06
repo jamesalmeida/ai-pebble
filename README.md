@@ -56,18 +56,31 @@ python3 scripts/provision-pebble.py   # adds this SSID; keeps any already saved 
 
 Optional compile-time copy: `pebble/secrets.h` (gitignored). Template: `pebble/secrets.example.h`.
 
-## Pebble — build and flash
+## Pebble — update firmware
 
-**Do not** `pio run -t upload` on this board. USB-JTAG dies and a half-written app blacks the screen.
+**Normal path is OTA** (Wi-Fi, status on the round screen). USB ROM flash is **brick recovery** and the first image; the app is not running then, so the screen cannot show a live percent.
 
 ```bash
 # build
 cd pebble
 /tmp/piovenv/bin/pio run -e esp32s3_175c
 
-# flash app only (~1–2 min when USB stays up; ~287 4KiB sectors)
+# publish to Convex, then ask the pebble to download
+/tmp/espvenv/bin/python ../scripts/publish-firmware.py
+/tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
+```
+
+Bump `-DFW_VERSION` in `pebble/platformio.ini` so devices on an older build auto-check on boot. `OTA FORCE` rewrites the other slot even if the version matches.
+
+### USB recovery (black screen, no Wi-Fi, first flash)
+
+**Do not** `pio run -t upload` on this board. USB-JTAG dies and a half-written app blacks the screen. The AMOLED stays frozen/black until the ROM write of `firmware.bin` @ `0x10000` is complete.
+
+```bash
 /tmp/espvenv/bin/python ../scripts/flash-pebble.py --port /dev/ttyACM0
 ```
+
+App-only also resets **otadata** so the USB image at `ota_0` boots even if a previous OTA left the chip on `ota_1`.
 
 If the port drops mid-write:
 

@@ -12,7 +12,12 @@ You never paste onto the round screen. The laptop sends Wi-Fi + token over USB.
 # 1. Build
 /tmp/piovenv/bin/pio run -e esp32s3_175c
 
-# 2. Flash app only. Do NOT pio upload on this USB-JTAG.
+# 2a. Everyday: publish + OTA (screen shows %). Needs Wi-Fi and a running app.
+/tmp/espvenv/bin/python ../scripts/publish-firmware.py
+/tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
+
+# 2b. Recovery / first flash. Do NOT pio upload on this USB-JTAG.
+# ROM loader cannot paint the AMOLED. Also resets otadata so ota_0 boots.
 /tmp/espvenv/bin/python ../scripts/flash-pebble.py --port /dev/ttyACM0
 
 # If USB dies mid-write: kill the flasher, ls /dev/ttyACM*, chmod, resume:
@@ -23,6 +28,8 @@ python3 ../scripts/provision-pebble.py
 # Wi-Fi name, password, and pb_ token (blank token = add this network only)
 ```
 
-USB-Serial/JTAG on this board is picky. Full gotchas: repo-root `AGENTS.md`.
+Bump `-DFW_VERSION` in `platformio.ini` before publishing so boot will pull a newer image. USB serial: `VER`, `OTA`, `OTA FORCE`.
+
+USB-Serial/JTAG on this board is picky. Full gotchas (OTA vs ROM): repo-root `AGENTS.md`.
 
 Drivers under `lib/` are copied from Waveshare’s 1.75C Arduino examples.

@@ -61,7 +61,7 @@ This is the **C** (aluminum case) board, not the open 1.75 or 1.75-B. Listing ma
   /tmp/espvenv/bin/python scripts/flash-pebble.py --port /dev/ttyACM0
   ```
 
-  App-only default (`firmware.bin` @ `0x10000`, typically **287** 4 KiB sectors, ~1.1 MB). `--full` also rewrites bootloader/partitions. End of a good flash: `watchdog reset` / `Hard resetting` / `done`.
+  App-only default (`firmware.bin` @ `0x10000` plus **otadata** `boot_app0.bin` @ `0xe000` so a previous OTA cannot keep booting `ota_1`). Typically ~289 4 KiB sectors, ~1.1 MB app. `--full` also rewrites bootloader/partitions. End of a good flash: `watchdog reset` / `Hard resetting` / `done`.
 - **EPROTO lock leak (most common stall):** USB drops with `No more data to read from the serial port`, then `[Errno 71] Protocol error`, then `Could not exclusively lock port … Resource temporarily unavailable`. The **same Python process** cannot reopen ACM. **Kill it**, wait until `ls /dev/ttyACM*` shows a port, chmod, resume at the **failed** address (the last line that did **not** print `Hash of data verified`):
 
   ```bash
@@ -105,12 +105,39 @@ python3 scripts/provision-pebble.py
 
 If the parent UI token is gone, it is hashed in Convex and cannot be recovered — **Add pebble** again.
 
+## Firmware update — OTA vs USB
+
+**Day-to-day:** OTA over Wi-Fi. The running app writes the idle OTA slot (`default_16MB.csv` `app0`/`app1`), paints a percent bar (even `fillRect`s, orb stopped), then reboots. Fail → old app still boots; screen `update?`, not a black panel.
+
+**Brick / no Wi-Fi / bootloader:** USB ROM `scripts/flash-pebble.py`. The Arduino app is **not** running, so the AMOLED cannot show live %. Do not claim on-device status during a ROM flash. Interrupted ROM write still blacks the glass until `firmware.bin` @ `0x10000` is complete.
+
+| Job | Tool |
+| --- | --- |
+| New firmware + on-screen % | OTA (`GET /v1/firmware` + `/v1/firmware.bin`) |
+| No Wi-Fi, first flash, black screen, after OTA USB must boot ota_0 | USB ROM `flash-pebble.py` (app + otadata) |
+| Dead bootloader / factory | `--full` or `restore-factory.sh` |
+
+Publish a build (Convex **dev** `industrious-peacock-158`):
+
+```bash
+cd pebble && /tmp/piovenv/bin/pio run -e esp32s3_175c
+/tmp/espvenv/bin/python scripts/publish-firmware.py   # needs FIRMWARE_PUBLISH_SECRET
+/tmp/espvenv/bin/python scripts/ota-pebble.py --port /dev/ttyACM0
+# or --force to rewrite the other slot even if version is equal
+```
+
+Pebble checks Convex on boot if the published `version` > `FW_VERSION` (`-DFW_VERSION` in `pebble/platformio.ini`). USB serial `OTA` / `OTA FORCE` / `VER`. Manifest is HMAC-SHA256 (`FIRMWARE_HMAC_KEY` in gitignored `secrets.h` + Convex env); the bin is SHA-256 matched while writing. `setInsecure()` is still used for TLS (same as `/v1/utter`); **HMAC + hash** are the integrity check — do not OTA without them. NVS Wi-Fi/token survive OTA and app-only USB. `--full` USB can wipe NVS.
+
+`GET /v1/firmware.bin` on `*.convex.site` is cached by Cloudflare (`public, max-age=14400`) even if the handler sends `Cache-Control: no-store`. The pebble must fetch `/v1/firmware.bin?v=<version>&h=<sha8>` or it can download a stale image. Size mismatch + SHA-256 abort keeps the old slot.
+
+First OTA-capable image still needs **one USB flash**. After that, prefer OTA. Keep this USB section; do not delete `flash-pebble.py`.
+
 ## Web / Convex
 
 - App: `web/` Next.js. Local: `localhost:3000`. Hosted: **https://grok-pebble.vercel.app** — Vercel team **GSV** (`team_gp1cUmGzNlWDjibIfMYzNqkJ` / slug `gsv-2`), project **grok-pebble** (`prj_2miLBZZYPg2CEs83w4LWiRxQmuQR`), GitHub `jamesalmeida/grok-pebble`, **root directory `web/`**. Push to `main` deploys. Public Convex URLs are defaults in `web/next.config.ts`. The pebble does **not** go through Vercel — it still POSTs to `*.convex.site`. Vercel SSO is on for non-custom domains except production aliases that already serve the Convex sign-in page.
 - Convex project: `grok-pebble`, team `gsv`, **dev** deployment `industrious-peacock-158` (`CONVEX_DEPLOYMENT=dev:industrious-peacock-158`). No prod deployment yet. Env vars are per-deployment — `XAI_API_KEY` is on **dev only**.
 - Cloud URL: `https://industrious-peacock-158.convex.cloud`
-- HTTP (pebble): `https://industrious-peacock-158.convex.site` — `POST /v1/utter` with `Authorization: Bearer pb_…` and `audio/wav`
+- HTTP (pebble): `https://industrious-peacock-158.convex.site` — `POST /v1/utter` with `Authorization: Bearer pb_…` and `audio/wav`. OTA: `GET /v1/firmware` (HMAC manifest) and `GET /v1/firmware.bin` (same device token). `PUT /v1/firmware` is the laptop publish path (`FIRMWARE_PUBLISH_SECRET`, header `X-Firmware-Version`).
 - Auth: `@convex-dev/auth` Password. Requires Convex env:
   - `SITE_URL=http://localhost:3000`
   - `JWT_PRIVATE_KEY` (PEM, one line)
@@ -125,7 +152,9 @@ If the parent UI token is gone, it is hashed in Convex and cannot be recovered �
 
 - Flash firmware copied from ESP32-S3-Touch-AMOLED-**1.75** (non-C) — reset pins differ.
 - `pio run -t upload` on this USB-JTAG.
-- Put `XAI_API_KEY`, Wi-Fi password, or `DEVICE_TOKEN` in git.
+- OTA a bin without HMAC + SHA256 (do not treat `setInsecure()` as the firmware check).
+- Drop USB ROM recovery once OTA exists. ROM still cannot paint.
+- Put `XAI_API_KEY`, Wi-Fi password, `DEVICE_TOKEN`, `FIRMWARE_HMAC_KEY`, or `FIRMWARE_PUBLISH_SECRET` in git.
 - Use PWR as hold-to-talk.
 - Commit `web/.env.local` or `pebble/secrets.h`.
 - Keep retrying flash in a process that already hit EPROTO — kill, chmod, `--from-addr`.

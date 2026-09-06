@@ -11,6 +11,7 @@
 import type * as auth from "../auth.js";
 import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
+import type * as firmware from "../firmware.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
 import type * as messages from "../messages.js";
@@ -27,6 +28,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   deviceInternal: typeof deviceInternal;
   devices: typeof devices;
+  firmware: typeof firmware;
   http: typeof http;
   lib: typeof lib;
   messages: typeof messages;

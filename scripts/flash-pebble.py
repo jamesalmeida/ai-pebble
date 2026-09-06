@@ -2,8 +2,11 @@
 """Flash pebble firmware over flaky ESP32-S3 USB-Serial/JTAG.
 
 Keeps one ROM-loader session and writes 4KiB sectors with 64-byte USB-JTAG
-packets. Reconnects only on errors. Default is app-only (0x10000) so everyday
-updates skip the bootloader.
+packets. Reconnects only on errors. Default is app @ 0x10000 plus otadata @
+0xe000 (so USB recovery boots ota_0 after a previous OTA). The Arduino app is
+dead during this write — no on-screen %. Prefer OTA (publish-firmware.py +
+ota-pebble.py) when the pebble is alive on Wi-Fi. --full also rewrites
+bootloader/partitions.
 """
 from __future__ import annotations
 
@@ -105,15 +108,17 @@ def main() -> int:
     firmware = os.path.join(build, "firmware.bin")
     bootloader = os.path.join(build, "bootloader.bin")
     partitions = os.path.join(build, "partitions.bin")
-    boot_app0 = os.path.join(
-        os.path.expanduser("~"),
-        ".platformio",
-        "packages",
-        "framework-arduinoespressif32",
-        "tools",
-        "partitions",
-        "boot_app0.bin",
-    )
+    boot_app0 = os.path.join(build, "boot_app0.bin")
+    if not os.path.isfile(boot_app0):
+        boot_app0 = os.path.join(
+            os.path.expanduser("~"),
+            ".platformio",
+            "packages",
+            "framework-arduinoespressif32",
+            "tools",
+            "partitions",
+            "boot_app0.bin",
+        )
     if not os.path.isfile(firmware):
         print(f"missing {firmware}", file=sys.stderr)
         return 1
@@ -127,6 +132,10 @@ def main() -> int:
         jobs.append(("partitions", _chunks(partitions, 0x8000)))
         jobs.append(("boot_app0", _chunks(boot_app0, 0xE000)))
         jobs.append(("bootloader", _chunks(bootloader, 0x0)))
+    elif os.path.isfile(boot_app0):
+        # After an OTA the chip may boot ota_1. USB writes ota_0 @ 0x10000;
+        # reset otadata so ROM recovery actually runs that image.
+        jobs.insert(0, ("otadata", _chunks(boot_app0, 0xE000)))
     if args.from_addr:
         jobs = [
             (name, [p for p in parts if p[0] >= args.from_addr])

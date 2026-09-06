@@ -2,10 +2,22 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { auth } from "./auth";
-import { sha256Hex } from "./lib";
+import {
+  firmwareHmacMessage,
+  hmacSha256Hex,
+  sha256BytesHex,
+  sha256Hex,
+} from "./lib";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
+
+const MAX_FIRMWARE_BYTES = 6_500_000;
+
+function bearerToken(request: Request): string {
+  const header = request.headers.get("Authorization") ?? "";
+  return header.replace(/^Bearer\s+/i, "").trim();
+}
 
 http.route({
   path: "/v1/utter",
@@ -122,6 +134,116 @@ http.route({
   path: "/v1/health",
   method: "GET",
   handler: httpAction(async () => new Response("ok")),
+});
+
+http.route({
+  path: "/v1/firmware",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const token = bearerToken(request);
+    if (!token) return new Response("missing device token", { status: 401 });
+    const tokenHash = await sha256Hex(token);
+    const found = await ctx.runQuery(internal.deviceInternal.getByTokenHash, {
+      tokenHash,
+    });
+    if (!found?.device) return new Response("unknown device", { status: 401 });
+
+    const hmacKey = process.env.FIRMWARE_HMAC_KEY ?? "";
+    if (hmacKey.length < 16) {
+      return new Response("firmware hmac not configured", { status: 503 });
+    }
+
+    const row = await ctx.runQuery(internal.firmware.getLatest, {});
+    if (!row) return new Response("no firmware", { status: 404 });
+
+    const hmac = await hmacSha256Hex(
+      hmacKey,
+      firmwareHmacMessage(row.version, row.sha256, row.size),
+    );
+    return Response.json(
+      {
+        version: row.version,
+        sha256: row.sha256,
+        size: row.size,
+        hmac,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+        },
+      },
+    );
+  }),
+});
+
+http.route({
+  path: "/v1/firmware.bin",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const token = bearerToken(request);
+    if (!token) return new Response("missing device token", { status: 401 });
+    const tokenHash = await sha256Hex(token);
+    const found = await ctx.runQuery(internal.deviceInternal.getByTokenHash, {
+      tokenHash,
+    });
+    if (!found?.device) return new Response("unknown device", { status: 401 });
+
+    const row = await ctx.runQuery(internal.firmware.getLatest, {});
+    if (!row) return new Response("no firmware", { status: 404 });
+    const blob = await ctx.storage.get(row.storageId);
+    if (!blob) return new Response("missing blob", { status: 404 });
+    return new Response(blob, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(row.size),
+        "Cache-Control": "no-store",
+        "X-Firmware-Version": String(row.version),
+        "X-Firmware-SHA256": row.sha256,
+      },
+    });
+  }),
+});
+
+http.route({
+  path: "/v1/firmware",
+  method: "PUT",
+  handler: httpAction(async (ctx, request) => {
+    const expected = process.env.FIRMWARE_PUBLISH_SECRET ?? "";
+    if (expected.length < 16) {
+      return new Response("publish secret not configured", { status: 503 });
+    }
+    const token = bearerToken(request);
+    if (token !== expected) {
+      return new Response("unauthorized", { status: 401 });
+    }
+
+    const versionRaw = request.headers.get("X-Firmware-Version") ?? "";
+    const version = Number(versionRaw);
+    if (!Number.isInteger(version) || version < 1) {
+      return new Response("need X-Firmware-Version integer", { status: 400 });
+    }
+
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength < 100 * 1024) {
+      return new Response("firmware too small", { status: 400 });
+    }
+    if (buf.byteLength > MAX_FIRMWARE_BYTES) {
+      return new Response("firmware too large", { status: 413 });
+    }
+
+    const sha256 = await sha256BytesHex(buf);
+    const storageId = await ctx.storage.store(
+      new Blob([new Uint8Array(buf)], { type: "application/octet-stream" }),
+    );
+    await ctx.runMutation(internal.firmware.publish, {
+      version,
+      sha256,
+      size: buf.byteLength,
+      storageId,
+    });
+    return Response.json({ version, sha256, size: buf.byteLength });
+  }),
 });
 
 export default http;

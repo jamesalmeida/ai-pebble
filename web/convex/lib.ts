@@ -16,6 +16,42 @@ export async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
+export async function sha256BytesHex(buf: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export function firmwareHmacMessage(
+  version: number,
+  sha256: string,
+  size: number,
+): string {
+  return `${version}\n${sha256}\n${size}`;
+}
+
+export async function hmacSha256Hex(
+  key: string,
+  message: string,
+): Promise<string> {
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(key),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    cryptoKey,
+    new TextEncoder().encode(message),
+  );
+  return [...new Uint8Array(sig)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 export function newDeviceToken(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);

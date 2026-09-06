@@ -4,6 +4,10 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include "mbedtls/md.h"
+#include "mbedtls/sha256.h"
 #include <Wire.h>
 #include <ESP_I2S.h>
 #include "Arduino_GFX_Library.h"
@@ -16,6 +20,13 @@
 #include "secrets.h"
 #else
 #include "secrets.example.h"
+#endif
+
+#ifndef FW_VERSION
+#define FW_VERSION 1
+#endif
+#ifndef FIRMWARE_HMAC_KEY
+#define FIRMWARE_HMAC_KEY ""
 #endif
 
 static const int SAMPLE_RATE = 16000;
@@ -347,13 +358,15 @@ static bool removeWifi(const String &ssid) {
 
 void loadConfig() {
   prefs.begin("pebble", false);
-  gToken = prefs.getString("token", "");
-  gSite = prefs.getString("site", "");
+  gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
+  gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
   if (gWifiN > MAX_WIFI) gWifiN = MAX_WIFI;
   for (int i = 0; i < gWifiN; i++) {
-    gWifi[i].ssid = prefs.getString(wifiKey("ws", i).c_str(), "");
-    gWifi[i].pass = prefs.getString(wifiKey("wp", i).c_str(), "");
+    const String sk = wifiKey("ws", i);
+    const String pk = wifiKey("wp", i);
+    gWifi[i].ssid = prefs.isKey(sk.c_str()) ? prefs.getString(sk.c_str(), "") : "";
+    gWifi[i].pass = prefs.isKey(pk.c_str()) ? prefs.getString(pk.c_str(), "") : "";
   }
   int kept = 0;
   for (int i = 0; i < gWifiN; i++) {
@@ -362,12 +375,12 @@ void loadConfig() {
   gWifiN = kept;
 
   // One-time migrate from the old single ssid/pass keys.
-  const String oldSsid = prefs.getString("ssid", "");
-  const String oldPass = prefs.getString("pass", "");
+  const String oldSsid = prefs.isKey("ssid") ? prefs.getString("ssid", "") : "";
+  const String oldPass = prefs.isKey("pass") ? prefs.getString("pass", "") : "";
   if (looksReal(oldSsid)) {
     upsertWifi(oldSsid, oldPass);
-    prefs.remove("ssid");
-    prefs.remove("pass");
+    if (prefs.isKey("ssid")) prefs.remove("ssid");
+    if (prefs.isKey("pass")) prefs.remove("pass");
   }
 
   if (gWifiN == 0 && looksReal(String(WIFI_SSID))) {
@@ -396,14 +409,312 @@ static int splitTabs(const String &line, String *out, int maxn) {
   return n;
 }
 
+static String toHex(const uint8_t *b, size_t n) {
+  static const char *digits = "0123456789abcdef";
+  String s;
+  s.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) {
+    s += digits[b[i] >> 4];
+    s += digits[b[i] & 0xf];
+  }
+  return s;
+}
+
+static bool hexEq(const String &a, const String &b) {
+  if (a.length() != b.length()) return false;
+  unsigned diff = 0;
+  for (unsigned i = 0; i < a.length(); i++) {
+    diff |= (unsigned char)a[i] ^ (unsigned char)b[i];
+  }
+  return diff == 0;
+}
+
+static String hmacSha256Hex(const String &key, const String &msg) {
+  uint8_t out[32];
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1);
+  mbedtls_md_hmac_starts(&ctx, (const unsigned char *)key.c_str(), key.length());
+  mbedtls_md_hmac_update(&ctx, (const unsigned char *)msg.c_str(), msg.length());
+  mbedtls_md_hmac_finish(&ctx, out);
+  mbedtls_md_free(&ctx);
+  return toHex(out, 32);
+}
+
+static bool jsonLong(const String &j, const char *key, long *out) {
+  String pat = String("\"") + key + "\":";
+  int i = j.indexOf(pat);
+  if (i < 0) return false;
+  i += pat.length();
+  while (i < (int)j.length() && j[i] == ' ') i++;
+  *out = j.substring(i).toInt();
+  return true;
+}
+
+static bool jsonStr(const String &j, const char *key, String *out) {
+  String pat = String("\"") + key + "\":\"";
+  int i = j.indexOf(pat);
+  if (i < 0) return false;
+  i += pat.length();
+  int e = j.indexOf('"', i);
+  if (e < 0) return false;
+  *out = j.substring(i, e);
+  return true;
+}
+
+static int gOtaLastPct = -1;
+
+static void drawOtaChrome() {
+  stopOrb();
+  gfx->setBrightness(200);
+  gfx->fillScreen(gfx->color565(0, 8, 28));
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setTextSize(3);
+  const char *title = "update";
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds(title, 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 160);
+  gfx->print(title);
+  fillEven(80, 292, 306, 24, gfx->color565(20, 40, 70));
+  gOtaLastPct = -1;
+}
+
+static void drawOtaPct(int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  if (pct == gOtaLastPct) return;
+  gOtaLastPct = pct;
+  const int16_t maxW = 302;
+  int16_t w = (int16_t)((maxW * (int32_t)pct) / 100) & ~1;
+  if (w >= 2) fillEven(82, 294, w, 20, gfx->color565(80, 200, 255));
+  fillEven(180, 328, 106, 36, gfx->color565(0, 8, 28));
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d%%", pct);
+  gfx->setTextSize(3);
+  gfx->setTextColor(RGB565_WHITE);
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds(buf, 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 332);
+  gfx->print(buf);
+  if (pct % 10 == 0) Serial.printf("OTA %d%%\n", pct);
+}
+
+static bool hmacKeyOk() {
+  const String k = FIRMWARE_HMAC_KEY;
+  if (k.length() < 16) return false;
+  if (k.indexOf("change-me") >= 0) return false;
+  return true;
+}
+
+// Returns false if skipped or failed (old app still running). Success reboots.
+static bool runOta(bool force) {
+  if (!looksReal(gToken) || !looksReal(gSite)) {
+    Serial.println("ERR ota not provisioned");
+    return false;
+  }
+  if (!hmacKeyOk()) {
+    Serial.println("ERR ota hmac key");
+    return false;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("ERR ota wifi");
+    return false;
+  }
+
+  long version = 0, size = 0;
+  String sha, hmac;
+  int code = 0;
+  {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    String manUrl = gSite + "/v1/firmware";
+    if (!http.begin(client, manUrl)) {
+      Serial.println("ERR ota manifest begin");
+      return false;
+    }
+    http.addHeader("Authorization", String("Bearer ") + gToken);
+    http.setTimeout(15000);
+    code = http.GET();
+    if (code == 404) {
+      Serial.println("OK ota none");
+      http.end();
+      return false;
+    }
+    if (code != 200) {
+      Serial.printf("ERR ota manifest HTTP %d\n", code);
+      http.end();
+      return false;
+    }
+    String body = http.getString();
+    http.end();
+    if (!jsonLong(body, "version", &version) || !jsonLong(body, "size", &size) ||
+        !jsonStr(body, "sha256", &sha) || !jsonStr(body, "hmac", &hmac)) {
+      Serial.println("ERR ota bad manifest");
+      return false;
+    }
+  }
+  sha.toLowerCase();
+  hmac.toLowerCase();
+  if (sha.length() != 64 || hmac.length() != 64 || size < 100 * 1024 ||
+      size > 6500000L) {
+    Serial.println("ERR ota manifest fields");
+    return false;
+  }
+
+  String msg = String(version) + "\n" + sha + "\n" + String(size);
+  String got = hmacSha256Hex(FIRMWARE_HMAC_KEY, msg);
+  if (!hexEq(got, hmac)) {
+    Serial.println("ERR ota hmac");
+    return false;
+  }
+  if (!force && version <= FW_VERSION) {
+    Serial.printf("OK ota current fw %d\n", FW_VERSION);
+    return false;
+  }
+
+  Serial.printf("OTA fw %ld size %ld\n", version, size);
+  drawOtaChrome();
+  drawOtaPct(0);
+
+  WiFiClientSecure binClient;
+  binClient.setInsecure();
+  HTTPClient binHttp;
+  // convex.site GET is Cloudflare-cached ~4h (public, max-age=14400) even
+  // when we send Cache-Control: no-store. Query string is the bust.
+  String binUrl =
+      gSite + "/v1/firmware.bin?v=" + String(version) + "&h=" + sha.substring(0, 8);
+  if (!binHttp.begin(binClient, binUrl)) {
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+  binHttp.addHeader("Authorization", String("Bearer ") + gToken);
+  binHttp.setTimeout(60000);
+  code = binHttp.GET();
+  if (code != 200) {
+    Serial.printf("ERR ota bin HTTP %d\n", code);
+    binHttp.end();
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+
+  int hinted = binHttp.getSize();
+  if (hinted > 0 && hinted != (int)size) {
+    Serial.printf("ERR ota size %d != %ld\n", hinted, size);
+    binHttp.end();
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+
+  if (!Update.begin((size_t)size, U_FLASH)) {
+    Serial.printf("ERR ota begin %s\n", Update.errorString());
+    binHttp.end();
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+
+  mbedtls_sha256_context shaCtx;
+  mbedtls_sha256_init(&shaCtx);
+  mbedtls_sha256_starts(&shaCtx, 0);
+
+  WiFiClient *stream = binHttp.getStreamPtr();
+  uint8_t *buf = (uint8_t *)malloc(4096);
+  if (!buf) {
+    binHttp.end();
+    Update.abort();
+    Serial.println("ERR ota mem");
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+  size_t gotBytes = 0;
+  unsigned long last = millis();
+  bool ok = true;
+  while (ok && gotBytes < (size_t)size) {
+    if (millis() - last > 20000) {
+      Serial.println("ERR ota stall");
+      ok = false;
+      break;
+    }
+    size_t avail = stream->available();
+    if (!avail) {
+      delay(5);
+      continue;
+    }
+    size_t want = (size_t)size - gotBytes;
+    if (want > 4096) want = 4096;
+    if (want > avail) want = avail;
+    int n = stream->readBytes(buf, want);
+    if (n <= 0) {
+      delay(5);
+      continue;
+    }
+    if (Update.write(buf, (size_t)n) != (size_t)n) {
+      Serial.printf("ERR ota write %s\n", Update.errorString());
+      ok = false;
+      break;
+    }
+    mbedtls_sha256_update(&shaCtx, buf, (size_t)n);
+    gotBytes += (size_t)n;
+    last = millis();
+    drawOtaPct((int)((gotBytes * 100) / (size_t)size));
+  }
+  free(buf);
+  binHttp.end();
+
+  uint8_t digest[32];
+  mbedtls_sha256_finish(&shaCtx, digest);
+  mbedtls_sha256_free(&shaCtx);
+  String digestHex = toHex(digest, 32);
+
+  if (!ok || gotBytes != (size_t)size || !hexEq(digestHex, sha)) {
+    Serial.printf("ERR ota hash got=%s\n", digestHex.c_str());
+    Update.abort();
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+
+  if (!Update.end(true)) {
+    Serial.printf("ERR ota end %s\n", Update.errorString());
+    show(Face::Error, "update?");
+    delay(1500);
+    return false;
+  }
+
+  drawOtaPct(100);
+  Serial.println("OK ota reboot");
+  delay(400);
+  ESP.restart();
+  return true;
+}
+
 // USB lines (never echo passwords):
 //   P<TAB>ssid<TAB>password<TAB>token[TAB>site]  — upsert wifi + identity
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
+//   OTA / OTA FORCE                              — Wi-Fi firmware update
+//   VER                                          — print fw version
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
+  if (line == "VER") {
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    Serial.printf("OK fw %d %s\n", FW_VERSION, p ? p->label : "?");
+    return false;
+  }
+  if (line == "OTA" || line.startsWith("OTA ")) {
+    bool force = line.indexOf("FORCE") >= 0;
+    runOta(force);
+    return false;
+  }
   if (line.startsWith("WDEL\t") || line.startsWith("WDEL ")) {
     String ssid = line.substring(5);
     ssid.trim();
@@ -647,6 +958,8 @@ void playWav(const uint8_t *data, size_t len) {
 
 void setup() {
   Serial.begin(115200);
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  Serial.printf("fw %d %s\n", FW_VERSION, running ? running->label : "?");
   pinMode(BOOT_PIN, INPUT_PULLUP);
   pcm = (int16_t *)ps_malloc(MAX_SAMPLES * sizeof(int16_t));
   if (!pcm) {
@@ -672,6 +985,7 @@ void setup() {
     show(Face::Error, "mic?");
     return;
   }
+  runOta(false);
   startOrb(OrbMode::Idle);
 }
 

@@ -30,4 +30,13 @@ export default defineSchema({
     text: v.string(),
     createdAt: v.number(),
   }).index("by_device", ["deviceId"]),
+
+  // Singleton-ish: publish replaces prior rows. Pebble OTA reads latest.
+  firmware: defineTable({
+    version: v.number(),
+    sha256: v.string(),
+    size: v.number(),
+    storageId: v.id("_storage"),
+    publishedAt: v.number(),
+  }),
 });
