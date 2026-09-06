@@ -82,6 +82,10 @@ Optional `threads.title` (3–6 kid-safe words). Generated after `persistUtterTu
 
 Owner-only. Search box on parent History (`listHistory` optional `q`) matches thread titles and message text (case-insensitive substring; same 40-thread / 80-earlier scope as the list). Empty `q` is the unfiltered list. **Export** (`exportHistory`) downloads JSON or plain text for the selected pebble; optional from/to day timestamps. Date range does not change the on-screen list. Desk-only Convex queries — not on `/v1/utter`, not on the pebble. Firmware unchanged.
 
+## Parent desk / favorites + replay (#67)
+
+Owner-only. Star an assistant History reply (`messages.favorited` / `favoritedAt`; `favorites.setFavorite`). Favorites pane lists that pebble’s starred replies (`favorites.listFavorites`, newest star first). **Replay** re-TTS the stored text in the browser (`favoriteReplay.replay` → `xai.speak` + device `voiceId`) — original audio is not kept. Desk-only; not on `/v1/utter`; no device heartbeat. Firmware on-device favorites later.
+
 ## Parent desk / flags (#2 + #55 notify)
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. Badge is parent History (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.

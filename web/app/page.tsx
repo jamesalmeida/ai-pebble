@@ -139,7 +139,8 @@ function Desk({ skipPin = false }: { skipPin?: boolean }) {
             ) : null}
           </h1>
           <p className="mt-1 text-zinc-400">
-            Transcripts, pause, bedtime, memories, and the voice your kid hears.
+            Transcripts, favorites, pause, bedtime, memories, and the voice your
+            kid hears.
           </p>
         </div>
         <button
@@ -892,6 +893,11 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
         friendName={settings.assistantName}
       />
 
+      <FavoritesSection
+        deviceId={deviceId}
+        friendName={settings.assistantName}
+      />
+
       <MemoriesSection deviceId={deviceId} />
     </div>
   );
@@ -924,6 +930,85 @@ function downloadTextFile(filename: string, mime: string, body: string) {
   URL.revokeObjectURL(url);
 }
 
+function wavBytesToObjectUrl(wav: ArrayBuffer | Uint8Array): string {
+  const bytes = wav instanceof Uint8Array ? wav : new Uint8Array(wav);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return URL.createObjectURL(new Blob([copy], { type: "audio/wav" }));
+}
+
+function useDeskReplay() {
+  const convex = useConvex();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const urlRef = useRef<string | null>(null);
+  const [playingId, setPlayingId] = useState<Id<"messages"> | null>(null);
+  const [pendingId, setPendingId] = useState<Id<"messages"> | null>(null);
+  const [errorId, setErrorId] = useState<Id<"messages"> | null>(null);
+
+  function stop() {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = "";
+      audioRef.current = null;
+    }
+    if (urlRef.current) {
+      URL.revokeObjectURL(urlRef.current);
+      urlRef.current = null;
+    }
+    setPlayingId(null);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+        audioRef.current = null;
+      }
+      if (urlRef.current) {
+        URL.revokeObjectURL(urlRef.current);
+        urlRef.current = null;
+      }
+    };
+  }, []);
+
+  async function replay(messageId: Id<"messages">) {
+    if (pendingId) return;
+    if (playingId === messageId) {
+      stop();
+      return;
+    }
+    stop();
+    setPendingId(messageId);
+    setErrorId(null);
+    try {
+      const wav = await convex.action(api.favoriteReplay.replay, { messageId });
+      const url = wavBytesToObjectUrl(wav);
+      urlRef.current = url;
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        if (audioRef.current === audio) stop();
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          stop();
+          setErrorId(messageId);
+        }
+      };
+      await audio.play();
+      setPlayingId(messageId);
+    } catch {
+      stop();
+      setErrorId(messageId);
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  return { replay, playingId, pendingId, errorId };
+}
+
 function HistorySection({
   deviceId,
   friendName,
@@ -933,6 +1018,8 @@ function HistorySection({
 }) {
   const convex = useConvex();
   const markFlagsSeen = useMutation(api.messages.markFlagsSeen);
+  const setFavorite = useMutation(api.favorites.setFavorite);
+  const deskReplay = useDeskReplay();
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [fromDay, setFromDay] = useState("");
@@ -1132,7 +1219,25 @@ function HistorySection({
                   flagged={m.flagged}
                   flagReason={m.flagReason}
                   flagSeenAt={m.flagSeenAt}
+                  favorited={m.favorited}
                   friendName={friendName}
+                  onToggleFavorite={
+                    m.role === "assistant"
+                      ? () =>
+                          void setFavorite({
+                            messageId: m._id,
+                            favorited: m.favorited !== true,
+                          })
+                      : undefined
+                  }
+                  onReplay={
+                    m.role === "assistant"
+                      ? () => void deskReplay.replay(m._id)
+                      : undefined
+                  }
+                  replayPending={deskReplay.pendingId === m._id}
+                  replayPlaying={deskReplay.playingId === m._id}
+                  replayError={deskReplay.errorId === m._id}
                 />
               ))}
             </ol>
@@ -1156,7 +1261,25 @@ function HistorySection({
                   flagged={m.flagged}
                   flagReason={m.flagReason}
                   flagSeenAt={m.flagSeenAt}
+                  favorited={m.favorited}
                   friendName={friendName}
+                  onToggleFavorite={
+                    m.role === "assistant"
+                      ? () =>
+                          void setFavorite({
+                            messageId: m._id,
+                            favorited: m.favorited !== true,
+                          })
+                      : undefined
+                  }
+                  onReplay={
+                    m.role === "assistant"
+                      ? () => void deskReplay.replay(m._id)
+                      : undefined
+                  }
+                  replayPending={deskReplay.pendingId === m._id}
+                  replayPlaying={deskReplay.playingId === m._id}
+                  replayError={deskReplay.errorId === m._id}
                 />
               ))}
             </ol>
@@ -1168,6 +1291,113 @@ function HistorySection({
           </p>
         ) : null}
       </div>
+    </section>
+  );
+}
+
+function FavoritesSection({
+  deviceId,
+  friendName,
+}: {
+  deviceId: Id<"devices">;
+  friendName?: string;
+}) {
+  const listed = useQuery(api.favorites.listFavorites, { deviceId });
+  const setFavorite = useMutation(api.favorites.setFavorite);
+  const deskReplay = useDeskReplay();
+  const [pendingId, setPendingId] = useState<Id<"messages"> | null>(null);
+  const [error, setError] = useState(false);
+  const friend = friendName?.trim() || "Ara";
+
+  useEffect(() => {
+    setPendingId(null);
+    setError(false);
+  }, [deviceId]);
+
+  async function onUnstar(messageId: Id<"messages">) {
+    if (pendingId) return;
+    setPendingId(messageId);
+    setError(false);
+    try {
+      await setFavorite({ messageId, favorited: false });
+    } catch {
+      setError(true);
+    } finally {
+      setPendingId(null);
+    }
+  }
+
+  const favorites = listed?.favorites ?? [];
+
+  return (
+    <section className="rounded-3xl border border-zinc-800 p-5 lg:col-span-2">
+      <div>
+        <h2 className="text-lg font-medium">Favorites</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          Star a reply in History to keep it here. Replay speaks the saved text
+          in this browser — it does not wake the pebble.
+        </p>
+      </div>
+      {listed === undefined ? (
+        <p className="mt-4 text-sm text-zinc-500">Loading favorites…</p>
+      ) : favorites.length === 0 ? (
+        <p className="mt-4 text-sm text-zinc-500">
+          No favorites yet. Star an assistant reply in History.
+        </p>
+      ) : (
+        <ul className="mt-4 flex flex-col gap-2">
+          {favorites.map((row) => (
+            <li
+              key={row._id}
+              className="flex flex-wrap items-start justify-between gap-3 rounded-2xl bg-amber-300/10 px-3 py-2"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+                  {friend}
+                  {row.threadTitle?.trim() ? ` · ${row.threadTitle.trim()}` : ""}{" "}
+                  · {new Date(row.createdAt).toLocaleString()}
+                </p>
+                <p className="mt-1 whitespace-pre-wrap text-sm text-amber-50">
+                  {row.text}
+                </p>
+                {deskReplay.errorId === row._id ? (
+                  <p className="mt-1 text-sm text-red-400" role="status">
+                    Couldn’t replay — try again.
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void deskReplay.replay(row._id)}
+                  disabled={deskReplay.pendingId !== null}
+                  className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {deskReplay.pendingId === row._id
+                    ? "Loading…"
+                    : deskReplay.playingId === row._id
+                      ? "Stop"
+                      : "Replay"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onUnstar(row._id)}
+                  disabled={pendingId !== null}
+                  aria-label={`Remove favorite: ${row.text}`}
+                  className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {pendingId === row._id ? "Removing…" : "Unstar"}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t update favorites — try again.
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -1450,7 +1680,13 @@ function HistoryLine({
   flagged,
   flagReason,
   flagSeenAt,
+  favorited,
   friendName,
+  onToggleFavorite,
+  onReplay,
+  replayPending,
+  replayPlaying,
+  replayError,
 }: {
   role: "user" | "assistant" | "system";
   text: string;
@@ -1458,7 +1694,13 @@ function HistoryLine({
   flagged?: boolean;
   flagReason?: string;
   flagSeenAt?: number;
+  favorited?: boolean;
   friendName?: string;
+  onToggleFavorite?: () => void;
+  onReplay?: () => void;
+  replayPending?: boolean;
+  replayPlaying?: boolean;
+  replayError?: boolean;
 }) {
   const label =
     role === "user"
@@ -1466,6 +1708,7 @@ function HistoryLine({
       : role === "system"
         ? "Note"
         : friendName?.trim() || "Ara";
+  const starred = favorited === true;
   const tone = flagged
     ? "border border-rose-500/40 bg-rose-950/40 text-rose-50"
     : role === "user"
@@ -1483,8 +1726,41 @@ function HistoryLine({
             {flagReason ? ` · ${flagReason}` : ""}
           </span>
         ) : null}
+        {starred ? (
+          <span className="ml-2 text-amber-200">Favorite</span>
+        ) : null}
       </p>
       <p className="mt-1 whitespace-pre-wrap">{text}</p>
+      {onToggleFavorite || onReplay ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {onToggleFavorite ? (
+            <button
+              type="button"
+              onClick={onToggleFavorite}
+              aria-pressed={starred}
+              aria-label={starred ? "Remove from favorites" : "Add to favorites"}
+              className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300"
+            >
+              {starred ? "Unstar" : "Star"}
+            </button>
+          ) : null}
+          {onReplay ? (
+            <button
+              type="button"
+              onClick={onReplay}
+              disabled={replayPending}
+              className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {replayPending ? "Loading…" : replayPlaying ? "Stop" : "Replay"}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {replayError ? (
+        <p className="mt-1 text-sm text-red-400" role="status">
+          Couldn’t replay — try again.
+        </p>
+      ) : null}
     </li>
   );
 }

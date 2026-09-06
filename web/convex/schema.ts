@@ -69,10 +69,14 @@ export default defineSchema({
     ),
     flaggedAt: v.optional(v.number()),
     flagSeenAt: v.optional(v.number()),
+    // #67 parent-desk favorites. Assistant replies only. Unset / false = not starred.
+    favorited: v.optional(v.boolean()),
+    favoritedAt: v.optional(v.number()),
   })
     .index("by_device", ["deviceId"])
     .index("by_thread", ["threadId"])
-    .index("by_device_and_flagged", ["deviceId", "flagged"]),
+    .index("by_device_and_flagged", ["deviceId", "flagged"])
+    .index("by_device_and_favorited", ["deviceId", "favorited"]),
 
   // Singleton-ish: publish replaces prior rows. Pebble OTA reads latest.
   firmware: defineTable({
