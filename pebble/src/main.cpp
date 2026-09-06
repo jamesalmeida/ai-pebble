@@ -782,7 +782,9 @@ static void playKeptPcm() {
       break;
     }
     size_t n = gLastPcmLen - off;
-    if (n > 2048) n = 2048;
+    // 512 B ≈ 16 ms @ 16 kHz s16le so a BOOT tap is not swallowed by a
+    // long blocking write (BOOT is level, not latched like PWR INTSTS).
+    if (n > 512) n = 512;
     i2s.write(gLastPcm + off, n);
     off += n;
     if (gScreen == Screen::Reply) pollReplyTouch();
