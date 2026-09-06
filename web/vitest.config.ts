@@ -11,6 +11,7 @@ export default defineConfig({
       "memories.convex.test.ts",
       "threadTitle.convex.test.ts",
       "settings.convex.test.ts",
+      "history.convex.test.ts",
     ],
     server: {
       deps: {

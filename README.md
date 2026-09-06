@@ -60,21 +60,7 @@ The example already has the public Convex URLs. Then add (or confirm `npx convex
 
 `npx convex env get FIRMWARE_PUBLISH_SECRET` (from `web/`, after link) is the source of truth. Never paste the real secret into git, chat, or this README.
 
-Flag emails (#55) are **Convex env** on the deployment (not Next / `.env.local`):
-
-| Key | Why |
-| --- | --- |
-| `RESEND_API_KEY` | Resend API key. Missing → log and skip the email (app still deploys). |
-| `FLAG_NOTIFY_FROM` | Verified Resend From, e.g. `Pebble <notify@your-domain>`. Required with the key. |
-| `PARENT_DESK_URL` | Optional. Default `https://grok-pebble.vercel.app`. Mail links to `/?device=…`. |
-
-```bash
-npx convex env set RESEND_API_KEY re_...          # from web/, after link
-npx convex env set FLAG_NOTIFY_FROM "Pebble <notify@your-verified-domain>"
-# optional: npx convex env set PARENT_DESK_URL https://grok-pebble.vercel.app
-```
-
-Do not invent or paste those values into git or chat. Verify the From domain in Resend first.
+Flag notify (#55) is **Convex env** on the deployment (not Next / `.env.local`). **Leave `RESEND_API_KEY` and `FLAG_NOTIFY_FROM` unset; do not provision Resend.** Unset keys make `flagNotify` a no-op (log and skip). Parent alerts wait for **iOS push** via the future companion (Macs), not email or SMS. The async `runAfter` plumbing stays in the tree — do not delete it, and do not `convex env set` those two keys.
 
 ### `pebble/secrets.h` (gitignored)
 
@@ -112,7 +98,9 @@ On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus 
 
 **History titles:** after a successful turn, Convex may add a short 3–6 word title on that thread (kid-safe, topic only). Parent History shows the title first and keeps the timestamp underneath. Older threads without a title still look like today’s time-only list. Title generation runs after History is written — it does not delay puck audio.
 
-**Flags:** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. A new unread flag also emails the signed-in parent (Resend) with a link back to the desk for that pebble. One conversation does not spam: one email per thread, and at most one every 15 minutes per pebble until you mark flags seen. If Convex env `RESEND_API_KEY` or `FLAG_NOTIFY_FROM` is unset, the send is skipped and logged — History still works. No SMS in v1. iOS push comes with the companion app.
+**History search and export:** the parent desk History pane has a search box over thread titles and message text (that pebble only). **JSON** / **Text** downloads recent History — the same window the list shows — with an optional from/to date. Search and export stay on the website; they do not talk to the pebble or slow a kid’s turn.
+
+**Flags:** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. A new unread flag does **not** email or SMS — leave Convex env `RESEND_API_KEY` and `FLAG_NOTIFY_FROM` **unset** (do not provision Resend) so notify stays a no-op. Parent alerts wait for **iOS push** in the companion (Macs). History still works.
 
 **Quiet hours:** Settings can set one daily bedtime window (for example 8:00 PM–7:00 AM). Times are the clock on the parent’s time zone (saved as `HH:MM` plus an IANA zone such as `America/Los_Angeles`). While the window is on, Convex refuses `/v1/utter` with HTTP **423** `quiet hours` before any speech work — same idea as Pause, but scheduled. Pause still works on its own and does not get overwritten. There is no extra ping from the pebble. On-device “quiet” chrome is later firmware.
 

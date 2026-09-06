@@ -1,10 +1,16 @@
 "use client";
 
 import { useAuthActions } from "@convex-dev/auth/react";
-import { useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation, useQuery } from "convex/react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../convex/_generated/api";
 import { Id } from "../convex/_generated/dataModel";
+import {
+  formatHistoryJson,
+  formatHistoryText,
+  historyExportFilename,
+  type HistoryExportPayload,
+} from "../convex/historyExport";
 import {
   BRT_MAX,
   BRT_MIN,
@@ -470,9 +476,7 @@ function LevelRow({
 
 function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const settings = useQuery(api.settings.getForDevice, { deviceId });
-  const history = useQuery(api.messages.listHistory, { deviceId });
   const update = useMutation(api.settings.update);
-  const markFlagsSeen = useMutation(api.messages.markFlagsSeen);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [deskTimeZone, setDeskTimeZone] = useState("");
@@ -790,91 +794,288 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
         </form>
       </section>
 
-      <section className="rounded-3xl border border-zinc-800 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-lg font-medium">
-            History
-            {history?.unreadFlagCount ? (
-              <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-xs font-medium text-rose-100">
-                {history.unreadFlagCount} new
-              </span>
-            ) : null}
-          </h2>
-          {history?.unreadFlagCount ? (
-            <button
-              type="button"
-              onClick={() => void markFlagsSeen({ deviceId })}
-              className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300"
-            >
-              Mark flags seen
-            </button>
-          ) : null}
-        </div>
-        <div className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
-          {history?.threads.map((thread, i) => (
-            <details
-              key={thread._id}
-              open={i === 0 || thread.flagged}
-              className={`rounded-2xl border bg-zinc-950/40 ${
-                thread.flagged
-                  ? "border-rose-500/40"
-                  : "border-zinc-800"
-              }`}
-            >
-              <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-amber-100 marker:content-none [&::-webkit-details-marker]:hidden">
-                <ThreadHistoryLabel
-                  title={thread.title}
-                  startedAt={thread.startedAt}
-                  flagged={thread.flagged}
-                />
-              </summary>
-              <ol className="flex flex-col gap-2 px-3 pb-3">
-                {thread.messages.map((m) => (
-                  <HistoryLine
-                    key={m._id}
-                    role={m.role}
-                    text={m.text}
-                    at={m.createdAt}
-                    flagged={m.flagged}
-                    flagReason={m.flagReason}
-                    flagSeenAt={m.flagSeenAt}
-                    friendName={settings.assistantName}
-                  />
-                ))}
-              </ol>
-            </details>
-          ))}
-          {history?.earlier.length ? (
-            <details className="rounded-2xl border border-zinc-800 bg-zinc-950/40">
-              <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-zinc-400 marker:content-none [&::-webkit-details-marker]:hidden">
-                Earlier
-              </summary>
-              <ol className="flex flex-col gap-2 px-3 pb-3">
-                {history.earlier.map((m) => (
-                  <HistoryLine
-                    key={m._id}
-                    role={m.role}
-                    text={m.text}
-                    at={m.createdAt}
-                    flagged={m.flagged}
-                    flagReason={m.flagReason}
-                    flagSeenAt={m.flagSeenAt}
-                    friendName={settings.assistantName}
-                  />
-                ))}
-              </ol>
-            </details>
-          ) : null}
-          {history &&
-          history.threads.length === 0 &&
-          history.earlier.length === 0 ? (
-            <p className="text-zinc-500">No questions yet.</p>
-          ) : null}
-        </div>
-      </section>
+      <HistorySection
+        deviceId={deviceId}
+        friendName={settings.assistantName}
+      />
 
       <MemoriesSection deviceId={deviceId} />
     </div>
+  );
+}
+
+function localDayStartMs(ymd: string): number | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return undefined;
+  const [y, m, d] = ymd.split("-").map(Number);
+  if (y === undefined || m === undefined || d === undefined) return undefined;
+  return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+}
+
+function localDayEndMs(ymd: string): number | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return undefined;
+  const [y, m, d] = ymd.split("-").map(Number);
+  if (y === undefined || m === undefined || d === undefined) return undefined;
+  return new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
+}
+
+function downloadTextFile(filename: string, mime: string, body: string) {
+  const blob = new Blob([body], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.rel = "noopener";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function HistorySection({
+  deviceId,
+  friendName,
+}: {
+  deviceId: Id<"devices">;
+  friendName?: string;
+}) {
+  const convex = useConvex();
+  const markFlagsSeen = useMutation(api.messages.markFlagsSeen);
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
+  const [fromDay, setFromDay] = useState("");
+  const [toDay, setToDay] = useState("");
+  const [exportState, setExportState] = useState<"idle" | "working" | "error">(
+    "idle",
+  );
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setQ(search.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    setSearch("");
+    setQ("");
+    setFromDay("");
+    setToDay("");
+    setExportState("idle");
+  }, [deviceId]);
+
+  const history = useQuery(
+    api.messages.listHistory,
+    q ? { deviceId, q } : { deviceId },
+  );
+
+  async function onExport(format: "json" | "txt") {
+    if (exportState === "working") return;
+    setExportState("working");
+    try {
+      const fromMs = localDayStartMs(fromDay);
+      const toMs = localDayEndMs(toDay);
+      const data = await convex.query(api.messages.exportHistory, {
+        deviceId,
+        ...(fromMs !== undefined ? { fromMs } : {}),
+        ...(toMs !== undefined ? { toMs } : {}),
+      });
+      const exportedAt = Date.now();
+      const payload: HistoryExportPayload = {
+        deviceName: data.deviceName || "Pebble",
+        friendName: data.friendName,
+        exportedAt,
+        fromMs: data.fromMs,
+        toMs: data.toMs,
+        threads: data.threads.map((thread) => ({
+          startedAt: thread.startedAt,
+          title: thread.title,
+          flagged: thread.flagged,
+          messages: thread.messages.map((m) => ({
+            role: m.role,
+            text: m.text,
+            createdAt: m.createdAt,
+            flagged: m.flagged,
+            flagReason: m.flagReason,
+          })),
+        })),
+        earlier: data.earlier.map((m) => ({
+          role: m.role,
+          text: m.text,
+          createdAt: m.createdAt,
+          flagged: m.flagged,
+          flagReason: m.flagReason,
+        })),
+      };
+      const filename = historyExportFilename(
+        payload.deviceName,
+        exportedAt,
+        format,
+      );
+      if (format === "json") {
+        downloadTextFile(
+          filename,
+          "application/json;charset=utf-8",
+          formatHistoryJson(payload),
+        );
+      } else {
+        downloadTextFile(
+          filename,
+          "text/plain;charset=utf-8",
+          formatHistoryText(payload),
+        );
+      }
+      setExportState("idle");
+    } catch {
+      setExportState("error");
+    }
+  }
+
+  const searching = q.length > 0;
+  const empty =
+    history && history.threads.length === 0 && history.earlier.length === 0;
+
+  return (
+    <section className="rounded-3xl border border-zinc-800 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-medium">
+          History
+          {history?.unreadFlagCount ? (
+            <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-xs font-medium text-rose-100">
+              {history.unreadFlagCount} new
+            </span>
+          ) : null}
+        </h2>
+        {history?.unreadFlagCount ? (
+          <button
+            type="button"
+            onClick={() => void markFlagsSeen({ deviceId })}
+            className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-300"
+          >
+            Mark flags seen
+          </button>
+        ) : null}
+      </div>
+      <label className="mt-4 block text-sm text-zinc-400">
+        Search
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+          placeholder="Titles and messages"
+          aria-label="Search history"
+        />
+      </label>
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <label className="min-w-36 flex-1 text-sm text-zinc-400">
+          From
+          <input
+            type="date"
+            value={fromDay}
+            onChange={(e) => setFromDay(e.target.value)}
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+          />
+        </label>
+        <label className="min-w-36 flex-1 text-sm text-zinc-400">
+          To
+          <input
+            type="date"
+            value={toDay}
+            onChange={(e) => setToDay(e.target.value)}
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
+          />
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={exportState === "working"}
+            onClick={() => void onExport("json")}
+            className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportState === "working" ? "Exporting…" : "JSON"}
+          </button>
+          <button
+            type="button"
+            disabled={exportState === "working"}
+            onClick={() => void onExport("txt")}
+            className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {exportState === "working" ? "Exporting…" : "Text"}
+          </button>
+        </div>
+      </div>
+      <p className="mt-2 text-xs text-zinc-500">
+        Search filters the list. Export downloads recent History for this
+        pebble
+        {fromDay || toDay ? " in the dates you picked" : ""} as JSON or plain
+        text.
+      </p>
+      {exportState === "error" ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t export — try again.
+        </p>
+      ) : null}
+      <div className="mt-4 flex max-h-[32rem] flex-col gap-3 overflow-y-auto">
+        {history?.threads.map((thread, i) => (
+          <details
+            key={thread._id}
+            open={searching || i === 0 || thread.flagged}
+            className={`rounded-2xl border bg-zinc-950/40 ${
+              thread.flagged ? "border-rose-500/40" : "border-zinc-800"
+            }`}
+          >
+            <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-amber-100 marker:content-none [&::-webkit-details-marker]:hidden">
+              <ThreadHistoryLabel
+                title={thread.title}
+                startedAt={thread.startedAt}
+                flagged={thread.flagged}
+              />
+            </summary>
+            <ol className="flex flex-col gap-2 px-3 pb-3">
+              {thread.messages.map((m) => (
+                <HistoryLine
+                  key={m._id}
+                  role={m.role}
+                  text={m.text}
+                  at={m.createdAt}
+                  flagged={m.flagged}
+                  flagReason={m.flagReason}
+                  flagSeenAt={m.flagSeenAt}
+                  friendName={friendName}
+                />
+              ))}
+            </ol>
+          </details>
+        ))}
+        {history?.earlier.length ? (
+          <details
+            open={searching}
+            className="rounded-2xl border border-zinc-800 bg-zinc-950/40"
+          >
+            <summary className="cursor-pointer list-none px-3 py-2 text-sm font-medium text-zinc-400 marker:content-none [&::-webkit-details-marker]:hidden">
+              Earlier
+            </summary>
+            <ol className="flex flex-col gap-2 px-3 pb-3">
+              {history.earlier.map((m) => (
+                <HistoryLine
+                  key={m._id}
+                  role={m.role}
+                  text={m.text}
+                  at={m.createdAt}
+                  flagged={m.flagged}
+                  flagReason={m.flagReason}
+                  flagSeenAt={m.flagSeenAt}
+                  friendName={friendName}
+                />
+              ))}
+            </ol>
+          </details>
+        ) : null}
+        {empty ? (
+          <p className="text-zinc-500">
+            {searching ? "No matching conversations." : "No questions yet."}
+          </p>
+        ) : null}
+      </div>
+    </section>
   );
 }
 
