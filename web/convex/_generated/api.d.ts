@@ -15,6 +15,8 @@ import type * as deskPin from "../deskPin.js";
 import type * as deskPinLib from "../deskPinLib.js";
 import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
+import type * as favoriteReplay from "../favoriteReplay.js";
+import type * as favorites from "../favorites.js";
 import type * as firmware from "../firmware.js";
 import type * as flag from "../flag.js";
 import type * as flagNotify from "../flagNotify.js";
@@ -44,6 +46,8 @@ declare const fullApi: ApiFromModules<{
   deskPinLib: typeof deskPinLib;
   deviceInternal: typeof deviceInternal;
   devices: typeof devices;
+  favoriteReplay: typeof favoriteReplay;
+  favorites: typeof favorites;
   firmware: typeof firmware;
   flag: typeof flag;
   flagNotify: typeof flagNotify;
