@@ -134,12 +134,14 @@ Publish a build (Convex **dev** `industrious-peacock-158`):
 
 ```bash
 cd pebble && /tmp/piovenv/bin/pio run -e esp32s3_175c
-/tmp/espvenv/bin/python scripts/publish-firmware.py   # needs FIRMWARE_PUBLISH_SECRET
+/tmp/espvenv/bin/python scripts/publish-firmware.py   # reads FIRMWARE_PUBLISH_SECRET from web/.env.local
 /tmp/espvenv/bin/python scripts/ota-pebble.py --port /dev/ttyACM0
 # or --force to rewrite the other slot even if version is equal
 ```
 
 Pebble checks Convex on boot if the published `version` > `FW_VERSION` (`-DFW_VERSION` in `pebble/platformio.ini`). USB serial `OTA` / `OTA FORCE` / `VER`. Manifest is HMAC-SHA256 (`FIRMWARE_HMAC_KEY` in gitignored `secrets.h` + Convex env); the bin is SHA-256 matched while writing. `setInsecure()` is still used for TLS (same as `/v1/utter`); **HMAC + hash** are the integrity check — do not OTA without them. NVS Wi-Fi/token survive OTA and app-only USB. `--full` USB can wipe NVS.
+
+**Do not ask the human for `FIRMWARE_PUBLISH_SECRET` or `FIRMWARE_HMAC_KEY`.** They are already on this machine: publish secret in gitignored `web/.env.local` (and Convex env on `industrious-peacock-158`); HMAC key in gitignored `pebble/secrets.h`. `scripts/publish-firmware.py` loads `.env.local` itself. Never print these values. If publish fails with 401/503, check that `.env.local` still has `FIRMWARE_PUBLISH_SECRET` and Convex env still has both keys — do not paste them into chat.
 
 `GET /v1/firmware.bin` on `*.convex.site` is cached by Cloudflare (`public, max-age=14400`) even if the handler sends `Cache-Control: no-store`. The pebble must fetch `/v1/firmware.bin?v=<version>&h=<sha8>` or it can download a stale image. Size mismatch + SHA-256 abort keeps the old slot.
 
@@ -195,6 +197,7 @@ Idle/Reply BOOT tap/hold is unchanged when not Thinking. After cancel, wait for 
 - OTA a bin without HMAC + SHA256 (do not treat `setInsecure()` as the firmware check).
 - Drop USB ROM recovery once OTA exists. ROM still cannot paint.
 - Put `XAI_API_KEY`, Wi-Fi password, `DEVICE_TOKEN`, `FIRMWARE_HMAC_KEY`, or `FIRMWARE_PUBLISH_SECRET` in git.
+- Ask the human to paste `FIRMWARE_PUBLISH_SECRET` / `FIRMWARE_HMAC_KEY` / `XAI_API_KEY` / device token. Read gitignored local files or Convex env instead; never echo them.
 - Use PWR as hold-to-talk (short tap is settings; long hold stays AXP power-off).
 - Commit `web/.env.local` or `pebble/secrets.h`.
 - Keep retrying flash in a process that already hit EPROTO — kill, chmod, `--from-addr`.

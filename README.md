@@ -68,7 +68,7 @@ cd pebble
 /tmp/piovenv/bin/pio run -e esp32s3_175c
 
 # publish to Convex, then ask the pebble to download
-/tmp/espvenv/bin/python ../scripts/publish-firmware.py
+/tmp/espvenv/bin/python ../scripts/publish-firmware.py   # uses web/.env.local; do not ask for the secret
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
