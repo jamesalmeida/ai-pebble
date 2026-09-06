@@ -285,7 +285,6 @@ static void showSpeech(const String &eyebrow, const String &body) {
   present();
 }
 
-static String gLastUser;
 static String gLastReply;
 
 enum class Screen : uint8_t { Idle, Reply, Settings };
@@ -1414,9 +1413,8 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
     return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
 
-  String replyHdr, userHdr, lenStr;
+  String replyHdr, lenStr;
   headerLine(hdrs, "x-reply:", &replyHdr);
-  headerLine(hdrs, "x-transcript:", &userHdr);
   headerLine(hdrs, "content-length:", &lenStr);
   int size = lenStr.length() ? lenStr.toInt() : 0;
   if (size <= 0) size = 64 * 1024;
@@ -1458,7 +1456,6 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
   *outLen = got;
   if (got <= 44) return UtterStatus::Fail;
   gLastReply = urlDecode(replyHdr);
-  gLastUser = urlDecode(userHdr);
   return UtterStatus::Ok;
 }
 
@@ -1606,10 +1603,6 @@ void loop() {
       goIdle();
     }
     return;
-  }
-  if (gLastUser.length() && gLastUser != "I didn't catch that.") {
-    showSpeech("you", gLastUser);
-    delay(900);
   }
   showLastReply();
   playWav(reply, replyLen);
