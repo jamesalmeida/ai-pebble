@@ -18,7 +18,7 @@ Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VE
 
 ## Handoff (2026-09-06)
 
-On-device firmware is still **5** until USB-flashed or OTA’d. Tree on this stack is **7** (`-DFW_VERSION=7` in `pebble/platformio.ini`): #9 PWR settings is **6**, this #8 cancel is **7**. `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Stacks on `cursor/pwr-settings-pane-d71f` (PR #15). Merge after or with #15.
+On-device firmware is still **5** until USB-flashed or OTA’d. Tree is **7** (`-DFW_VERSION=7` in `pebble/platformio.ini`): merged #15 / #9 PWR settings is **6**, this #8 cancel is **7**. `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Replaces closed conflicting #16 — cherry-picked `677b7e9` onto `main` @ `75ad940` (merged #15).
 
 | Closed | Open (suggested next) |
 | --- | --- |
