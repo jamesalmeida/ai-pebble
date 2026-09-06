@@ -8,6 +8,8 @@ Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
 Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that file in the **same change** as firmware or app work (and this README if a human needs it). Do that before compacting a long session.
 
+**Latency** and **battery life** are both top priorities (small cell). A slow pebble will not get used; a dead one will not either. Short-PWR standby must not leave the glass or Wi-Fi hot. Parent desk / Convex must not invent chatty device polling that keeps the puck awake. Details: `AGENTS.md` **Latency** and **Battery life**.
+
 ## Stack
 
 | Piece | Choice | Why |

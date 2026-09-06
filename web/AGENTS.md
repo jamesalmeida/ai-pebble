@@ -26,6 +26,10 @@ Convex agent skills for common tasks can be installed by running
 
 **Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag email (#55)**, and memory bookkeeping stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
 
+## Battery life (small cell)
+
+**Battery life is a top priority** (pair with **Latency**). The cell is small; pocket standby that stays warm is already too fast. Do **not** add Convex or parent-desk work that forces the pebble to stay awake — no device heartbeat, long-lived Wi-Fi keep-alive, or chatty poll loop so the desk feels live. The pebble POSTs on hold-to-talk; the desk reads Convex. If a feature needs the puck online while idle, redesign or drop it. Details: root `AGENTS.md` **Battery life**.
+
 ## Parent desk / mobile
 
 iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) because the default Next viewport allows scale > 1 and inputs under 16px trigger auto-zoom that can stick. Root `viewport` now locks `maximumScale: 1` / `userScalable: false` and sets `viewportFit: "cover"`. `.desk-gutter` is 32px plus `env(safe-area-inset-*)`. Text inputs / select / textarea are `text-base` (16px) with `min-h-11` tap targets. Do not ship a `<16px` form control. Firmware unchanged.
