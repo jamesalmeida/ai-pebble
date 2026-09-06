@@ -50,6 +50,8 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 
 **Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
 
+**Flags (v1, in-app only):** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears WAV + transcript/reply — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. Email/push is v2.
+
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
 ```bash

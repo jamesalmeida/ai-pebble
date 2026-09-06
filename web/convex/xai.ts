@@ -11,6 +11,15 @@ import {
   inferChildNameIntent,
   toolResultMessage,
 } from "./childName";
+import {
+  FLAG_CHAT_TOOLS,
+  FLAG_VOICE_TOOLS,
+  FlagHit,
+  flagToolInstructions,
+  flagToolPayload,
+  isFlagTool,
+  parseFlagToolArgs,
+} from "./flag";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
@@ -108,12 +117,15 @@ Give no medical, legal, or adult advice. If the topic is unsafe, tell them to as
 ## Name
 ${childNameToolInstructions()}
 
+## Parent flag
+${flagToolInstructions()}
+
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
 ALWAYS keep answers short enough to speak in a few seconds.`;
 }
 
-type NameToolHandler = (
+type ToolHandler = (
   toolName: string,
   argsJson: string,
 ) => Promise<Record<string, unknown>>;
@@ -144,7 +156,7 @@ async function speechToSpeech(args: {
   pcm: Buffer;
   instructions: string;
   voiceId: string;
-  onFunctionCall?: NameToolHandler;
+  onFunctionCall?: ToolHandler;
 }): Promise<VoiceTurn> {
   const url = `wss://api.x.ai/v1/realtime?model=${VOICE_MODEL}&reasoning.effort=none`;
   const started = Date.now();
@@ -226,7 +238,7 @@ async function speechToSpeech(args: {
           instructions: args.instructions,
           reasoning: { effort: "none" },
           turn_detection: null,
-          tools: CHILD_NAME_VOICE_TOOLS,
+          tools: [...CHILD_NAME_VOICE_TOOLS, ...FLAG_VOICE_TOOLS],
           audio: {
             input: {
               format: { type: "audio/pcm", rate: SAMPLE_RATE },
@@ -355,7 +367,7 @@ async function speechToSpeech(args: {
                 fail(
                   err instanceof Error
                     ? err
-                    : new Error("child name tool failed"),
+                    : new Error("voice tool failed"),
                 );
               } finally {
                 toolsInFlight = false;
@@ -416,6 +428,13 @@ async function ttsWav(text: string, voiceId: string): Promise<ArrayBuffer> {
 }
 
 const nameNoteReturn = v.union(v.string(), v.null());
+const flagReturn = v.union(
+  v.object({
+    reason: v.string(),
+    severity: v.union(v.literal("low"), v.literal("medium"), v.literal("high")),
+  }),
+  v.null(),
+);
 
 type ChildNameSpeechResult = {
   ok: boolean;
@@ -451,12 +470,14 @@ export const voiceTurn = internalAction({
     history: historyValidator,
     voiceId: v.string(),
     deviceId: v.id("devices"),
+    autoPauseOnFlag: v.boolean(),
   },
   returns: v.object({
     transcript: v.string(),
     reply: v.string(),
     audio: v.bytes(),
     nameNote: nameNoteReturn,
+    flag: flagReturn,
   }),
   handler: async (
     ctx,
@@ -466,17 +487,23 @@ export const voiceTurn = internalAction({
     reply: string;
     audio: ArrayBuffer;
     nameNote: string | null;
+    flag: FlagHit | null;
   }> => {
     const pcm = pcmFromWav(args.wav);
     if (pcm.length < 100) {
       throw new Error("empty pcm");
     }
     let nameNote: string | null = null;
+    let flag: FlagHit | null = null;
     const turn = await speechToSpeech({
       pcm,
       instructions: voiceInstructions(args.systemPrompt, args.history),
       voiceId: args.voiceId,
       onFunctionCall: async (toolName, argsJson) => {
+        if (isFlagTool(toolName)) {
+          flag = parseFlagToolArgs(argsJson);
+          return flagToolPayload(args.autoPauseOnFlag);
+        }
         const call = nameToolAction(toolName, argsJson);
         const result: ChildNameSpeechResult = await ctx.runMutation(
           internal.deviceInternal.applyChildNameFromSpeech,
@@ -510,7 +537,7 @@ export const voiceTurn = internalAction({
       turn.pcm.length >= 100
         ? wavFromPcm(turn.pcm, SAMPLE_RATE)
         : await ttsWav(reply, args.voiceId);
-    return { transcript, reply, audio, nameNote };
+    return { transcript, reply, audio, nameNote, flag };
   },
 });
 
@@ -555,19 +582,21 @@ export const chat = internalAction({
     history: historyValidator,
     userText: v.string(),
     deviceId: v.id("devices"),
+    autoPauseOnFlag: v.boolean(),
   },
   returns: v.object({
     reply: v.string(),
     nameNote: nameNoteReturn,
+    flag: flagReturn,
   }),
   handler: async (
     ctx,
     args,
-  ): Promise<{ reply: string; nameNote: string | null }> => {
+  ): Promise<{ reply: string; nameNote: string | null; flag: FlagHit | null }> => {
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${childNameToolInstructions()}`,
+        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
@@ -576,6 +605,7 @@ export const chat = internalAction({
       { role: "user", content: args.userText },
     ];
     let nameNote: string | null = null;
+    let flag: FlagHit | null = null;
 
     for (let step = 0; step < 3; step++) {
       const res = await fetch(`${XAI}/chat/completions`, {
@@ -587,7 +617,7 @@ export const chat = internalAction({
         body: JSON.stringify({
           model: "grok-4-fast-non-reasoning",
           messages,
-          tools: CHILD_NAME_CHAT_TOOLS,
+          tools: [...CHILD_NAME_CHAT_TOOLS, ...FLAG_CHAT_TOOLS],
           tool_choice: "auto",
           max_tokens: 120,
           temperature: 0.7,
@@ -608,6 +638,15 @@ export const chat = internalAction({
           tool_calls: toolCalls,
         });
         for (const call of toolCalls) {
+          if (isFlagTool(call.function.name)) {
+            flag = parseFlagToolArgs(call.function.arguments);
+            messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify(flagToolPayload(args.autoPauseOnFlag)),
+            });
+            continue;
+          }
           const parsed = nameToolAction(
             call.function.name,
             call.function.arguments,
@@ -633,6 +672,7 @@ export const chat = internalAction({
       return {
         reply: text || "Hmm, I am not sure. Ask me again?",
         nameNote,
+        flag,
       };
     }
 
@@ -653,6 +693,7 @@ export const chat = internalAction({
     return {
       reply: "Hmm, I am not sure. Ask me again?",
       nameNote,
+      flag,
     };
   },
 });

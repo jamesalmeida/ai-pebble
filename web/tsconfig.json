@@ -30,5 +30,11 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "childName.test.ts"]
+    "exclude": [
+    "node_modules",
+    "childName.test.ts",
+    "flag.test.ts",
+    "flags.convex.test.ts",
+    "vitest.config.ts"
+  ]
 }

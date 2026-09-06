@@ -9,6 +9,8 @@ import {
   sha256Hex,
 } from "./lib";
 import { childNameInstruction } from "./childName";
+import { resolveTurnFlag, withUnpauseAsk } from "./flag";
+import type { FlagHit } from "./flag";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -60,6 +62,7 @@ http.route({
           threadId: openId,
         })
       : [];
+    const autoPauseOnFlag = found.settings.autoPauseOnFlag === true;
     const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}`;
     const prior = history.map(
       (m: { role: "user" | "assistant"; text: string }) => ({
@@ -72,6 +75,7 @@ http.route({
     let reply = "";
     let audio: ArrayBuffer | null = null;
     let nameNote: string | null = null;
+    let toolFlag: FlagHit | null = null;
 
     try {
       const turn = await ctx.runAction(internal.xai.voiceTurn, {
@@ -80,11 +84,13 @@ http.route({
         history: prior,
         voiceId: found.settings.voiceId,
         deviceId: found.device._id,
+        autoPauseOnFlag,
       });
       userText = turn.transcript;
       reply = turn.reply;
       audio = turn.audio;
       nameNote = turn.nameNote;
+      toolFlag = turn.flag;
     } catch (err) {
       console.error("s2s failed, falling back to stt/chat/tts", err);
     }
@@ -104,9 +110,11 @@ http.route({
           history: prior,
           userText,
           deviceId: found.device._id,
+          autoPauseOnFlag,
         });
         reply = chat.reply;
         nameNote = chat.nameNote;
+        toolFlag = chat.flag;
       } catch (err) {
         console.error(err);
         return new Response("chat failed", { status: 502 });
@@ -123,6 +131,32 @@ http.route({
       }
     }
 
+    const flag = resolveTurnFlag(toolFlag, userText, reply);
+    if (flag) {
+      const applied = await ctx.runMutation(
+        internal.deviceInternal.applyFlagFromSpeech,
+        {
+          deviceId: found.device._id,
+          reason: flag.reason,
+          severity: flag.severity,
+        },
+      );
+      if (applied.paused) {
+        const spoken = withUnpauseAsk(reply);
+        if (spoken !== reply) {
+          reply = spoken;
+          try {
+            audio = await ctx.runAction(internal.xai.speak, {
+              text: reply,
+              voiceId: found.settings.voiceId,
+            });
+          } catch (err) {
+            console.error("tts after auto-pause failed; keeping prior audio", err);
+          }
+        }
+      }
+    }
+
     const threadId = await ctx.runMutation(
       internal.deviceInternal.resolveThread,
       {
@@ -130,11 +164,19 @@ http.route({
         wantNew,
       },
     );
+    const flagFields = flag
+      ? {
+          flagged: true as const,
+          flagReason: flag.reason,
+          flagSeverity: flag.severity,
+        }
+      : {};
     await ctx.runMutation(internal.deviceInternal.appendMessage, {
       deviceId: found.device._id,
       threadId,
       role: "user",
       text: userText,
+      ...flagFields,
     });
     if (nameNote) {
       await ctx.runMutation(internal.deviceInternal.appendMessage, {
@@ -149,6 +191,7 @@ http.route({
       threadId,
       role: "assistant",
       text: reply,
+      ...flagFields,
     });
 
     return new Response(audio, {

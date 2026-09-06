@@ -13,6 +13,7 @@ import type * as childName from "../childName.js";
 import type * as deviceInternal from "../deviceInternal.js";
 import type * as devices from "../devices.js";
 import type * as firmware from "../firmware.js";
+import type * as flag from "../flag.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
 import type * as messages from "../messages.js";
@@ -31,6 +32,7 @@ declare const fullApi: ApiFromModules<{
   deviceInternal: typeof deviceInternal;
   devices: typeof devices;
   firmware: typeof firmware;
+  flag: typeof flag;
   http: typeof http;
   lib: typeof lib;
   messages: typeof messages;

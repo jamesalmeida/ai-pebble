@@ -34,6 +34,7 @@ export const create = mutation({
       systemPrompt: DEFAULT_SYSTEM_PROMPT,
       voiceId: "eve",
       paused: false,
+      autoPauseOnFlag: false,
     });
     return { deviceId, token };
   },
