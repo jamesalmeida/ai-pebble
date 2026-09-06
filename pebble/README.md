@@ -2,7 +2,7 @@
 
 Arduino / PlatformIO firmware for the Waveshare **ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to record. Release to POST a WAV to Convex (`/v1/utter`). Play the WAV reply. The last reply stays on screen; tap idle / tap back; hold to talk again.
+Hold **BOOT** to record. Release to POST a WAV to Convex (`/v1/utter`). Play the WAV reply. The last reply stays on screen; tap idle / tap back; hold to talk again. **PWR short tap** opens a settings placeholder (Wi-Fi / rotate / fw labels); tap again to leave. **PWR long hold** (~4 s) is still AXP2101 power-off.
 
 ## Setup
 
@@ -28,7 +28,7 @@ python3 ../scripts/provision-pebble.py
 # Wi-Fi name, password, and pb_ token (blank token = add this network only)
 ```
 
-Bump `-DFW_VERSION` in `platformio.ini` before publishing so boot will pull a newer image. USB serial: `VER`, `OTA`, `OTA FORCE`, `ROT` / `ROT 0-3` (90° steps; default 1).
+Bump `-DFW_VERSION` in `platformio.ini` before publishing so boot will pull a newer image. USB serial: `VER`, `OTA`, `OTA FORCE`, `ROT` / `ROT 0-3` (90° steps; default 1). PWR short-press is polled from AXP2101 INTSTS over I2C (not a GPIO).
 
 USB-Serial/JTAG on this board is picky. Full gotchas (OTA vs ROM): repo-root `AGENTS.md`.
 

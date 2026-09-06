@@ -12,6 +12,7 @@
 #include <ESP_I2S.h>
 #include "Arduino_GFX_Library.h"
 #include "pin_config.h"
+#include "XPowersLib.h"
 #include "es7210.h"
 #include "es8311.h"
 #include "audio_hal.h"
@@ -49,6 +50,9 @@ static void present() { gfx->flush(); }
 I2SClass i2s;
 Preferences prefs;
 int16_t *pcm = nullptr;
+
+XPowersPMU gPmu;
+static bool gPmuOk = false;
 
 String gToken, gSite;
 
@@ -281,9 +285,133 @@ static void showSpeech(const String &eyebrow, const String &body) {
 static String gLastUser;
 static String gLastReply;
 
-enum class Screen : uint8_t { Idle, Reply };
+enum class Screen : uint8_t { Idle, Reply, Settings };
 static Screen gScreen = Screen::Idle;
+static Screen gSettingsFrom = Screen::Idle;
 static const uint32_t TAP_MS = 280;
+
+static void showLastReply();
+static void goIdle();
+
+static Screen baseScreen() {
+  return gScreen == Screen::Settings ? gSettingsFrom : gScreen;
+}
+
+static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color) {
+  gfx->setTextSize(size);
+  gfx->setTextColor(color);
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds(s, 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, y & ~1);
+  gfx->print(s);
+}
+
+static void drawSettingRow(int16_t y, const char *left, const char *right) {
+  fillEven(70, y, 326, 40, gfx->color565(16, 36, 70));
+  gfx->setTextSize(2);
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setCursor(86, (y + 12) & ~1);
+  gfx->print(left);
+  if (right && right[0]) {
+    int16_t x1, y1;
+    uint16_t tw, th;
+    gfx->getTextBounds(right, 0, 0, &x1, &y1, &tw, &th);
+    int16_t rx = (380 - (int16_t)tw) & ~1;
+    if (rx < 220) rx = 220;
+    gfx->setTextColor(gfx->color565(140, 190, 255));
+    gfx->setCursor(rx, (y + 12) & ~1);
+    gfx->print(right);
+  }
+}
+
+static void clipLabel(const String &in, char *out, size_t maxn) {
+  size_t n = in.length();
+  if (n >= maxn) n = maxn - 1;
+  memcpy(out, in.c_str(), n);
+  out[n] = 0;
+}
+
+static void showSettings() {
+  if (gScreen != Screen::Settings) gSettingsFrom = gScreen;
+  stopOrb();
+  panel->setBrightness(200);
+  gfx->fillScreen(gfx->color565(0, 8, 28));
+  drawCentered("settings", 72, 3, RGB565_WHITE);
+
+  String ssid;
+  if (WiFi.status() == WL_CONNECTED) {
+    ssid = WiFi.SSID();
+  } else if (gWifiN > 0) {
+    ssid = gWifi[0].ssid;
+  } else {
+    ssid = "none";
+  }
+  char wifi[12];
+  clipLabel(ssid, wifi, sizeof(wifi));
+  static const char *kDeg[] = {"0", "90", "180", "270"};
+  const char *deg = gRot <= 3 ? kDeg[gRot] : "?";
+  char fw[8];
+  snprintf(fw, sizeof(fw), "%d", FW_VERSION);
+
+  // v1 rows are labels only (except PWR tap / back dismisses).
+  drawSettingRow(140, "back", "pwr");
+  drawSettingRow(188, "wifi", wifi);
+  drawSettingRow(236, "rotate", deg);
+  drawSettingRow(284, "fw", fw);
+  present();
+  gScreen = Screen::Settings;
+}
+
+static void hideSettings() {
+  if (gSettingsFrom == Screen::Reply && gLastReply.length()) {
+    showLastReply();
+  } else {
+    goIdle();
+  }
+}
+
+static void handlePwrTap() {
+  if (gScreen == Screen::Settings) {
+    hideSettings();
+    return;
+  }
+  if (gScreen == Screen::Idle || gScreen == Screen::Reply) {
+    showSettings();
+  }
+}
+
+static bool initPmu() {
+  if (!gPmu.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL)) {
+    Serial.println("AXP2101 missing");
+    return false;
+  }
+  // Do not retune rails or the charger (cell max 200 mA if we ever
+  // touch charge current). Leave PEK long-press off-time at the chip
+  // default (~4 s). Do not disableLongPressShutdown().
+  gPmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
+  gPmu.clearIrqStatus();
+  gPmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+  Serial.printf("AXP2101 id 0x%x\n", gPmu.getChipID());
+  return true;
+}
+
+// Short PWR is AXP2101 PEK INTSTS (I2C), not a GPIO. The 1.75C
+// schematic does not route AXP_IRQ to a usable ESP32 pin.
+static bool pollPwrShort() {
+  if (!gPmuOk) return false;
+  const uint64_t st = gPmu.getIrqStatus();
+  if (!st) return false;
+  const bool tap = gPmu.isPekeyShortPressIrq();
+  gPmu.clearIrqStatus();
+  return tap;
+}
+
+static void discardPwrEvents() {
+  if (!gPmuOk) return;
+  gPmu.getIrqStatus();
+  gPmu.clearIrqStatus();
+}
 
 static void showLastReply() {
   if (!gLastReply.length()) {
@@ -905,6 +1033,7 @@ void writeWavHeader(uint8_t *header, uint32_t dataBytes) {
 
 bool initAudio() {
   Wire.begin(IIC_SDA, IIC_SCL);
+  gPmuOk = initPmu();
   pinMode(PA, OUTPUT);
   digitalWrite(PA, HIGH);
 
@@ -1043,6 +1172,9 @@ void loop() {
     delay(200);
     ESP.restart();
   }
+  if (pollPwrShort()) {
+    handlePwrTap();
+  }
   if (digitalRead(BOOT_PIN) != LOW) {
     if (gScreen == Screen::Idle && gOrb != OrbMode::Idle) {
       startOrb(OrbMode::Idle);
@@ -1053,20 +1185,24 @@ void loop() {
 
   // Tap vs hold: from the last reply, tap parks on idle; from idle, tap
   // brings that reply back so they can keep the same thread. Hold talks.
+  // Settings is an overlay — BOOT uses the face underneath.
   const uint32_t t0 = millis();
   while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {
     delay(10);
   }
   if (digitalRead(BOOT_PIN) != LOW) {
-    if (gScreen == Screen::Reply) {
+    if (baseScreen() == Screen::Reply) {
       goIdle();
     } else if (gLastReply.length()) {
       showLastReply();
+    } else {
+      goIdle();
     }
     return;
   }
 
-  const bool newThread = (gScreen == Screen::Idle);
+  const bool newThread = (baseScreen() == Screen::Idle);
+  discardPwrEvents();
   startOrb(OrbMode::Listening);
   size_t samples = 0;
   uint8_t chunk[1024];
@@ -1078,6 +1214,7 @@ void loop() {
     samples += add;
   }
   if (samples < SAMPLE_RATE / 4) {
+    discardPwrEvents();
     if (gLastReply.length()) {
       showLastReply();
     } else {
@@ -1093,6 +1230,7 @@ void loop() {
     stopOrb();
     show(Face::Error, "mem");
     gScreen = Screen::Idle;
+    discardPwrEvents();
     return;
   }
   writeWavHeader(wav, dataBytes);
@@ -1106,6 +1244,7 @@ void loop() {
   if (!ok || !reply) {
     show(Face::Error, "net?");
     delay(1200);
+    discardPwrEvents();
     if (gLastReply.length()) {
       showLastReply();
     } else {
@@ -1120,4 +1259,5 @@ void loop() {
   showLastReply();
   playWav(reply, replyLen);
   free(reply);
+  discardPwrEvents();
 }
