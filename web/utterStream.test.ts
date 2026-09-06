@@ -183,6 +183,13 @@ test("META includes rtt: 1 only when the admin response timer is on", () => {
     ).rtt,
     undefined,
   );
+
+  const zero = encodeMetaFrame({ brt: 70, vol: 80, rtt: 0 });
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(zero).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 70,
+    vol: 80,
+  });
 });
 
 test("META includes clamped brt/vol from already-loaded settings", () => {

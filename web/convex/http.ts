@@ -265,7 +265,9 @@ function scheduleLatencySample(
     deviceId: Id<"devices">;
     source: "device" | "server";
     firmwareVersion?: number;
-  } & DeviceLatencyReport,
+    tFirstAudioMs?: number;
+    tMetaMs?: number;
+  },
 ): void {
   const payload: {
     deviceId: Id<"devices">;
@@ -273,16 +275,15 @@ function scheduleLatencySample(
     firmwareVersion?: number;
     tFirstAudioMs?: number;
     tMetaMs?: number;
-    tFirstDeltaMs?: number;
-    tRecordMs?: number;
   } = {
     deviceId: args.deviceId,
     source: args.source,
   };
   if (args.tFirstAudioMs !== undefined) payload.tFirstAudioMs = args.tFirstAudioMs;
-  if (args.tMetaMs !== undefined) payload.tMetaMs = args.tMetaMs;
-  if (args.tFirstDeltaMs !== undefined) payload.tFirstDeltaMs = args.tFirstDeltaMs;
-  if (args.tRecordMs !== undefined) payload.tRecordMs = args.tRecordMs;
+  // tMetaMs is Convex-internal (server sample). Device header is First-Audio only.
+  if (args.source === "server" && args.tMetaMs !== undefined) {
+    payload.tMetaMs = args.tMetaMs;
+  }
   if (args.firmwareVersion !== undefined) {
     payload.firmwareVersion = args.firmwareVersion;
   }

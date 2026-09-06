@@ -116,6 +116,7 @@ export const update = mutation({
       quietHoursTimeZone: quietHours.quietHoursTimeZone,
       brightness,
       volume,
+      // #89 locked: boolean, default false. META uses `rtt` only — never this name.
       responseTimer: args.responseTimer ?? existing.responseTimer ?? false,
     });
     return { childName, assistantName, brightness, volume };

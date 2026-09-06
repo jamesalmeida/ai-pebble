@@ -1,7 +1,8 @@
 /**
- * #89 admin response-timer log. Convex only — firmware on-glass timer later.
+ * #89 admin response-timer log (locked META contract, fw 30 glass timer).
  * Inserts run from /v1/utter via scheduler.runAfter after META / first AUDIO
  * is already on the wire. Never store when settings.responseTimer is off.
+ * Device mark is X-Pebble-T-First-Audio only — never extra header names.
  */
 
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -10,7 +11,6 @@ import { internalMutation, query } from "./_generated/server";
 import {
   clampLatencyMs,
   deviceLatencyReportHasMarks,
-  type DeviceLatencyReport,
 } from "./latencyLib";
 
 export const LATENCY_LIST_LIMIT = 40;
@@ -48,14 +48,19 @@ export const listRecent = query({
   },
 });
 
-function cleanedMarks(args: DeviceLatencyReport): DeviceLatencyReport {
-  const marks: DeviceLatencyReport = {
-    tFirstAudioMs: clampLatencyMs(args.tFirstAudioMs),
-    tMetaMs: clampLatencyMs(args.tMetaMs),
-    tFirstDeltaMs: clampLatencyMs(args.tFirstDeltaMs),
-    tRecordMs: clampLatencyMs(args.tRecordMs),
-  };
-  return deviceLatencyReportHasMarks(marks) ? marks : {};
+function cleanedMarks(args: {
+  source: "device" | "server";
+  tFirstAudioMs?: number;
+  tMetaMs?: number;
+}): { tFirstAudioMs?: number; tMetaMs?: number } {
+  const tFirstAudioMs = clampLatencyMs(args.tFirstAudioMs);
+  // Device contract is tFirstAudioMs only. tMetaMs is Convex-internal (server).
+  const tMetaMs =
+    args.source === "server" ? clampLatencyMs(args.tMetaMs) : undefined;
+  const marks: { tFirstAudioMs?: number; tMetaMs?: number } = {};
+  if (tFirstAudioMs !== undefined) marks.tFirstAudioMs = tFirstAudioMs;
+  if (tMetaMs !== undefined) marks.tMetaMs = tMetaMs;
+  return marks;
 }
 
 export const recordSample = internalMutation({

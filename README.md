@@ -98,7 +98,7 @@ On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus 
 
 **Brightness and volume:** parent desk Settings has sliders (10% steps; glass 10–100, speaker 0–100). Values live in Convex and ride along on the next talk as META `brt` / `vol` (ints). The puck does not stay awake to poll — there is no heartbeat. On-device **bright** / **vol** rows still work locally (← → steppers on the glass). Firmware applies a desk change at the **start** of that utterance (before reply audio), not after it finishes.
 
-**Response timer (admin/debug):** Settings has an **Admin: response timer** toggle, off by default. When on, the next talk includes META `rtt: 1` so the puck can show time-to-first-audio (Hardware). Convex stores latency samples for that pebble (device headers + server first-AUDIO mark) and the desk lists them. Off never logs. This does not add a device poll or slow the spoken reply.
+**Response timer (admin/debug):** Settings has an **Admin: response timer** toggle, off by default. When on, the next talk includes META `"rtt": 1` so the puck can show time-to-first-audio (Hardware, fw 30). Off omits `rtt` (or sends `0`). The puck may report `X-Pebble-T-First-Audio: <ms>` (capture start → first audio); Convex stores that only when the toggle is on, plus a server first-AUDIO mark. Off never logs. This does not add a device poll or slow the spoken reply.
 
 **History titles:** after a successful turn, Convex may add a short 3–6 word title on that thread (kid-safe, topic only). Parent History shows the title first and keeps the timestamp underneath. Older threads without a title still look like today’s time-only list. Title generation runs after History is written — it does not delay puck audio.
 

@@ -867,8 +867,12 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show time-to-first-audio, and Convex stores latency
-              samples. Off never logs. Not a parent feature.
+              puck can show time-to-first-audio. Device may report{" "}
+              <span className="font-mono text-zinc-400">
+                X-Pebble-T-First-Audio
+              </span>{" "}
+              (ms). Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
+              and never logs. Not a parent feature.
             </span>
           </span>
         </label>
@@ -1453,8 +1457,6 @@ function latencyMarks(
   row: {
     tFirstAudioMs?: number;
     tMetaMs?: number;
-    tFirstDeltaMs?: number;
-    tRecordMs?: number;
   },
 ): string {
   const parts: string[] = [];
@@ -1462,10 +1464,6 @@ function latencyMarks(
   if (first) parts.push(`first audio ${first}`);
   const meta = formatLatencyMs(row.tMetaMs);
   if (meta) parts.push(`META ${meta}`);
-  const delta = formatLatencyMs(row.tFirstDeltaMs);
-  if (delta) parts.push(`first delta ${delta}`);
-  const rec = formatLatencyMs(row.tRecordMs);
-  if (rec) parts.push(`record ${rec}`);
   return parts.join(" · ") || "no marks";
 }
 
@@ -1478,8 +1476,9 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
         <h2 className="text-lg font-medium">Latency log (admin)</h2>
         <p className="mt-1 text-xs text-zinc-500">
           Debug samples for this pebble.{" "}
-          <span className="text-zinc-400">Device</span> is on-puck time
-          (piggybacked on the next talk).{" "}
+          <span className="text-zinc-400">Device</span> is{" "}
+          <span className="font-mono">X-Pebble-T-First-Audio</span> (capture
+          start → first audio).{" "}
           <span className="text-zinc-400">Server</span> is Convex request start
           → first AUDIO frame scheduled. Off the audio path — no poll.
         </p>

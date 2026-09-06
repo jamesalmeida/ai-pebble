@@ -119,7 +119,7 @@ test("recordSample stores device and server rows when toggle is on", async () =>
     tMetaMs: 180,
     tFirstDeltaMs: 400,
     tRecordMs: 1500,
-    firmwareVersion: 29,
+    firmwareVersion: 30,
   });
   const serverRow = await t.mutation(internal.latency.recordSample, {
     deviceId,
@@ -139,7 +139,10 @@ test("recordSample stores device and server rows when toggle is on", async () =>
   expect(listed[0]?.tFirstAudioMs).toBe(842);
   expect(listed[1]?.source).toBe("device");
   expect(listed[1]?.tFirstAudioMs).toBe(910);
-  expect(listed[1]?.firmwareVersion).toBe(29);
+  expect(listed[1]?.tMetaMs).toBeUndefined();
+  expect(listed[1]?.tFirstDeltaMs).toBeUndefined();
+  expect(listed[1]?.tRecordMs).toBeUndefined();
+  expect(listed[1]?.firmwareVersion).toBe(30);
 });
 
 test("other users cannot read latency samples", async () => {

@@ -56,7 +56,7 @@ On-device **idle auto-sleep** (#60 / fw 26 / presets fw 29) is NVS `idleSec` sec
 
 ## Parent desk / response timer (#89)
 
-Optional `settings.responseTimer` (bool, default **false**). Desk Settings: **Admin: response timer (debug)** — clearly not a parent product control. Save writes the flag. The next `/v1/utter` META includes `rtt: 1` from the settings row **already loaded** — no extra query, no heartbeat, no poll. Absent `rtt` = off. Hardware owns the on-glass timer (record/send → first AUDIO). Device samples piggyback as headers on the **next** utter (`X-Pebble-T-First-Audio` plus optional stage marks / `X-Pebble-T-Report`). Convex records a **server** mark (request start → first AUDIO scheduled) via `runAfter` after the frame is written. Both land in `latencySamples` only when the toggle is on. Desk debug list labels Device vs Server. Firmware unchanged in this change.
+Optional `settings.responseTimer` (bool, default **false**). Desk Settings: **Admin: response timer (debug)** — clearly not a parent product control. Save writes the flag. The next `/v1/utter` META includes `"rtt": 1` from the settings row **already loaded** — no extra query, no heartbeat, no poll. Off: omit `rtt` or `"rtt": 0`. **Never** put `responseTimer` in META. Hardware (fw 30) owns the on-glass timer. Device may send **only** `X-Pebble-T-First-Audio: <integer ms>` (capture start → first audio start). Store that header **only when the toggle is on**. Do not invent other timing header names. Convex also records a **server** mark (request start → first AUDIO scheduled) via `runAfter` after the frame is written. Both land in `latencySamples` only when the toggle is on. Desk debug list labels Device vs Server.
 
 ## Parent desk / devices (#26)
 

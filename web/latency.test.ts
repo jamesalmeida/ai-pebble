@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   LATENCY_HEADER_FIRST_AUDIO,
-  LATENCY_HEADER_FIRST_DELTA,
-  LATENCY_HEADER_META,
-  LATENCY_HEADER_RECORD,
-  LATENCY_HEADER_REPORT,
   LATENCY_MS_MAX,
   clampLatencyMs,
   deviceLatencyReportHasMarks,
@@ -29,48 +25,22 @@ test("parseLatencyMsHeader reads integer milliseconds", () => {
   assert.equal(parseLatencyMsHeader("nope"), undefined);
 });
 
-test("parseDeviceLatencyHeaders prefers individual headers over JSON", () => {
+test("parseDeviceLatencyHeaders reads only X-Pebble-T-First-Audio", () => {
   const headers = new Headers({
     [LATENCY_HEADER_FIRST_AUDIO]: "910",
-    [LATENCY_HEADER_META]: "180",
-    [LATENCY_HEADER_FIRST_DELTA]: "400",
-    [LATENCY_HEADER_RECORD]: "1500",
-    [LATENCY_HEADER_REPORT]: JSON.stringify({
-      tFirstAudioMs: 1,
-      tMetaMs: 2,
-      tFirstDeltaMs: 3,
-      tRecordMs: 4,
-    }),
+    "X-Pebble-T-Meta": "180",
+    "X-Pebble-T-Report": JSON.stringify({ tFirstAudioMs: 1 }),
   });
   assert.deepEqual(parseDeviceLatencyHeaders(headers), {
     tFirstAudioMs: 910,
-    tMetaMs: 180,
-    tFirstDeltaMs: 400,
-    tRecordMs: 1500,
   });
 });
 
-test("X-Pebble-T-Report fills missing header fields", () => {
-  const headers = new Headers({
-    [LATENCY_HEADER_REPORT]: JSON.stringify({ tFirstAudioMs: 1234 }),
-  });
-  assert.deepEqual(parseDeviceLatencyHeaders(headers), {
-    tFirstAudioMs: 1234,
-    tMetaMs: undefined,
-    tFirstDeltaMs: undefined,
-    tRecordMs: undefined,
-  });
-  assert.equal(
-    deviceLatencyReportHasMarks(parseDeviceLatencyHeaders(headers)),
-    true,
-  );
-});
-
-test("empty or junk timing headers produce no marks", () => {
+test("empty or junk First-Audio header produces no marks", () => {
   assert.deepEqual(parseDeviceLatencyHeaders(new Headers()), {});
   assert.deepEqual(
     parseDeviceLatencyHeaders(
-      new Headers({ [LATENCY_HEADER_REPORT]: "not-json" }),
+      new Headers({ [LATENCY_HEADER_FIRST_AUDIO]: "nope" }),
     ),
     {},
   );

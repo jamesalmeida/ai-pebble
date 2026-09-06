@@ -156,7 +156,7 @@ export const STREAM_META = {
 export type StreamMetaLevels = {
   brt?: number | null;
   vol?: number | null;
-  /** #89: true / 1 → META `rtt: 1`. Off omits the key. */
+  /** #89 locked: true / 1 → META `"rtt": 1`. Off omits `rtt` (or may send `0`). Never `responseTimer`. */
   rtt?: boolean | number | null;
 };
 
