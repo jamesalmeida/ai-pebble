@@ -20,8 +20,8 @@ Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that fil
 The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), never on the toy and never in the Next.js bundle.
 
 ```
-pebble --HTTPS WAV--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
-                         |  (stream + mute are the product; X-Pebble-Stream: 1 soft flag)
+pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
+                         |  (stream + mute are the product; fw 11 always sends the flag)
                          +-- tables: devices, settings, threads, messages, firmware
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
