@@ -867,16 +867,22 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show hold-to-talk → first I2S (what the kid hears). After
-              that I2S the device reports{" "}
+              puck can show hold-to-talk → first I2S (what the kid hears).
+              Latency log{" "}
+              <span className="text-zinc-400">Device (to ear)</span> is that
+              hold→ear mark from{" "}
               <span className="font-mono text-zinc-400">POST /v1/latency</span>{" "}
               (
               <span className="font-mono text-zinc-400">
                 X-Pebble-T-First-Audio
               </span>{" "}
-              or JSON <span className="font-mono text-zinc-400">tFirstAudioMs</span>
-              ). Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
-              and never logs. Not a parent feature.
+              or JSON{" "}
+              <span className="font-mono text-zinc-400">tFirstAudioMs</span>
+              ).{" "}
+              <span className="text-zinc-400">Server (first-byte)</span> is
+              Convex request start → first AUDIO on the wire. Off omits{" "}
+              <span className="font-mono text-zinc-400">rtt</span> and never
+              logs. Not a parent feature.
             </span>
           </span>
         </label>
@@ -1480,14 +1486,14 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
         <h2 className="text-lg font-medium">Latency log (admin)</h2>
         <p className="mt-1 text-xs text-zinc-500">
           Debug samples for this pebble.{" "}
-          <span className="text-zinc-400">Device</span> is{" "}
+          <span className="text-zinc-400">Device (to ear)</span> is{" "}
           <span className="font-mono">POST /v1/latency</span> after the first
           successful I2S write (hold→ear;{" "}
           <span className="font-mono">X-Pebble-T-First-Audio</span> /{" "}
           <span className="font-mono">tFirstAudioMs</span>).{" "}
-          <span className="text-zinc-400">Server</span> is Convex request start
-          → first AUDIO frame scheduled — not puck-to-ear if Wi-Fi stalled
-          before play. Off the audio path — no poll.
+          <span className="text-zinc-400">Server (first-byte)</span> is Convex
+          request start → first AUDIO frame scheduled — not puck-to-ear if
+          Wi-Fi stalled before play. Off the audio path — no poll.
         </p>
       </div>
       {samples === undefined ? (
@@ -1503,8 +1509,10 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
               key={row._id}
               className="rounded-2xl bg-zinc-950/40 px-3 py-2 text-sm text-zinc-300"
             >
-              <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-                {row.source === "device" ? "Device" : "Server"}
+              <p className="text-[11px] tracking-wide text-zinc-500">
+                {row.source === "device"
+                  ? "Device (to ear)"
+                  : "Server (first-byte)"}
                 {row.firmwareVersion !== undefined
                   ? ` · fw ${row.firmwareVersion}`
                   : ""}{" "}
