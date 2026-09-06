@@ -21,6 +21,57 @@ export const AUDIO_FRAME_MAX = 4096;
 export const AUDIO_FLUSH_HOT = 2048;
 export const AUDIO_FLUSH_MIN = 1024;
 
+/** 16 kHz s16le mono. */
+export const PCM_BYTES_PER_SECOND = SAMPLE_RATE * 2;
+export const STREAM_REPLY_SOFT_CAP_SECONDS = 60;
+export const FULL_WAV_REPLY_CAP_SECONDS = 30;
+export const WAV_HEADER_BYTES = 44;
+/** Convex `v.bytes()` argument/return budget. Stay under this for assembled WAVs. */
+export const CONVEX_BYTES_MAX = 1_000_000;
+
+/** Soft cap for streamed AUDIO (~60 s). Extra PCM is dropped, not a 502. */
+export const STREAM_PCM_SOFT_CAP_BYTES =
+  PCM_BYTES_PER_SECOND * STREAM_REPLY_SOFT_CAP_SECONDS;
+
+/** Full-WAV / `v.bytes()` cap (~30 s of PCM + 44-byte header stays under 1 MB). */
+export const FULL_WAV_PCM_CAP_BYTES = Math.min(
+  PCM_BYTES_PER_SECOND * FULL_WAV_REPLY_CAP_SECONDS,
+  CONVEX_BYTES_MAX - WAV_HEADER_BYTES,
+);
+
+function evenFloor(n: number): number {
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n - (n % 2);
+}
+
+/** Sample-align (even bytes) so `alreadyWritten + result` stays ≤ cap. */
+export function clipPcmToCap(
+  pcm: Uint8Array,
+  alreadyWritten: number,
+  capBytes: number,
+): Uint8Array {
+  const cap = evenFloor(capBytes);
+  const written = Math.max(0, alreadyWritten);
+  const room = evenFloor(cap - written);
+  if (room <= 0 || pcm.length === 0) {
+    return pcm.subarray(0, 0);
+  }
+  if (pcm.length <= room) return pcm;
+  return pcm.subarray(0, room);
+}
+
+export function clampPcmToCap(pcm: Uint8Array, capBytes: number): Uint8Array {
+  return clipPcmToCap(pcm, 0, capBytes);
+}
+
+export function clampFullWavPcm(pcm: Uint8Array): Uint8Array {
+  return clampPcmToCap(pcm, FULL_WAV_PCM_CAP_BYTES);
+}
+
+export function clampStreamPcm(pcm: Uint8Array): Uint8Array {
+  return clampPcmToCap(pcm, STREAM_PCM_SOFT_CAP_BYTES);
+}
+
 export type DecodedFrame = {
   type: number;
   payload: Uint8Array;
@@ -167,6 +218,7 @@ export function streamWriter(push: StreamPush): StreamWriter {
   let audioChain = Promise.resolve();
   const pending: Promise<void>[] = [];
   let lastTranscript = "";
+  let pcmWritten = 0;
 
   const track = (p: Promise<void>) => {
     pending.push(p);
@@ -203,7 +255,10 @@ export function streamWriter(push: StreamPush): StreamWriter {
       enqueueText(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(text)));
     },
     audio: (pcm) => {
-      emitAudioChunks(audio.push(pcm));
+      const slice = clipPcmToCap(pcm, pcmWritten, STREAM_PCM_SOFT_CAP_BYTES);
+      if (slice.length === 0) return;
+      pcmWritten += slice.length;
+      emitAudioChunks(audio.push(slice));
     },
     flushAudio: async () => {
       emitAudioChunks(audio.flush());
@@ -381,7 +436,8 @@ export function foldUtterFrames(
 }
 
 export function legacyWavFromFold(fold: FoldedUtter): ArrayBuffer {
-  return fold.pcm.length > 0 ? wavFromPcmBytes(fold.pcm) : silentWav();
+  const pcm = clampFullWavPcm(fold.pcm);
+  return pcm.length > 0 ? wavFromPcmBytes(pcm) : silentWav();
 }
 
 export function pcmFromWavBytes(wav: ArrayBuffer): Uint8Array {

@@ -43,12 +43,26 @@ import {
   rememberToolInstructions,
   rememberToolResultMessage,
 } from "./memory";
-import { allocUtterSeq, pcmFromWavBytes, streamWriter } from "./utterStream";
+import {
+  STREAM_PCM_SOFT_CAP_BYTES,
+  allocUtterSeq,
+  clampFullWavPcm,
+  clipPcmToCap,
+  pcmFromWavBytes,
+  streamWriter,
+  wavFromPcmBytes,
+} from "./utterStream";
+import {
+  VOICE_CRITICAL_LENGTH,
+  VOICE_STYLE_RULES,
+} from "./lib";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
 const VOICE_MODEL = "grok-voice-latest";
-const VOICE_TIMEOUT_MS = 28_000;
+/** Must cover a ~60 s streamed story plus session setup / tools. */
+const VOICE_TIMEOUT_MS = 75_000;
+const CHAT_MAX_TOKENS = 400;
 const APPEND_CHUNK = 3200;
 
 function apiKey(): string {
@@ -84,30 +98,6 @@ function pcmFromWav(wav: ArrayBuffer): Buffer {
   return bytes;
 }
 
-function wavFromPcm(pcm: Buffer, sampleRate: number): ArrayBuffer {
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write("WAVEfmt ", 8);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return toArrayBuffer(Buffer.concat([header, pcm]));
-}
-
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  return buf.buffer.slice(
-    buf.byteOffset,
-    buf.byteOffset + buf.byteLength,
-  ) as ArrayBuffer;
-}
-
 function voiceInstructions(
   systemPrompt: string,
   history: Array<{ role: "user" | "assistant"; text: string }>,
@@ -135,10 +125,7 @@ ${systemPrompt}
 Give no medical, legal, or adult advice. If the topic is unsafe, tell them to ask a grown-up.
 
 ## Voice & Communication Style
-- Spoken word only: no markdown, no bullet lists, no emojis, no stage directions.
-- 1–2 short sentences unless they ask for a story.
-- Respond only in English.
-- If the input is empty, garbled, or clearly incomplete, ask a short clarification instead of guessing.
+${VOICE_STYLE_RULES}
 
 ## Name
 ${childNameToolInstructions()}
@@ -152,7 +139,7 @@ ${flagToolInstructions()}
 
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
-ALWAYS keep answers short enough to speak in a few seconds.`;
+${VOICE_CRITICAL_LENGTH}`;
 }
 
 type ToolHandler = (
@@ -204,6 +191,7 @@ async function speechToSpeech(args: {
     });
 
     const audioChunks: Buffer[] = [];
+    let streamedPcm = 0;
     let transcript = "";
     let reply = "";
     let settled = false;
@@ -249,6 +237,22 @@ async function speechToSpeech(args: {
         reply: reply.trim(),
         pcm: Buffer.concat(audioChunks),
       });
+    };
+
+    const takePcm = (pcm: Buffer) => {
+      const slice = clipPcmToCap(
+        new Uint8Array(pcm),
+        streamedPcm,
+        STREAM_PCM_SOFT_CAP_BYTES,
+      );
+      if (slice.length === 0) {
+        if (streamedPcm >= STREAM_PCM_SOFT_CAP_BYTES) succeed();
+        return;
+      }
+      audioChunks.push(Buffer.from(slice));
+      streamedPcm += slice.length;
+      if (!toolsInFlight) args.stream?.audio(slice);
+      if (streamedPcm >= STREAM_PCM_SOFT_CAP_BYTES) succeed();
     };
 
     const send = (obj: unknown) => {
@@ -299,7 +303,7 @@ async function speechToSpeech(args: {
 
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
-        audioChunks.push(Buffer.from(data as Buffer));
+        takePcm(Buffer.from(data as Buffer));
         return;
       }
       let event: Record<string, unknown>;
@@ -334,10 +338,8 @@ async function speechToSpeech(args: {
         case "response.output_audio.delta":
         case "response.audio.delta": {
           if (typeof event.delta === "string" && event.delta) {
-            const pcm = Buffer.from(event.delta, "base64");
-            audioChunks.push(pcm);
-            // AUDIO first — never wait on REPLY_DELTA.
-            if (!toolsInFlight) args.stream?.audio(pcm);
+            // AUDIO first — never wait on REPLY_DELTA. Soft-cap ~60 s.
+            takePcm(Buffer.from(event.delta, "base64"));
           }
           break;
         }
@@ -395,6 +397,7 @@ async function speechToSpeech(args: {
             toolsInFlight = true;
             expectSpokenAfterTools = true;
             audioChunks.length = 0;
+            streamedPcm = 0;
             reply = "";
             // Pause AUDIO until the post-tool spoken response (same as today).
             void (async () => {
@@ -725,10 +728,12 @@ export const voiceTurn = internalAction({
     const transcript = turn.transcript || "I didn't catch that.";
     await applyInferredNames(ctx, args.deviceId, transcript, state);
     const reply = turn.reply || "Hmm, I am not sure. Ask me again?";
-    const audio =
+    const rawPcm =
       turn.pcm.length >= 100
-        ? wavFromPcm(turn.pcm, SAMPLE_RATE)
-        : await ttsWav(reply, args.voiceId);
+        ? new Uint8Array(turn.pcm)
+        : pcmFromWavBytes(await ttsWav(reply, args.voiceId));
+    // v.bytes() cannot exceed ~1 MB — clamp instead of 502.
+    const audio = wavFromPcmBytes(clampFullWavPcm(rawPcm));
     return {
       transcript,
       reply,
@@ -824,7 +829,7 @@ async function runChat(
             ...FLAG_CHAT_TOOLS,
           ],
           tool_choice: "auto",
-          max_tokens: 120,
+          max_tokens: CHAT_MAX_TOKENS,
           temperature: 0.7,
         }),
       });
@@ -898,7 +903,8 @@ export const speak = internalAction({
   args: { text: v.string(), voiceId: v.string() },
   returns: v.bytes(),
   handler: async (_ctx, args) => {
-    return await ttsWav(args.text, args.voiceId);
+    const wav = await ttsWav(args.text, args.voiceId);
+    return wavFromPcmBytes(clampFullWavPcm(pcmFromWavBytes(wav)));
   },
 });
 

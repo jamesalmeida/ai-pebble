@@ -38,6 +38,10 @@ Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. P
 
 `memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health/stranger-danger, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: list + delete one / clear all — **no manual add**. Speech `forget` is not in v1. `/v1/utter` injects `Known facts:`. Firmware unchanged.
 
+## Reply length (#1)
+
+`voiceInstructions` / `DEFAULT_SYSTEM_PROMPT` allow a requested story past 1–2 sentences (still kid-safe, spoken-word). Stream AUDIO soft-caps at **~60 s** (`STREAM_PCM_SOFT_CAP_BYTES`); extra PCM is dropped. Full WAV / `v.bytes()` clamps to **~30 s / 1 MB** (`FULL_WAV_PCM_CAP_BYTES`) instead of 502. Firmware owns swipe-scroll and the repeat arrow.
+
 ## Parent desk / flags (#2)
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. v1 badge is parent History only (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.

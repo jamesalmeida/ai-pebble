@@ -5,10 +5,16 @@ import {
   AUDIO_FLUSH_MIN,
   AUDIO_FRAME_MAX,
   AudioChunker,
+  CONVEX_BYTES_MAX,
   FRAME,
+  FULL_WAV_PCM_CAP_BYTES,
   SAMPLE_RATE,
   STREAM_META,
+  STREAM_PCM_SOFT_CAP_BYTES,
+  WAV_HEADER_BYTES,
   allocUtterSeq,
+  clampFullWavPcm,
+  clipPcmToCap,
   decodeFrames,
   encodeEndFrame,
   encodeErrorFrame,
@@ -329,6 +335,56 @@ test("silentWav is a tiny valid PCM WAV with no audible samples", () => {
   assert.ok(pcm.length > 0);
   assert.ok(pcm.length % 2 === 0);
   assert.ok(pcm.every((b) => b === 0));
+});
+
+test("clipPcmToCap sample-aligns and stops at the stream / WAV budgets", () => {
+  assert.equal(STREAM_PCM_SOFT_CAP_BYTES, SAMPLE_RATE * 2 * 60);
+  assert.equal(FULL_WAV_PCM_CAP_BYTES, SAMPLE_RATE * 2 * 30);
+  assert.ok(FULL_WAV_PCM_CAP_BYTES + WAV_HEADER_BYTES <= CONVEX_BYTES_MAX);
+
+  const first = clipPcmToCap(new Uint8Array(100), 0, 64);
+  assert.equal(first.length, 64);
+  const rest = clipPcmToCap(new Uint8Array(100), 64, 64);
+  assert.equal(rest.length, 0);
+  const oddCap = clipPcmToCap(new Uint8Array(9), 0, 7);
+  assert.equal(oddCap.length, 6);
+  assert.equal(clampFullWavPcm(new Uint8Array(FULL_WAV_PCM_CAP_BYTES + 80)).length, FULL_WAV_PCM_CAP_BYTES);
+});
+
+test("streamWriter drops AUDIO after the ~60s soft cap and still ends", async () => {
+  const audioBytes: number[] = [];
+  let ended = false;
+  const push = (type: number, payload: ArrayBuffer) => {
+    if (type === FRAME.AUDIO) audioBytes.push(payload.byteLength);
+    if (type === FRAME.END) ended = true;
+    return Promise.resolve();
+  };
+  const sink = streamWriter(push);
+  sink.audio(new Uint8Array(STREAM_PCM_SOFT_CAP_BYTES - 16).fill(1));
+  sink.audio(new Uint8Array(64).fill(2));
+  sink.audio(new Uint8Array(32).fill(3));
+  sink.replyDelta("once upon a time");
+  await sink.end({ reply: "once upon a time", transcript: "story" });
+  const total = audioBytes.reduce((n, b) => n + b, 0);
+  assert.equal(total, STREAM_PCM_SOFT_CAP_BYTES);
+  assert.equal(ended, true);
+});
+
+test("legacy WAV wrap clamps over-long PCM instead of overflowing v.bytes()", () => {
+  const pcm = new Uint8Array(FULL_WAV_PCM_CAP_BYTES + 4_000).fill(5);
+  const fold = foldUtterFrames([
+    { type: FRAME.AUDIO, payload: pcm },
+    {
+      type: FRAME.END,
+      payload: new TextEncoder().encode(
+        JSON.stringify({ reply: "long", transcript: "story", ok: true }),
+      ),
+    },
+  ]);
+  assert.equal(fold.pcm.length, pcm.length);
+  const wav = legacyWavFromFold(fold);
+  assert.ok(wav.byteLength <= CONVEX_BYTES_MAX);
+  assert.equal(pcmFromWavBytes(wav).length, FULL_WAV_PCM_CAP_BYTES);
 });
 
 test("pcmFromWavBytes strips a RIFF header and leaves raw PCM", () => {
