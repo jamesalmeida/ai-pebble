@@ -1082,38 +1082,138 @@ bool initAudio() {
   return true;
 }
 
-bool postUtterance(const uint8_t *wav, size_t len, uint8_t **out, size_t *outLen,
-                   bool newThread) {
-  WiFiClientSecure client;
-  client.setInsecure();
+// BOOT-during-Thinking cancel (#8). Watch task only reads GPIO0 and
+// stop()s the utter socket — no gfx. HTTP/I2S stay on loop (core 1).
+enum class UtterStatus : uint8_t { Ok, Fail, Canceled };
+
+static WiFiClientSecure gUtterTls;
+static volatile bool gCancelUtter = false;
+static volatile bool gWatchCancel = false;
+static TaskHandle_t gCancelTask = nullptr;
+
+static void abortUtterSocket() {
+  gCancelUtter = true;
+  gUtterTls.setTimeout(1);
+  gUtterTls.stop();
+}
+
+static void cancelWatchTask(void *) {
+  // The send-release may still be bouncing. Wait until BOOT is high,
+  // then any new press (tap or hold) is cancel — do not record.
+  while (gWatchCancel && digitalRead(BOOT_PIN) == LOW) {
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  vTaskDelay(pdMS_TO_TICKS(40));
+  while (gWatchCancel) {
+    if (digitalRead(BOOT_PIN) == LOW) {
+      abortUtterSocket();
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+  gCancelTask = nullptr;
+  vTaskDelete(nullptr);
+}
+
+static void startCancelWatch() {
+  gCancelUtter = false;
+  gWatchCancel = true;
+  if (gCancelTask == nullptr) {
+    xTaskCreatePinnedToCore(cancelWatchTask, "cancel", 4096, nullptr, 2,
+                            &gCancelTask, 1);
+  }
+}
+
+static void stopCancelWatch() {
+  gWatchCancel = false;
+  uint32_t t0 = millis();
+  while (gCancelTask != nullptr && millis() - t0 < 250) {
+    delay(5);
+  }
+  gCancelTask = nullptr;
+}
+
+static void waitBootReleased() {
+  while (digitalRead(BOOT_PIN) == LOW) {
+    delay(10);
+  }
+  delay(40);
+}
+
+static void showCanceled() {
+  stopOrb();
+  panel->setBrightness(180);
+  gfx->fillScreen(gfx->color565(0, 8, 28));
+  drawCentered("canceled", 220, 3, RGB565_WHITE);
+  present();
+  delay(400);
+}
+
+static void restoreAfterCancel() {
+  showCanceled();
+  waitBootReleased();
+  discardPwrEvents();
+  if (gLastReply.length()) {
+    showLastReply();
+  } else {
+    goIdle();
+  }
+}
+
+static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
+                                 size_t *outLen, bool newThread) {
+  *out = nullptr;
+  *outLen = 0;
+  if (gCancelUtter) return UtterStatus::Canceled;
+
+  gUtterTls.setTimeout(60000);
+  gUtterTls.stop();
+  delay(5);
+  gUtterTls.setInsecure();
   HTTPClient http;
   String url = gSite + "/v1/utter";
-  if (!http.begin(client, url)) return false;
+  if (!http.begin(gUtterTls, url)) return UtterStatus::Fail;
   const char *keys[] = {"X-Reply", "X-Transcript"};
   http.collectHeaders(keys, 2);
   http.addHeader("Authorization", String("Bearer ") + gToken);
   http.addHeader("Content-Type", "audio/wav");
   http.addHeader("X-Thread", newThread ? "new" : "continue");
+  http.setReuse(false);
   http.setTimeout(60000);
+  if (gCancelUtter) {
+    http.end();
+    return UtterStatus::Canceled;
+  }
   int code = http.POST(const_cast<uint8_t *>(wav), len);
+  if (gCancelUtter) {
+    http.end();
+    return UtterStatus::Canceled;
+  }
   if (code != 200) {
     Serial.printf("utter HTTP %d %s\n", code, http.getString().c_str());
     http.end();
-    return false;
+    return UtterStatus::Fail;
   }
-  gLastReply = urlDecode(http.header("X-Reply"));
-  gLastUser = urlDecode(http.header("X-Transcript"));
+  const String replyHdr = urlDecode(http.header("X-Reply"));
+  const String userHdr = urlDecode(http.header("X-Transcript"));
   WiFiClient *stream = http.getStreamPtr();
   int size = http.getSize();
   if (size <= 0) size = 64 * 1024;
   *out = (uint8_t *)ps_malloc(size);
   if (!*out) {
     http.end();
-    return false;
+    return UtterStatus::Fail;
   }
   size_t got = 0;
   unsigned long start = millis();
   while (http.connected() && got < (size_t)size && millis() - start < 30000) {
+    if (gCancelUtter) {
+      free(*out);
+      *out = nullptr;
+      *outLen = 0;
+      http.end();
+      return UtterStatus::Canceled;
+    }
     size_t avail = stream->available();
     if (!avail) {
       delay(5);
@@ -1121,9 +1221,19 @@ bool postUtterance(const uint8_t *wav, size_t len, uint8_t **out, size_t *outLen
     }
     got += stream->readBytes(*out + got, avail);
   }
+  if (gCancelUtter) {
+    free(*out);
+    *out = nullptr;
+    *outLen = 0;
+    http.end();
+    return UtterStatus::Canceled;
+  }
   *outLen = got;
   http.end();
-  return got > 44;
+  if (got <= 44) return UtterStatus::Fail;
+  gLastReply = replyHdr;
+  gLastUser = userHdr;
+  return UtterStatus::Ok;
 }
 
 void playWav(const uint8_t *data, size_t len) {
@@ -1186,6 +1296,7 @@ void loop() {
   // Tap vs hold: from the last reply, tap parks on idle; from idle, tap
   // brings that reply back so they can keep the same thread. Hold talks.
   // Settings is an overlay — BOOT uses the face underneath.
+  // During Thinking, BOOT is cancel (see startCancelWatch) — not this path.
   const uint32_t t0 = millis();
   while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {
     delay(10);
@@ -1224,9 +1335,11 @@ void loop() {
   }
 
   startOrb(OrbMode::Thinking);
+  startCancelWatch();
   uint32_t dataBytes = samples * 2;
   uint8_t *wav = (uint8_t *)ps_malloc(44 + dataBytes);
   if (!wav) {
+    stopCancelWatch();
     stopOrb();
     show(Face::Error, "mem");
     gScreen = Screen::Idle;
@@ -1238,10 +1351,22 @@ void loop() {
 
   uint8_t *reply = nullptr;
   size_t replyLen = 0;
-  bool ok = postUtterance(wav, 44 + dataBytes, &reply, &replyLen, newThread);
+  UtterStatus utter =
+      postUtterance(wav, 44 + dataBytes, &reply, &replyLen, newThread);
   free(wav);
+  wav = nullptr;
+  stopCancelWatch();
+  if (utter == UtterStatus::Canceled) {
+    if (reply) {
+      free(reply);
+      reply = nullptr;
+    }
+    Serial.println("utter canceled");
+    restoreAfterCancel();
+    return;
+  }
   stopOrb();
-  if (!ok || !reply) {
+  if (utter != UtterStatus::Ok || !reply) {
     show(Face::Error, "net?");
     delay(1200);
     discardPwrEvents();
