@@ -742,6 +742,31 @@ static bool jsonStr(const String &j, const char *key, String *out) {
   return true;
 }
 
+// END / ERROR payloads may contain escaped quotes. jsonStr stops at the
+// first '"' and is fine for OTA hex fields; do not reuse it here.
+static bool jsonQuoted(const String &j, const char *key, String *out) {
+  String pat = String("\"") + key + "\":\"";
+  int i = j.indexOf(pat);
+  if (i < 0) return false;
+  i += pat.length();
+  out->remove(0);
+  while (i < (int)j.length()) {
+    const char c = j[i++];
+    if (c == '\\' && i < (int)j.length()) {
+      const char n = j[i++];
+      if (n == 'n') *out += '\n';
+      else if (n == 'r') *out += '\r';
+      else if (n == 't') *out += '\t';
+      else *out += n;
+    } else if (c == '"') {
+      return true;
+    } else {
+      *out += c;
+    }
+  }
+  return false;
+}
+
 static int gOtaLastPct = -1;
 
 static void drawOtaChrome() {
@@ -1339,10 +1364,348 @@ static bool headerLine(const String &hdrs, const char *key, String *out) {
   return true;
 }
 
-static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
-                                 size_t *outLen, bool newThread) {
-  *out = nullptr;
-  *outLen = 0;
+enum : uint8_t {
+  kFrmMeta = 1,
+  kFrmUser = 2,
+  kFrmDelta = 3,
+  kFrmAudio = 4,
+  kFrmEnd = 5,
+  kFrmErr = 6,
+};
+
+static const uint32_t kAudioFrameMax = 4096;
+static const uint32_t kTextFrameMax = 4096;
+static const size_t kReplyMax = 1400;
+static const size_t kPaintAfterPcm = 3200; // ~100 ms @ 16 kHz s16le
+static const uint32_t kPaintMinMs = 180;
+static const uint32_t kBodyIdleMs = 20000;
+static const uint32_t kBodyTotalMs = 60000;
+
+enum class BodyKind : uint8_t { Length, Chunked, Close };
+
+struct UtterBody {
+  BodyKind kind = BodyKind::Close;
+  bool eof = false;
+  bool chunkNeedSize = true;
+  int64_t left = 0;
+  String push;
+};
+
+static uint32_t be32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+         ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static bool headerBodySplit(const String &hdrs, String *head, String *rest) {
+  int i = hdrs.indexOf("\r\n\r\n");
+  if (i >= 0) {
+    *head = hdrs.substring(0, i);
+    *rest = hdrs.substring(i + 4);
+    return true;
+  }
+  i = hdrs.indexOf("\n\n");
+  if (i >= 0) {
+    *head = hdrs.substring(0, i);
+    *rest = hdrs.substring(i + 2);
+    return true;
+  }
+  return false;
+}
+
+static bool rawPending(const UtterBody *b) {
+  return b->push.length() > 0 || gUtterTls.available() > 0;
+}
+
+static int rawRead(UtterBody *b, uint8_t *dst, size_t n, unsigned long deadline) {
+  size_t got = 0;
+  if (b->push.length() && n) {
+    const size_t take = n < (size_t)b->push.length() ? n : (size_t)b->push.length();
+    memcpy(dst, b->push.c_str(), take);
+    b->push.remove(0, take);
+    got += take;
+  }
+  while (got < n) {
+    if (gCancelUtter) return -2;
+    const int avail = gUtterTls.available();
+    if (avail > 0) {
+      size_t want = n - got;
+      if (want > (size_t)avail) want = (size_t)avail;
+      const int r = gUtterTls.readBytes(dst + got, want);
+      if (r > 0) {
+        got += (size_t)r;
+        continue;
+      }
+    }
+    if (!gUtterTls.connected() && !gUtterTls.available() && !b->push.length()) {
+      return got > 0 ? (int)got : -1;
+    }
+    if (millis() >= deadline) return got > 0 ? (int)got : -1;
+    delay(2);
+  }
+  return (int)got;
+}
+
+static int rawByte(UtterBody *b, unsigned long deadline) {
+  uint8_t c = 0;
+  const int n = rawRead(b, &c, 1, deadline);
+  if (n == 1) return c;
+  return n;
+}
+
+static bool readChunkSize(UtterBody *b, unsigned long deadline, uint32_t *sz) {
+  String line;
+  line.reserve(16);
+  for (;;) {
+    const int c = rawByte(b, deadline);
+    if (c < 0) return false;
+    if (c == '\n') break;
+    if (c == '\r') continue;
+    line += (char)c;
+    if (line.length() > 24) return false;
+  }
+  const int semi = line.indexOf(';');
+  if (semi >= 0) line = line.substring(0, semi);
+  line.trim();
+  if (!line.length()) return false;
+  *sz = (uint32_t)strtoul(line.c_str(), nullptr, 16);
+  return true;
+}
+
+static bool finishLastChunk(UtterBody *b, unsigned long deadline) {
+  const int c = rawByte(b, deadline);
+  if (c == '\r') rawByte(b, deadline);
+  b->eof = true;
+  return true;
+}
+
+static int bodyReadSome(UtterBody *b, uint8_t *dst, size_t n,
+                        unsigned long deadline) {
+  size_t got = 0;
+  while (got < n) {
+    if (gCancelUtter) return -2;
+    if (b->eof) return got > 0 ? (int)got : -1;
+    if (b->kind == BodyKind::Chunked) {
+      if (b->chunkNeedSize || b->left <= 0) {
+        uint32_t sz = 0;
+        if (!readChunkSize(b, deadline, &sz)) {
+          return gCancelUtter ? -2 : (got > 0 ? (int)got : -1);
+        }
+        if (sz == 0) {
+          finishLastChunk(b, deadline);
+          return got > 0 ? (int)got : -1;
+        }
+        b->left = (int64_t)sz;
+        b->chunkNeedSize = false;
+      }
+    } else if (b->kind == BodyKind::Length) {
+      if (b->left <= 0) {
+        b->eof = true;
+        return got > 0 ? (int)got : -1;
+      }
+    }
+    size_t want = n - got;
+    if (b->kind != BodyKind::Close && b->left > 0 &&
+        (size_t)b->left < want) {
+      want = (size_t)b->left;
+    }
+    const int r = rawRead(b, dst + got, want, deadline);
+    if (r == -2) return -2;
+    if (r <= 0) {
+      if (b->kind == BodyKind::Close) b->eof = true;
+      return got > 0 ? (int)got : -1;
+    }
+    got += (size_t)r;
+    if (b->kind != BodyKind::Close) b->left -= r;
+    if (b->kind == BodyKind::Chunked && b->left <= 0) {
+      const int c = rawByte(b, deadline);
+      if (c == '\r') rawByte(b, deadline);
+      else if (c < 0) return (int)got;
+      b->chunkNeedSize = true;
+    }
+  }
+  return (int)got;
+}
+
+static bool bodyRead(UtterBody *b, uint8_t *dst, size_t n, unsigned long deadline) {
+  const int r = bodyReadSome(b, dst, n, deadline);
+  return r == (int)n;
+}
+
+static bool bodySkip(UtterBody *b, uint32_t n, unsigned long deadline) {
+  uint8_t tmp[256];
+  while (n) {
+    const uint32_t take = n > sizeof(tmp) ? (uint32_t)sizeof(tmp) : n;
+    if (!bodyRead(b, tmp, take, deadline)) return false;
+    n -= take;
+  }
+  return true;
+}
+
+static void playPcm(const uint8_t *data, size_t len) {
+  if (gMute || !data || !len) return;
+  i2s.write(data, len);
+}
+
+static void appendDelta(String *live, const uint8_t *p, size_t n) {
+  for (size_t i = 0; i < n && live->length() < kReplyMax; i++) {
+    *live += (char)p[i];
+  }
+}
+
+static void paintLiveReply(const String &live) {
+  if (!live.length()) return;
+  showSpeech("", live);
+}
+
+void playWav(const uint8_t *data, size_t len);
+
+static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
+  size_t cap = 64 * 1024;
+  if (b->kind == BodyKind::Length && b->left > 44) {
+    cap = (size_t)b->left;
+  }
+  if (cap > 256 * 1024) cap = 64 * 1024;
+  uint8_t *buf = (uint8_t *)ps_malloc(cap);
+  if (!buf) return UtterStatus::Fail;
+  size_t got = 0;
+  const unsigned long t0 = millis();
+  while (got < cap && millis() - t0 < 30000) {
+    if (gCancelUtter) {
+      free(buf);
+      return UtterStatus::Canceled;
+    }
+    const unsigned long deadline = millis() + kBodyIdleMs;
+    size_t want = cap - got;
+    if (want > 2048) want = 2048;
+    const int n = bodyReadSome(b, buf + got, want, deadline);
+    if (n == -2 || gCancelUtter) {
+      free(buf);
+      return UtterStatus::Canceled;
+    }
+    if (n <= 0) break;
+    got += (size_t)n;
+  }
+  if (gCancelUtter) {
+    free(buf);
+    return UtterStatus::Canceled;
+  }
+  if (got <= 44) {
+    free(buf);
+    return UtterStatus::Fail;
+  }
+  gLastReply = urlDecode(replyHdr);
+  if (!gMute) playWav(buf, got);
+  free(buf);
+  return UtterStatus::Ok;
+}
+
+static UtterStatus readUtterStream(UtterBody *b) {
+  uint8_t *pay = (uint8_t *)ps_malloc(kTextFrameMax);
+  if (!pay) return UtterStatus::Fail;
+
+  String live;
+  live.reserve(256);
+  size_t pcmWritten = 0;
+  bool ended = false;
+  bool pendingPaint = false;
+  uint32_t lastPaint = 0;
+  const unsigned long t0 = millis();
+
+  while (!ended) {
+    if (gCancelUtter) {
+      free(pay);
+      return UtterStatus::Canceled;
+    }
+    if (millis() - t0 > kBodyTotalMs) {
+      free(pay);
+      return UtterStatus::Fail;
+    }
+    const unsigned long deadline = millis() + kBodyIdleMs;
+    uint8_t hdr[5];
+    if (!bodyRead(b, hdr, 5, deadline)) {
+      free(pay);
+      if (gCancelUtter) return UtterStatus::Canceled;
+      return UtterStatus::Fail;
+    }
+    const uint8_t type = hdr[0];
+    const uint32_t plen = be32(hdr + 1);
+    const uint32_t cap = type == kFrmAudio ? kAudioFrameMax : kTextFrameMax;
+    if (type == kFrmAudio && plen > kAudioFrameMax) {
+      free(pay);
+      return UtterStatus::Fail;
+    }
+    uint32_t take = plen;
+    uint32_t skip = 0;
+    if (take > cap) {
+      skip = take - cap;
+      take = cap;
+    }
+    if (take && !bodyRead(b, pay, take, deadline)) {
+      free(pay);
+      if (gCancelUtter) return UtterStatus::Canceled;
+      return UtterStatus::Fail;
+    }
+    if (skip && !bodySkip(b, skip, deadline)) {
+      free(pay);
+      if (gCancelUtter) return UtterStatus::Canceled;
+      return UtterStatus::Fail;
+    }
+
+    if (type == kFrmUser) {
+      // Kid question — never paint (fw 10 hide-you).
+    } else if (type == kFrmDelta) {
+      appendDelta(&live, pay, take);
+      pendingPaint = true;
+    } else if (type == kFrmAudio) {
+      if (pcmWritten == 0 && take) {
+        Serial.printf("utter audio first %u\n", (unsigned)take);
+      }
+      playPcm(pay, take);
+      pcmWritten += take;
+    } else if (type == kFrmEnd) {
+      String json;
+      json.reserve(take + 1);
+      for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
+      String reply;
+      jsonQuoted(json, "reply", &reply);
+      if (reply.length()) {
+        if (reply.length() > kReplyMax) reply = reply.substring(0, kReplyMax);
+        live = reply;
+      }
+      gLastReply = live;
+      ended = true;
+      pendingPaint = live.length() > 0;
+      Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
+    } else if (type == kFrmErr) {
+      String json;
+      for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
+      String msg;
+      jsonQuoted(json, "message", &msg);
+      Serial.printf("utter stream error %s\n", msg.c_str());
+      free(pay);
+      return UtterStatus::Fail;
+    } else if (type == kFrmMeta) {
+      // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
+    }
+
+    const bool canPaint =
+        gMute || ended || pcmWritten >= kPaintAfterPcm;
+    if (pendingPaint && canPaint && live.length()) {
+      const bool slack = ended || !rawPending(b);
+      if (ended || (slack && (lastPaint == 0 || millis() - lastPaint >= kPaintMinMs))) {
+        paintLiveReply(live);
+        lastPaint = millis();
+        pendingPaint = false;
+      }
+    }
+  }
+
+  free(pay);
+  if (!gLastReply.length() && pcmWritten == 0) return UtterStatus::Fail;
+  return UtterStatus::Ok;
+}
+
+static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread) {
   if (gCancelUtter) {
     utterTeardown();
     return UtterStatus::Canceled;
@@ -1371,13 +1734,14 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
   }
 
   String req;
-  req.reserve(288 + gToken.length());
+  req.reserve(320 + gToken.length());
   req += "POST /v1/utter HTTP/1.1\r\nHost: ";
   req += host;
   req += "\r\nAuthorization: Bearer ";
   req += gToken;
   req += "\r\nContent-Type: audio/wav\r\nX-Thread: ";
   req += newThread ? "new" : "continue";
+  req += "\r\nX-Pebble-Stream: 1";
   if (gMute) req += "\r\nX-Pebble-Mute: 1";
   req += "\r\nContent-Length: ";
   req += String(len);
@@ -1416,6 +1780,12 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
     return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
 
+  String unusedHead, leftover;
+  if (!headerBodySplit(hdrs, &unusedHead, &leftover)) {
+    utterTeardown();
+    return UtterStatus::Fail;
+  }
+
   int code = 0;
   if (hdrs.startsWith("HTTP/")) {
     const int sp = hdrs.indexOf(' ');
@@ -1427,50 +1797,43 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
     return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
 
-  String replyHdr, lenStr;
+  String replyHdr, lenStr, ctype, te, streamHdr;
+  // Parse fields from the raw hdrs (includes the blank-line CR so the
+  // last header still has a terminator). leftover is the body prefix.
   headerLine(hdrs, "x-reply:", &replyHdr);
   headerLine(hdrs, "content-length:", &lenStr);
-  int size = lenStr.length() ? lenStr.toInt() : 0;
-  if (size <= 0) size = 64 * 1024;
-  if (size > 256 * 1024) size = 64 * 1024;
+  headerLine(hdrs, "content-type:", &ctype);
+  headerLine(hdrs, "transfer-encoding:", &te);
+  headerLine(hdrs, "x-pebble-stream:", &streamHdr);
+  ctype.toLowerCase();
+  te.toLowerCase();
+  const bool stream = ctype.indexOf("application/x-pebble-utter-v1") >= 0 ||
+                      streamHdr == "1";
 
-  *out = (uint8_t *)ps_malloc((size_t)size);
-  if (!*out) {
-    utterTeardown();
-    return UtterStatus::Fail;
+  UtterBody body;
+  body.push = leftover;
+  if (te.indexOf("chunked") >= 0) {
+    body.kind = BodyKind::Chunked;
+    body.chunkNeedSize = true;
+    body.left = 0;
+  } else if (lenStr.length() && lenStr.toInt() > 0) {
+    body.kind = BodyKind::Length;
+    body.left = lenStr.toInt();
+  } else {
+    body.kind = BodyKind::Close;
   }
-  size_t got = 0;
-  unsigned long start = millis();
-  while (got < (size_t)size && millis() - start < 30000) {
-    if (gCancelUtter) {
-      free(*out);
-      *out = nullptr;
-      *outLen = 0;
-      utterTeardown();
-      return UtterStatus::Canceled;
-    }
-    const int avail = gUtterTls.available();
-    if (avail <= 0) {
-      if (!gUtterTls.connected()) break;
-      delay(5);
-      continue;
-    }
-    size_t want = (size_t)size - got;
-    if (want > (size_t)avail) want = (size_t)avail;
-    const int n = gUtterTls.readBytes(*out + got, want);
-    if (n > 0) got += (size_t)n;
+
+  UtterStatus st;
+  if (stream) {
+    Serial.println("utter stream");
+    st = readUtterStream(&body);
+  } else {
+    Serial.println("utter wav");
+    st = readLegacyWav(&body, replyHdr);
   }
   utterTeardown();
-  if (gCancelUtter) {
-    free(*out);
-    *out = nullptr;
-    *outLen = 0;
-    return UtterStatus::Canceled;
-  }
-  *outLen = got;
-  if (got <= 44) return UtterStatus::Fail;
-  gLastReply = urlDecode(replyHdr);
-  return UtterStatus::Ok;
+  if (gCancelUtter && st != UtterStatus::Ok) return UtterStatus::Canceled;
+  return st;
 }
 
 void playWav(const uint8_t *data, size_t len) {
@@ -1590,24 +1953,17 @@ void loop() {
   writeWavHeader(wav, dataBytes);
   memcpy(wav + 44, pcm, dataBytes);
 
-  uint8_t *reply = nullptr;
-  size_t replyLen = 0;
-  UtterStatus utter =
-      postUtterance(wav, 44 + dataBytes, &reply, &replyLen, newThread);
+  UtterStatus utter = postUtterance(wav, 44 + dataBytes, newThread);
   free(wav);
   wav = nullptr;
   stopCancelWatch();
   if (utter == UtterStatus::Canceled || gCancelUtter) {
-    if (reply) {
-      free(reply);
-      reply = nullptr;
-    }
     Serial.println("utter canceled");
     restoreAfterCancel();
     return;
   }
   stopOrb();
-  if (utter != UtterStatus::Ok || !reply) {
+  if (utter != UtterStatus::Ok) {
     show(Face::Error, "net?");
     delay(1200);
     discardPwrEvents();
@@ -1619,7 +1975,5 @@ void loop() {
     return;
   }
   showLastReply();
-  if (!gMute) playWav(reply, replyLen);
-  free(reply);
   discardPwrEvents();
 }
