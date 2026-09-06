@@ -158,6 +158,8 @@ export type StreamMetaLevels = {
   vol?: number | null;
   /** #89 locked: true / 1 → META `"rtt": 1`. Off omits `rtt` (or may send `0`). Never `responseTimer`. */
   rtt?: boolean | number | null;
+  /** Short opaque turn id. Only shipped when `rtt` is on — META `"tid"`. */
+  tid?: string | null;
 };
 
 /** Same ranges as `deviceLevels.ts` / firmware NVS. Kept local so node tests stay import-free. */
@@ -180,6 +182,7 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
     brt: number;
     vol: number;
     rtt?: number;
+    tid?: string;
   } = {
     ...STREAM_META,
     brt: clampMetaLevel(levels?.brt, 10, 100, 70),
@@ -187,8 +190,19 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
   };
   if (levels?.rtt === true || levels?.rtt === 1) {
     payload.rtt = 1;
+    const tid = parseMetaTid(levels.tid);
+    if (tid) payload.tid = tid;
   }
   return payload;
+}
+
+/** Same rules as `parseLatencyTurnId` — kept local so node tests stay import-free. */
+function parseMetaTid(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length < 4 || trimmed.length > 64) return undefined;
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 export function encodeMetaFrame(levels?: StreamMetaLevels): Uint8Array {

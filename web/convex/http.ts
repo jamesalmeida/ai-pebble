@@ -35,6 +35,7 @@ import {
 import {
   deviceLatencyReportHasMarks,
   mergeDeviceLatencyReport,
+  newLatencyTurnId,
   parseDeviceLatencyBody,
   parseDeviceLatencyHeaders,
   type DeviceLatencyReport,
@@ -115,6 +116,8 @@ http.route({
     const mute = wantsPebbleMute(request.headers);
     const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
     const responseTimer = found.settings.responseTimer === true;
+    // Mint before META — sync, no I/O. Firmware echoes `tid` on /v1/latency.
+    const turnId = responseTimer ? newLatencyTurnId() : undefined;
     // Legacy / non-stream only. Streaming first-audio is unknown while this
     // POST is open — fw 30 must fire POST /v1/latency after I2S starts.
     const deviceLatency = responseTimer
@@ -136,6 +139,7 @@ http.route({
       firmwareVersion: firmwareVersion ?? undefined,
       responseTimer,
       deviceLatency,
+      turnId,
     };
     // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
     if (wantsPebbleStream(request.headers)) {
@@ -187,6 +191,7 @@ type UtterArgs = {
   firmwareVersion?: number;
   responseTimer: boolean;
   deviceLatency: DeviceLatencyReport;
+  turnId?: string;
 };
 
 async function pumpUtterFrames(
@@ -271,6 +276,7 @@ function scheduleLatencySample(
     firmwareVersion?: number;
     tFirstAudioMs?: number;
     tMetaMs?: number;
+    turnId?: string;
   },
 ): void {
   const payload: {
@@ -279,6 +285,7 @@ function scheduleLatencySample(
     firmwareVersion?: number;
     tFirstAudioMs?: number;
     tMetaMs?: number;
+    turnId?: string;
   } = {
     deviceId: args.deviceId,
     source: args.source,
@@ -291,6 +298,7 @@ function scheduleLatencySample(
   if (args.firmwareVersion !== undefined) {
     payload.firmwareVersion = args.firmwareVersion;
   }
+  if (args.turnId !== undefined) payload.turnId = args.turnId;
   void ctx.scheduler
     .runAfter(0, internal.latency.recordSample, payload)
     .catch((err) => {
@@ -317,6 +325,7 @@ function attachLatencyTap(
       tFirstAudioMs: Date.now() - requestStartedAt,
       tMetaMs,
       firmwareVersion: args.firmwareVersion,
+      turnId: args.turnId,
     });
   };
 }
@@ -336,6 +345,7 @@ async function streamUtter(
           brt: args.brightness,
           vol: args.volume,
           rtt: args.responseTimer,
+          tid: args.turnId,
         }),
       );
       const tMetaMs = Date.now() - requestStartedAt;
@@ -347,6 +357,7 @@ async function streamUtter(
           deviceId: args.deviceId,
           source: "device",
           firmwareVersion: args.firmwareVersion,
+          turnId: args.turnId,
           ...args.deviceLatency,
         });
       }
@@ -405,6 +416,7 @@ async function wavFallbackUtter(
       deviceId: args.deviceId,
       source: "device",
       firmwareVersion: args.firmwareVersion,
+      turnId: args.turnId,
       ...args.deviceLatency,
     });
   }
@@ -450,6 +462,8 @@ http.route({
  * #89 device first-audio report (fw 30 streaming).
  * Same Bearer as /v1/utter. Header and/or JSON body. 204 always when
  * the token is valid — toggle off / missing marks is a no-op (fire-and-forget).
+ * Optional `X-Pebble-Turn-Id` / JSON `turnId` echoes META `tid` so the desk
+ * can pair this row with the server first-byte sample.
  */
 http.route({
   path: "/v1/latency",
@@ -481,6 +495,7 @@ http.route({
         source: "device",
         tFirstAudioMs: merged.tFirstAudioMs,
         ...(firmwareVersion !== undefined ? { firmwareVersion } : {}),
+        ...(merged.turnId !== undefined ? { turnId: merged.turnId } : {}),
       });
     }
     return new Response(null, { status: 204 });

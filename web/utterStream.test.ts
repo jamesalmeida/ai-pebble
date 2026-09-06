@@ -192,6 +192,43 @@ test("META includes rtt: 1 only when the admin response timer is on", () => {
   });
 });
 
+test("META includes tid only when rtt is on", () => {
+  const on = encodeMetaFrame({
+    brt: 70,
+    vol: 80,
+    rtt: true,
+    tid: "abcd1234ef567890",
+  });
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(on).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 70,
+    vol: 80,
+    rtt: 1,
+    tid: "abcd1234ef567890",
+  });
+
+  const off = encodeMetaFrame({
+    brt: 70,
+    vol: 80,
+    rtt: false,
+    tid: "abcd1234ef567890",
+  });
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(off).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 70,
+    vol: 80,
+  });
+
+  const junk = encodeMetaFrame({ rtt: true, tid: "bad tid!" });
+  assert.deepEqual(
+    JSON.parse(utf8String(decodeFrames(junk).frames[0]!.payload)) as {
+      rtt?: number;
+      tid?: string;
+    },
+    { ...STREAM_META, brt: 70, vol: 80, rtt: 1 },
+  );
+});
+
 test("META includes clamped brt/vol from already-loaded settings", () => {
   const custom = encodeMetaFrame({ brt: 40, vol: 20 });
   const { frames } = decodeFrames(custom);

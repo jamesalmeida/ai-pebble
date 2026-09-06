@@ -5,6 +5,7 @@
  * runAfter after first AUDIO is on the wire — not puck-to-ear if Wi-Fi
  * stalled before play. Never store when settings.responseTimer is off.
  * Device mark is tFirstAudioMs only — never extra header names.
+ * Optional turnId joins the server row to POST /v1/latency (META `tid` only).
  */
 
 import { getAuthUserId } from "@convex-dev/auth/server";
@@ -13,6 +14,7 @@ import { internalMutation, query } from "./_generated/server";
 import {
   clampLatencyMs,
   deviceLatencyReportHasMarks,
+  parseLatencyTurnId,
 } from "./latencyLib";
 
 export const LATENCY_LIST_LIMIT = 40;
@@ -32,6 +34,7 @@ const latencySampleDoc = v.object({
   tFirstDeltaMs: v.optional(v.number()),
   tRecordMs: v.optional(v.number()),
   firmwareVersion: v.optional(v.number()),
+  turnId: v.optional(v.string()),
 });
 
 export const listRecent = query({
@@ -74,6 +77,7 @@ export const recordSample = internalMutation({
     tFirstDeltaMs: v.optional(v.number()),
     tRecordMs: v.optional(v.number()),
     firmwareVersion: v.optional(v.number()),
+    turnId: v.optional(v.string()),
   },
   returns: v.union(v.id("latencySamples"), v.null()),
   handler: async (ctx, args) => {
@@ -91,12 +95,14 @@ export const recordSample = internalMutation({
       args.firmwareVersion <= 999_999
         ? args.firmwareVersion
         : undefined;
+    const turnId = parseLatencyTurnId(args.turnId);
     const id = await ctx.db.insert("latencySamples", {
       deviceId: args.deviceId,
       createdAt: Date.now(),
       source: args.source,
       ...marks,
       ...(firmwareVersion !== undefined ? { firmwareVersion } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
     });
     const newest = await ctx.db
       .query("latencySamples")
