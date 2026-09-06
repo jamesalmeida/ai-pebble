@@ -42,6 +42,8 @@ Optional per-device daily bedtime window. `settings.quietHoursEnabled` + `quietH
 
 Optional `settings.brightness` (10–100, default **70**) and `settings.volume` (0–100, default **80**) — same ranges as firmware NVS `brt` / `vol`. Parent Save clamps (`deviceLevels.ts`). Desk Settings: stepped sliders with −/+ (step 10, ≥16px). The next `/v1/utter` META JSON includes `brt` and `vol` (ints) from the settings row **already loaded** for that request — no extra Convex query, no device heartbeat, no poll loop. Hardware applies META `brt`/`vol` → NVS at **utter start (before first AUDIO)** — not after END, not a poll. Unset → META defaults 70/80.
 
+On-device **idle auto-sleep** (#60 / fw 26) is NVS `idle` minutes only — no desk field, no META, no heartbeat. Do not add a parent timeout sync unless a later issue asks for it.
+
 ## Parent desk / devices (#26)
 
 `devices.rename` is owner-only; trim; empty → `"Pebble"` (same as create). Parent Devices: selected chip + inline rename (pencil / click-to-edit + Save). **Add pebble** expands a blank name form — no always-on input, no “Kitchen pebble” default. One-time token provision copy is unchanged. This is **not** the voice friend's name (`assistantName`).
