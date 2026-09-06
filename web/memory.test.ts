@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  FORGET_TOOL_NAME,
   MEMORY_FACT_MAX_CHARS,
   MEMORY_TOTAL_BUDGET,
   REMEMBER_TOOL_NAME,
+  classifyForgetTopic,
+  forgetToolResultMessage,
+  inferForgetIntent,
+  isForgetTool,
   isRememberTool,
   memoryBudgetUsed,
   memoryFactsInstruction,
   normalizeMemoryFact,
+  parseForgetTopicArg,
   parseRememberToolArgs,
+  pickForgetTarget,
   rememberToolResultMessage,
   validateRememberFact,
 } from "./convex/memory.ts";
@@ -190,4 +197,93 @@ test("tool result tells the model to ack, refuse, or use name tools", () => {
     parseRememberToolArgs(JSON.stringify({ fact: "likes cats" })),
     "likes cats",
   );
+});
+
+test("forget that / empty topic is last; everything is refused", () => {
+  assert.deepEqual(classifyForgetTopic(""), { kind: "last" });
+  assert.deepEqual(classifyForgetTopic("that"), { kind: "last" });
+  assert.deepEqual(classifyForgetTopic("it"), { kind: "last" });
+  assert.deepEqual(classifyForgetTopic("everything"), { kind: "all_refused" });
+  assert.deepEqual(classifyForgetTopic("all the memories"), {
+    kind: "all_refused",
+  });
+  assert.deepEqual(classifyForgetTopic("my name"), { kind: "name" });
+  assert.deepEqual(classifyForgetTopic("Ruby"), {
+    kind: "topic",
+    topic: "Ruby",
+  });
+});
+
+test("forget picks last row or one substring match, never all", () => {
+  const rows = [
+    { text: "Sister's name is Ruby", createdAt: 1 },
+    { text: "has a dog named Spot", createdAt: 2 },
+    { text: "favorite color is green", createdAt: 3 },
+  ];
+  assert.equal(
+    pickForgetTarget(rows, { kind: "last" })?.text,
+    "favorite color is green",
+  );
+  assert.equal(
+    pickForgetTarget(rows, { kind: "topic", topic: "Ruby" })?.text,
+    "Sister's name is Ruby",
+  );
+  assert.equal(
+    pickForgetTarget(rows, { kind: "topic", topic: "spot" })?.text,
+    "has a dog named Spot",
+  );
+  assert.equal(
+    pickForgetTarget(rows, { kind: "topic", topic: "unicorn" }),
+    null,
+  );
+  assert.equal(pickForgetTarget(rows, { kind: "all_refused" }), null);
+  assert.equal(pickForgetTarget([], { kind: "last" }), null);
+});
+
+test("speech forget intent covers forget that / don't remember X", () => {
+  assert.deepEqual(inferForgetIntent("forget that"), { kind: "last" });
+  assert.deepEqual(inferForgetIntent("don't remember that"), { kind: "last" });
+  assert.deepEqual(inferForgetIntent("don't remember Ruby"), {
+    kind: "topic",
+    topic: "Ruby",
+  });
+  assert.deepEqual(inferForgetIntent("forget everything"), {
+    kind: "all_refused",
+  });
+  assert.equal(inferForgetIntent("forget my name"), null);
+  assert.equal(inferForgetIntent("what is two plus two"), null);
+});
+
+test("forget tool result tells the model to ack one fact or refuse all", () => {
+  assert.match(
+    forgetToolResultMessage({
+      ok: true,
+      text: "Sister's name is Ruby",
+      reason: null,
+    }),
+    /won't remember that/,
+  );
+  assert.match(
+    forgetToolResultMessage({
+      ok: false,
+      text: "",
+      reason: "all_refused",
+    }),
+    /Do not forget everything/,
+  );
+  assert.match(
+    forgetToolResultMessage({
+      ok: false,
+      text: "",
+      reason: "not_found",
+    }),
+    /do not have that saved/,
+  );
+  assert.equal(isForgetTool(FORGET_TOOL_NAME), true);
+  assert.equal(isForgetTool(REMEMBER_TOOL_NAME), false);
+  assert.equal(
+    parseForgetTopicArg(JSON.stringify({ topic: "Ruby" })),
+    "Ruby",
+  );
+  assert.equal(parseForgetTopicArg("{}"), "");
 });

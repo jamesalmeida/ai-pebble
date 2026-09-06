@@ -1,4 +1,4 @@
-/** Per-device AI memory (#7). Convex only — not pebble NVS. Distinct from childName / assistantName. */
+/** Per-device AI memory (#7 / #56). Convex only — not pebble NVS. Distinct from childName / assistantName. */
 
 import type { FlagSeverity } from "./flag";
 
@@ -6,6 +6,7 @@ export const MEMORY_TOTAL_BUDGET = 2000;
 export const MEMORY_FACT_MAX_CHARS = 200;
 export const MEMORY_FACT_MIN_CHARS = 8;
 export const REMEMBER_TOOL_NAME = "remember";
+export const FORGET_TOOL_NAME = "forget";
 
 export type MemorySource = "model" | "parent";
 
@@ -191,7 +192,7 @@ export function memoryFactsInstruction(facts: readonly string[]): string {
 }
 
 export function rememberToolInstructions(): string {
-  return `Call remember only for stable personal facts worth later turns: family names, pet names, favorite color, recurring preferences. One short sentence per fact. Do not remember passwords, addresses, school name or location, health details, stranger-danger, homework answers, one-off events, or anything that needs flag_for_parent. Do not remember the child's own name — use set_child_name. Do not remember your name — use set_assistant_name. After a successful remember, give a short spoken ack. Never read out the whole Known facts list. If remember says the budget is full, say you cannot remember more right now and a parent can make room. There is no forget tool.`;
+  return `Call remember only for stable personal facts worth later turns: family names, pet names, favorite color, recurring preferences. One short sentence per fact. Do not remember passwords, addresses, school name or location, health details, stranger-danger, homework answers, one-off events, or anything that needs flag_for_parent. Do not remember the child's own name — use set_child_name. Do not remember your name — use set_assistant_name. After a successful remember, give a short spoken ack. Never read out the whole Known facts list. If remember says the budget is full, say you cannot remember more right now and a parent can make room. ${forgetToolInstructions()}`;
 }
 
 export function isRememberTool(name: string): boolean {
@@ -262,6 +263,162 @@ export const REMEMBER_VOICE_TOOLS = [
 ];
 
 export const REMEMBER_CHAT_TOOLS = REMEMBER_VOICE_TOOLS.map((tool) => ({
+  type: "function" as const,
+  function: {
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  },
+}));
+
+export type ForgetRejectReason = "empty" | "not_found" | "all_refused" | "name";
+
+export type ForgetMatch =
+  | { kind: "last" }
+  | { kind: "topic"; topic: string }
+  | { kind: "all_refused" }
+  | { kind: "name" };
+
+const LAST_TOPICS = new Set([
+  "that",
+  "it",
+  "this",
+  "the last one",
+  "the last thing",
+  "what i just said",
+]);
+
+const ALL_TOPIC_RE =
+  /^(?:all|everything|every(?:thing)?(?:\s+(?:fact|facts|memory|memories))?|them all|all (?:of )?(?:them|that|the facts|the memories))$/i;
+
+const NAME_TOPIC_RE =
+  /^(?:my name|your name|call(?:ing)? me)$/i;
+
+export function normalizeForgetTopic(raw: string): string {
+  return normalizeMemoryFact(raw)
+    .replace(/^(?:about|that(?: i)?|the fact(?: that)?|i have|we have)\s+/i, "")
+    .replace(/[.!?]+$/g, "")
+    .trim();
+}
+
+export function classifyForgetTopic(raw: string): ForgetMatch {
+  const topic = normalizeForgetTopic(raw);
+  if (!topic || LAST_TOPICS.has(topic.toLowerCase())) {
+    return { kind: "last" };
+  }
+  if (ALL_TOPIC_RE.test(topic)) {
+    return { kind: "all_refused" };
+  }
+  if (NAME_TOPIC_RE.test(topic)) {
+    return { kind: "name" };
+  }
+  return { kind: "topic", topic };
+}
+
+export function pickForgetTarget<T extends { text: string; createdAt: number }>(
+  rows: readonly T[],
+  match: ForgetMatch,
+): T | null {
+  if (rows.length === 0) return null;
+  if (match.kind !== "last" && match.kind !== "topic") return null;
+  const newestFirst = rows.slice().sort((a, b) => b.createdAt - a.createdAt);
+  if (match.kind === "last") return newestFirst[0] ?? null;
+  const needle = match.topic.toLowerCase();
+  if (needle.length < 3) return null;
+  const exact = newestFirst.find((row) => row.text.toLowerCase() === needle);
+  if (exact) return exact;
+  const hits = newestFirst.filter((row) => {
+    const hay = row.text.toLowerCase();
+    return hay.includes(needle) || needle.includes(hay);
+  });
+  return hits[0] ?? null;
+}
+
+export function inferForgetIntent(transcript: string): ForgetMatch | null {
+  const text = transcript.trim();
+  if (!text) return null;
+  if (
+    /\bforget (?:my|your) name\b/i.test(text) ||
+    /\bdon'?t call me\b/i.test(text)
+  ) {
+    return null;
+  }
+
+  const lastRe =
+    /\b(?:forget (?:that|it|this)|don'?t remember (?:that|it|this)|stop remembering (?:that|it|this)|never mind(?: about)? that)\b/i;
+  if (lastRe.test(text)) return { kind: "last" };
+
+  const topicRe =
+    /\b(?:forget|don'?t remember|stop remembering|please forget)\s+(.+)$/i;
+  const match = topicRe.exec(text);
+  if (!match?.[1]) return null;
+  return classifyForgetTopic(match[1]);
+}
+
+export function isForgetTool(name: string): boolean {
+  return name === FORGET_TOOL_NAME;
+}
+
+export function parseForgetTopicArg(argsJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(argsJson || "{}");
+    const rec =
+      parsed !== null && typeof parsed === "object"
+        ? (parsed as Record<string, unknown>)
+        : null;
+    return typeof rec?.topic === "string" ? rec.topic : "";
+  } catch {
+    return "";
+  }
+}
+
+export function forgetToolInstructions(): string {
+  return `If the child says "forget that", "don't remember X", or "forget [fact]", call forget. Empty topic or "that" forgets only the last saved fact. A topic forgets the one matching Known fact (substring). Never forget all facts — if they ask to forget everything, call forget with topic "everything" (it will refuse). Never forget the child's name or your name — those use clear_child_name / set_assistant_name. After a successful forget, give a short spoken ack. If nothing matched, say you do not have that saved. Never read out the remaining Known facts list. A parent can still add or delete facts on the desk.`;
+}
+
+export function forgetToolResultMessage(result: {
+  ok: boolean;
+  text: string;
+  reason: string | null;
+}): string {
+  if (result.ok) {
+    return `Forgot that fact: "${result.text}". Confirm briefly, like "Okay, I won't remember that." Do not list remaining facts.`;
+  }
+  if (result.reason === "empty") {
+    return "Nothing is saved. Say you do not have a fact to forget. Do not invent one.";
+  }
+  if (result.reason === "not_found") {
+    return "No matching fact. Say you do not have that saved. Do not list remaining facts.";
+  }
+  if (result.reason === "all_refused") {
+    return "Do not forget everything. Say you can forget one thing they name, or they can ask a parent to clear the list. Do not delete all facts.";
+  }
+  if (result.reason === "name") {
+    return "That is a name, not a memory. If they mean their name, call clear_child_name. If they mean your name, keep the saved friend name.";
+  }
+  return "Could not forget that.";
+}
+
+export const FORGET_VOICE_TOOLS = [
+  {
+    type: "function" as const,
+    name: FORGET_TOOL_NAME,
+    description:
+      "Forget one saved personal fact. Use when the child says forget that, don't remember X, or stop remembering something. Empty topic forgets the last fact only. Never use to forget every fact.",
+    parameters: {
+      type: "object",
+      properties: {
+        topic: {
+          type: "string",
+          description:
+            "What to forget. Empty or 'that' = last saved fact. Otherwise a word or phrase that matches one Known fact. Do not pass 'everything'.",
+        },
+      },
+    },
+  },
+];
+
+export const FORGET_CHAT_TOOLS = FORGET_VOICE_TOOLS.map((tool) => ({
   type: "function" as const,
   function: {
     name: tool.name,

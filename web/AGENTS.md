@@ -38,9 +38,9 @@ iPhone Safari felt slightly zoomed (tight edges; pinch-out looked correct) becau
 
 Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. Parent Save trims and persists `""` (Ara again). Speech tool `set_assistant_name` in Convex (`assistantName.ts`, `deviceInternal.applyAssistantNameFromSpeech`) on both stream and chat fallback. Allowed rename: patch + spoken confirm + History note, **no** flag. Blocked name: refuse, no write, flag reason `inappropriate_assistant_name`. Never put the name on the ESP32.
 
-## Parent desk / memories (#7)
+## Parent desk / memories (#7 / #56)
 
-`memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health/stranger-danger, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: list + delete one / clear all — **no manual add**. Speech `forget` is not in v1. `/v1/utter` injects `Known facts:`. Firmware unchanged.
+`memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health/stranger-danger, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: **Add** (same budget + safety; `source: parent`) + list + delete one / clear all. Speech `forget({ topic })` (`applyForgetFromSpeech`): empty/`that` = last fact; a topic matches one substring; **never delete-all**. Infer “forget that” / “don’t remember X” if the model skips the tool. Parent list stays authoritative. `/v1/utter` injects `Known facts:`. Firmware unchanged.
 
 ## Reply length (#1)
 

@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { mutation, query, QueryCtx, MutationCtx } from "./_generated/server";
 import { Id } from "./_generated/dataModel";
-import { memoryBudgetUsed } from "./memory";
+import { memoryBudgetUsed, validateRememberFact } from "./memory";
 
 const memoryDoc = v.object({
   _id: v.id("memories"),
@@ -42,6 +42,53 @@ export const listForDevice = query({
       memories,
       usedChars: memoryBudgetUsed(memories.map((row) => row.text)),
     };
+  },
+});
+
+export const add = mutation({
+  args: {
+    deviceId: v.id("devices"),
+    text: v.string(),
+  },
+  returns: v.object({
+    ok: v.boolean(),
+    reason: v.union(v.string(), v.null()),
+    already: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not signed in");
+    const device = await ctx.db.get(args.deviceId);
+    if (!device || device.ownerUserId !== userId) {
+      throw new Error("Device not found");
+    }
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    const rows = await ctx.db
+      .query("memories")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .collect();
+    const existing = rows.map((row) => row.text);
+    const checked = validateRememberFact(args.text, {
+      existing,
+      childName: settings?.childName ?? "",
+      assistantName: settings?.assistantName ?? "",
+    });
+    if (!checked.ok) {
+      return { ok: false, reason: checked.reason, already: false };
+    }
+    if (checked.already) {
+      return { ok: true, reason: null, already: true };
+    }
+    await ctx.db.insert("memories", {
+      deviceId: args.deviceId,
+      text: checked.text,
+      source: "parent",
+      createdAt: Date.now(),
+    });
+    return { ok: true, reason: null, already: false };
   },
 });
 

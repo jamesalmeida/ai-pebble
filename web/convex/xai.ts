@@ -36,12 +36,18 @@ import {
   withUnpauseAsk,
 } from "./flag";
 import {
+  FORGET_CHAT_TOOLS,
+  FORGET_VOICE_TOOLS,
   REMEMBER_CHAT_TOOLS,
   REMEMBER_VOICE_TOOLS,
+  forgetToolResultMessage,
+  isForgetTool,
   isRememberTool,
+  parseForgetTopicArg,
   parseRememberToolArgs,
   rememberToolInstructions,
   rememberToolResultMessage,
+  inferForgetIntent,
 } from "./memory";
 import {
   STREAM_PCM_SOFT_CAP_BYTES,
@@ -290,6 +296,7 @@ async function speechToSpeech(args: {
             ...CHILD_NAME_VOICE_TOOLS,
             ...ASSISTANT_NAME_VOICE_TOOLS,
             ...REMEMBER_VOICE_TOOLS,
+            ...FORGET_VOICE_TOOLS,
             ...FLAG_VOICE_TOOLS,
           ],
           audio: {
@@ -532,11 +539,19 @@ type RememberSpeechResult = {
   note: string | null;
 };
 
+type ForgetSpeechResult = {
+  ok: boolean;
+  text: string;
+  reason: string | null;
+  note: string | null;
+};
+
 type SpeechToolState = {
   nameNote: string | null;
   flag: FlagHit | null;
   childHandled: boolean;
   assistantHandled: boolean;
+  forgetHandled: boolean;
 };
 
 function rememberToolPayload(
@@ -548,6 +563,15 @@ function rememberToolPayload(
     reason: result.reason,
     already: result.already,
     message: rememberToolResultMessage(result),
+  };
+}
+
+function forgetToolPayload(result: ForgetSpeechResult): Record<string, unknown> {
+  return {
+    ok: result.ok,
+    text: result.text,
+    reason: result.reason,
+    message: forgetToolResultMessage(result),
   };
 }
 
@@ -614,6 +638,18 @@ async function handleSpeechTool(
       };
     }
     return rememberToolPayload(result);
+  }
+  if (isForgetTool(toolName)) {
+    state.forgetHandled = true;
+    const result: ForgetSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyForgetFromSpeech,
+      {
+        deviceId: args.deviceId,
+        topic: parseForgetTopicArg(argsJson),
+      },
+    );
+    rememberNote(state, result.note);
+    return forgetToolPayload(result);
   }
   if (isAssistantNameTool(toolName)) {
     state.assistantHandled = true;
@@ -689,6 +725,20 @@ async function applyInferredNames(
       };
     }
   }
+  if (!state.forgetHandled) {
+    const forgetIntent = inferForgetIntent(transcript);
+    if (forgetIntent && (forgetIntent.kind === "last" || forgetIntent.kind === "topic")) {
+      const result: ForgetSpeechResult = await ctx.runMutation(
+        internal.deviceInternal.applyForgetFromSpeech,
+        {
+          deviceId,
+          topic: forgetIntent.kind === "topic" ? forgetIntent.topic : "",
+        },
+      );
+      rememberNote(state, result.note);
+      state.forgetHandled = true;
+    }
+  }
 }
 
 /** One-shot S2S helper (laptop / tests). HTTP /v1/utter uses voiceTurnStream only. */
@@ -728,6 +778,7 @@ export const voiceTurn = internalAction({
       flag: null,
       childHandled: false,
       assistantHandled: false,
+      forgetHandled: false,
     };
     const turn = await speechToSpeech({
       pcm,
@@ -825,6 +876,7 @@ async function runChat(
       flag: null,
       childHandled: false,
       assistantHandled: false,
+      forgetHandled: false,
     };
 
     for (let step = 0; step < 3; step++) {
@@ -841,6 +893,7 @@ async function runChat(
             ...CHILD_NAME_CHAT_TOOLS,
             ...ASSISTANT_NAME_CHAT_TOOLS,
             ...REMEMBER_CHAT_TOOLS,
+            ...FORGET_CHAT_TOOLS,
             ...FLAG_CHAT_TOOLS,
           ],
           tool_choice: "auto",
@@ -981,6 +1034,7 @@ export const voiceTurnStream = internalAction({
       flag: null,
       childHandled: false,
       assistantHandled: false,
+      forgetHandled: false,
     };
 
     if (args.mute) {

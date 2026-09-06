@@ -1,5 +1,6 @@
 /**
- * AI memory (#7): per-device facts, 2k char budget, parent list/delete.
+ * AI memory (#7 / #56): per-device facts, 2k char budget, parent add/list/delete,
+ * speech remember + forget (one fact, never all).
  * Run with: npx vitest run memories.convex.test.ts
  */
 import { convexTest } from "convex-test";
@@ -234,6 +235,140 @@ test("owner can list and delete; other user cannot", async () => {
       deviceId: kitchenId,
     }),
   ).toEqual([]);
+});
+
+test("owner can add a parent fact; other user cannot", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, otherId, kitchenId } = await seedTwoDevices(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+  const asOther = t.withIdentity(identity(String(otherId)));
+
+  const added = await asOwner.mutation(api.memories.add, {
+    deviceId: kitchenId,
+    text: "Loves Saturday pancakes",
+  });
+  expect(added).toEqual({ ok: true, reason: null, already: false });
+
+  const listed = await asOwner.query(api.memories.listForDevice, {
+    deviceId: kitchenId,
+  });
+  expect(listed.memories).toHaveLength(1);
+  expect(listed.memories[0]!.text).toBe("Loves Saturday pancakes");
+  expect(listed.memories[0]!.source).toBe("parent");
+  expect(listed.usedChars).toBe("Loves Saturday pancakes".length);
+
+  await expect(
+    asOther.mutation(api.memories.add, {
+      deviceId: kitchenId,
+      text: "Should not land",
+    }),
+  ).rejects.toThrow(/Device not found/);
+
+  const again = await asOwner.mutation(api.memories.add, {
+    deviceId: kitchenId,
+    text: "Loves Saturday pancakes",
+  });
+  expect(again.already).toBe(true);
+  expect(
+    (
+      await asOwner.query(api.memories.listForDevice, { deviceId: kitchenId })
+    ).memories,
+  ).toHaveLength(1);
+});
+
+test("parent add shares the 2k budget and safety checks", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, kitchenId } = await seedTwoDevices(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  const chunk = "a".repeat(190);
+  for (let i = 0; i < 10; i++) {
+    const saved = await asOwner.mutation(api.memories.add, {
+      deviceId: kitchenId,
+      text: `${chunk}${i}`,
+    });
+    expect(saved.ok).toBe(true);
+  }
+  const over = await asOwner.mutation(api.memories.add, {
+    deviceId: kitchenId,
+    text: "b".repeat(120),
+  });
+  expect(over).toEqual({ ok: false, reason: "budget", already: false });
+
+  const blocked = await asOwner.mutation(api.memories.add, {
+    deviceId: kitchenId,
+    text: "my password is hunter2",
+  });
+  expect(blocked.ok).toBe(false);
+  expect(blocked.reason).toBe("blocked");
+});
+
+test("speech forget drops last or matching fact, never all", async () => {
+  const t = convexTest(schema, modules);
+  const { kitchenId } = await seedTwoDevices(t);
+
+  await t.mutation(internal.deviceInternal.applyRememberFromSpeech, {
+    deviceId: kitchenId,
+    fact: "Sister's name is Ruby",
+  });
+  await t.mutation(internal.deviceInternal.applyRememberFromSpeech, {
+    deviceId: kitchenId,
+    fact: "has a dog named Spot",
+  });
+  await t.mutation(internal.deviceInternal.applyRememberFromSpeech, {
+    deviceId: kitchenId,
+    fact: "favorite color is green",
+  });
+
+  const last = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
+    deviceId: kitchenId,
+    topic: "that",
+  });
+  expect(last.ok).toBe(true);
+  expect(last.text).toBe("favorite color is green");
+  expect(last.note).toMatch(/Forgot:/);
+
+  const byTopic = await t.mutation(
+    internal.deviceInternal.applyForgetFromSpeech,
+    { deviceId: kitchenId, topic: "Ruby" },
+  );
+  expect(byTopic.ok).toBe(true);
+  expect(byTopic.text).toBe("Sister's name is Ruby");
+
+  const leftover = await t.query(internal.deviceInternal.listMemoryTexts, {
+    deviceId: kitchenId,
+  });
+  expect(leftover).toEqual(["has a dog named Spot"]);
+
+  const all = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
+    deviceId: kitchenId,
+    topic: "everything",
+  });
+  expect(all.ok).toBe(false);
+  expect(all.reason).toBe("all_refused");
+  expect(
+    await t.query(internal.deviceInternal.listMemoryTexts, {
+      deviceId: kitchenId,
+    }),
+  ).toEqual(["has a dog named Spot"]);
+
+  const miss = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
+    deviceId: kitchenId,
+    topic: "unicorn",
+  });
+  expect(miss.ok).toBe(false);
+  expect(miss.reason).toBe("not_found");
+});
+
+test("speech forget on empty list does not invent a delete", async () => {
+  const t = convexTest(schema, modules);
+  const { kitchenId } = await seedTwoDevices(t);
+  const empty = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
+    deviceId: kitchenId,
+    topic: "",
+  });
+  expect(empty.ok).toBe(false);
+  expect(empty.reason).toBe("empty");
 });
 
 test("paused settings stay independent of stored memories", async () => {
