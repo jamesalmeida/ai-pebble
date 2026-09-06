@@ -64,8 +64,18 @@ static const uint8_t kVolDefault = 80;
 static const uint8_t kLevelStep = 10;
 static uint8_t gBrt = kBrtDefault;
 static uint8_t gVol = kVolDefault;
+// #60 — NVS `idle` minutes. 0 = disabled. Default 5. Clamp 0–60.
+// Same enterSleep as short PWR. Reset gIdleAt on real user activity
+// only (touch / BOOT / PWR / settings / Replay) — not bat / Wi-Fi / IMU.
+static const uint8_t kIdleMax = 60;
+static const uint8_t kIdleDefault = 5;
+static const uint8_t kIdleStep = 5;
+static uint8_t gIdleMins = kIdleDefault;
+static uint32_t gIdleAt = 0;
 static es8311_handle_t gEs = nullptr;
 static bool gAsleep = false;
+
+static void noteIdleActivity() { gIdleAt = millis(); }
 
 static void present() { gfx->flush(); }
 
@@ -491,24 +501,25 @@ static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
 
 static const int16_t kSetRowX = 70;
 static const int16_t kSetRowW = 326;
-static const int16_t kSetRowH = 40;
-// Tight even stack so bright + vol fit under mute without clipping
-// the last row on the 466 circle. 40 px rows, 0 gap after bat.
-static const int16_t kSetTitleY = 64;
-static const int16_t kSetBatY = 96;
+static const int16_t kSetRowH = 36;
+// 36 px even stack so idle (#60) fits under vol without clipping
+// fw on the 466 circle. 0 gap after bat. Last row stays at 364.
+static const int16_t kSetTitleY = 56;
+static const int16_t kSetBatY = 86;
 static const int16_t kSetBatH = 24;
-static const int16_t kSetBackY = 124;
-static const int16_t kSetWifiY = 164;
-static const int16_t kSetRotY = 204;
-static const int16_t kSetMuteY = 244;
-static const int16_t kSetBrtY = 284;
-static const int16_t kSetVolY = 324;
+static const int16_t kSetBackY = 112;
+static const int16_t kSetWifiY = 148;
+static const int16_t kSetRotY = 184;
+static const int16_t kSetMuteY = 220;
+static const int16_t kSetBrtY = 256;
+static const int16_t kSetVolY = 292;
+static const int16_t kSetIdleY = 328;
 static const int16_t kSetFwY = 364;
 static_assert((kSetTitleY & 1) == 0 && (kSetBatY & 1) == 0 &&
                   (kSetBackY & 1) == 0 && (kSetWifiY & 1) == 0 &&
                   (kSetRotY & 1) == 0 && (kSetMuteY & 1) == 0 &&
                   (kSetBrtY & 1) == 0 && (kSetVolY & 1) == 0 &&
-                  (kSetFwY & 1) == 0,
+                  (kSetIdleY & 1) == 0 && (kSetFwY & 1) == 0,
               "settings rows must be even");
 // Firmware detail pane (#47). Own back row — title + large version
 // would collide with kSetBackY. All even for CO5300.
@@ -531,7 +542,7 @@ static_assert((kFwNoCx & 1) == 0 && (kFwYesCx & 1) == 0 &&
                   (kFwYesCy & 1) == 0 && (kFwYesR & 1) == 0,
               "fw Cancel/Yes discs must be even");
 static const int16_t kBatBodyX = 128;
-static const int16_t kBatBodyY = 98;
+static const int16_t kBatBodyY = 88;
 static const int16_t kBatBodyW = 48;
 static const int16_t kBatBodyH = 20;
 static const int16_t kBatNubW = 4;
@@ -824,8 +835,11 @@ static void showSettings() {
 
   char brt[8];
   char vol[8];
+  char idle[8];
   snprintf(brt, sizeof(brt), "%d%%", (int)gBrt);
   snprintf(vol, sizeof(vol), "%d%%", (int)gVol);
+  if (gIdleMins) snprintf(idle, sizeof(idle), "%dm", (int)gIdleMins);
+  else snprintf(idle, sizeof(idle), "off");
 
   drawSettingRow(kSetBackY, "back", "tap");
   drawSettingRow(kSetWifiY, "wifi", wifi);
@@ -833,6 +847,7 @@ static void showSettings() {
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
   drawSettingRow(kSetBrtY, "bright", brt); // left − / right +
   drawSettingRow(kSetVolY, "vol", vol);
+  drawSettingRow(kSetIdleY, "idle", idle); // left −5 / right +5 min; 0 = off
   drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
   gBat = readBattery();
   applyBatFlags(gBat);
@@ -1170,6 +1185,7 @@ static void enterSleep() {
 
 static void wakeFromSleep() {
   if (!gAsleep) return;
+  noteIdleActivity();
   ensureAwake();
   gCritGraceUntil = millis() + kCritGraceMs;
   if (gScreen == Screen::Settings) {
@@ -1186,6 +1202,7 @@ static void wakeFromSleep() {
 
 static void handlePwrAct(PwrAct act) {
   if (act == PwrAct::None) return;
+  noteIdleActivity();
   if (act == PwrAct::Settings) {
     ensureAwake();
     gStopPlay = true;
@@ -1247,6 +1264,23 @@ static void pollAwakeBattery() {
   }
 }
 
+// #60 — same enterSleep as short PWR. Mid-listen / think / first-play /
+// Replay / OTA must not sleep. Settings may (they walked away). Bat /
+// Wi-Fi / IMU ticks do not reset gIdleAt. 0 minutes = disabled.
+static bool canIdleSleep() {
+  if (!gIdleMins || gAsleep || gOtaBusy) return false;
+  if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
+  if (gAudioPlaying || gReplaying || gTurnLive) return false;
+  const uint32_t limitMs = (uint32_t)gIdleMins * 60u * 1000u;
+  return (int32_t)(millis() - gIdleAt) >= (int32_t)limitMs;
+}
+
+static void pollIdleSleep() {
+  if (!canIdleSleep()) return;
+  Serial.println("idle sleep");
+  enterSleep();
+}
+
 static void showLastReply() {
   if (!gLastReply.length()) {
     gScreen = Screen::Idle;
@@ -1284,6 +1318,7 @@ static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
 static void persistBrt() { prefs.putUChar("brt", gBrt); }
 static void persistVol() { prefs.putUChar("vol", gVol); }
+static void persistIdle() { prefs.putUChar("idle", gIdleMins); }
 
 static uint8_t clampBrt(int n) {
   if (n < (int)kBrtMin) return kBrtMin;
@@ -1294,6 +1329,12 @@ static uint8_t clampBrt(int n) {
 static uint8_t clampVol(int n) {
   if (n < 0) return 0;
   if (n > (int)kVolMax) return kVolMax;
+  return (uint8_t)n;
+}
+
+static uint8_t clampIdle(int n) {
+  if (n < 0) return 0;
+  if (n > (int)kIdleMax) return kIdleMax;
   return (uint8_t)n;
 }
 
@@ -1311,6 +1352,7 @@ static void setBrt(int n) {
     persistBrt();
   }
   applyBright();
+  noteIdleActivity();
 }
 
 static void setVol(int n) {
@@ -1320,10 +1362,24 @@ static void setVol(int n) {
     persistVol();
   }
   applyVol();
+  noteIdleActivity();
 }
 
 static void bumpBrt(int dir) { setBrt((int)gBrt + dir * (int)kLevelStep); }
 static void bumpVol(int dir) { setVol((int)gVol + dir * (int)kLevelStep); }
+
+static void setIdleMins(int n) {
+  const uint8_t v = clampIdle(n);
+  if (v != gIdleMins) {
+    gIdleMins = v;
+    persistIdle();
+  }
+  noteIdleActivity();
+}
+
+static void bumpIdle(int dir) {
+  setIdleMins((int)gIdleMins + dir * (int)kIdleStep);
+}
 
 static void refreshSettingsIfOpen() {
   if (gScreen == Screen::Settings && gSetPane == SetPane::Main) showSettings();
@@ -1354,6 +1410,7 @@ static void applyRot() {
   gfx->setRotation(gRot);
   persistRotPref();
   if (rotIsAuto()) persistRotSnap();
+  noteIdleActivity();
   goIdle();
 }
 
@@ -1557,6 +1614,7 @@ static void handleFwTap(int16_t x, int16_t y) {
 }
 
 static void handleSettingsTap(int16_t x, int16_t y) {
+  noteIdleActivity();
   if (gSetPane == SetPane::Fw) {
     handleFwTap(x, y);
     return;
@@ -1589,6 +1647,13 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     bumpVol(x < mid ? -1 : 1);
     showSettings();
     Serial.printf("OK vol %d tap\n", (int)gVol);
+    return;
+  }
+  if (inSettingRow(x, y, kSetIdleY)) {
+    const int16_t mid = kSetRowX + kSetRowW / 2;
+    bumpIdle(x < mid ? -1 : 1);
+    showSettings();
+    Serial.printf("OK idle %d tap\n", (int)gIdleMins);
     return;
   }
   if (inSettingRow(x, y, kSetFwY)) {
@@ -1639,6 +1704,7 @@ static void pollSettingsTouch() {
   if (down) {
     nativeToLogical(nx, ny, &lx, &ly);
     gSetGone = 0;
+    noteIdleActivity();
     if (!gSetFinger) {
       gSetFinger = true;
       gSetFingerX = lx;
@@ -1947,6 +2013,7 @@ static void pollReplyTouch() {
   if (down) {
     nativeToLogical(nx, ny, &lx, &ly);
     gRepGone = 0;
+    noteIdleActivity();
     if (!gRepFinger) {
       gRepFinger = true;
       gRepX0 = lx;
@@ -2077,6 +2144,8 @@ void loadConfig() {
                                     : kBrtDefault);
   gVol = clampVol(prefs.isKey("vol") ? prefs.getUChar("vol", kVolDefault)
                                     : kVolDefault);
+  gIdleMins = clampIdle(prefs.isKey("idle") ? prefs.getUChar("idle", kIdleDefault)
+                                           : kIdleDefault);
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -2602,6 +2671,7 @@ static bool runOta(bool force) {
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 //   BRT / BRT n                                  — print or set brightness 10–100 (NVS `brt`)
 //   VOL / VOL n                                  — print or set speaker 0–100 (NVS `vol`)
+//   IDLE / IDLE n / IDLE OFF                     — print or set idle auto-sleep minutes 0–60 (NVS `idle`; 0 = off)
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
@@ -2613,9 +2683,10 @@ bool pollProvisionLine() {
     batLabel(bat, batTxt, sizeof(batTxt));
     applyBatFlags(bat);
     Serial.printf(
-        "OK fw %d %s rot %s mute %d brt %d vol %d bat %s sleep %d low %d\n",
+        "OK fw %d %s rot %s mute %d brt %d vol %d idle %d bat %s sleep %d low %d\n",
         FW_VERSION, p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0,
-        (int)gBrt, (int)gVol, batTxt, gAsleep ? 1 : 0, (int)batLowLevel());
+        (int)gBrt, (int)gVol, (int)gIdleMins, batTxt, gAsleep ? 1 : 0,
+        (int)batLowLevel());
     return false;
   }
   if (line == "ROT") {
@@ -2668,6 +2739,27 @@ bool pollProvisionLine() {
     setVol(n);
     refreshSettingsIfOpen();
     Serial.printf("OK vol %d\n", (int)gVol);
+    return false;
+  }
+  if (line == "IDLE") {
+    Serial.printf("OK idle %d\n", (int)gIdleMins);
+    return false;
+  }
+  if (line == "IDLE OFF" || line == "IDLE off") {
+    setIdleMins(0);
+    refreshSettingsIfOpen();
+    Serial.printf("OK idle %d\n", (int)gIdleMins);
+    return false;
+  }
+  if (line.startsWith("IDLE ")) {
+    const int n = line.substring(5).toInt();
+    if (n < 0 || n > (int)kIdleMax) {
+      Serial.println("ERR idle 0-60");
+      return false;
+    }
+    setIdleMins(n);
+    refreshSettingsIfOpen();
+    Serial.printf("OK idle %d\n", (int)gIdleMins);
     return false;
   }
   if (line == "OTA" || line.startsWith("OTA ")) {
@@ -3637,7 +3729,8 @@ void setup() {
   present();
   if (rotIsAuto()) Serial.printf("rot auto %d\n", gRot);
   else Serial.printf("rot %d\n", gRot);
-  Serial.printf("brt %d vol %d mute %d\n", (int)gBrt, (int)gVol, gMute ? 1 : 0);
+  Serial.printf("brt %d vol %d idle %d mute %d\n", (int)gBrt, (int)gVol,
+                (int)gIdleMins, gMute ? 1 : 0);
   if (!configured()) {
     waitForUsbProvision();
   }
@@ -3656,6 +3749,7 @@ void setup() {
   applyBatFlags(gBat);
   gBatMs = millis();
   runOta(false);
+  noteIdleActivity();
   startOrb(OrbMode::Idle);
 }
 
@@ -3675,6 +3769,11 @@ void loop() {
     return;
   }
   pollAwakeBattery();
+  if (gAsleep) {
+    runAsleepWait();
+    return;
+  }
+  pollIdleSleep();
   if (gAsleep) {
     runAsleepWait();
     return;
@@ -3699,6 +3798,7 @@ void loop() {
   // During Thinking, BOOT is cancel (see startCancelWatch) — not this path.
   // BOOT+PWR chord (PEK down while GPIO0 is low) opens settings and must
   // not become a tap-toggle or hold-to-talk.
+  noteIdleActivity();
   armChordIfPwrHeld();
   const uint32_t t0 = millis();
   while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {
