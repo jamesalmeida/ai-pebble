@@ -3,7 +3,9 @@
  *
  * settings.responseTimer boolean, default false.
  * META: `"rtt": 1` when on; omit `rtt` (or `0`) when off. Never `responseTimer`.
- * Device may send `X-Pebble-T-First-Audio: <integer ms>` only.
+ * Streaming devices report after first audio via POST /v1/latency
+ * (`X-Pebble-T-First-Audio` and/or JSON `{ tFirstAudioMs }`).
+ * `/v1/utter` still accepts the header for legacy/non-stream only.
  */
 
 export const LATENCY_HEADER_FIRST_AUDIO = "X-Pebble-T-First-Audio";
@@ -13,6 +15,11 @@ export const LATENCY_MS_MAX = 600_000;
 
 export type DeviceLatencyReport = {
   tFirstAudioMs?: number;
+};
+
+export type DeviceLatencyBody = {
+  tFirstAudioMs?: number;
+  firmwareVersion?: number;
 };
 
 export function clampLatencyMs(
@@ -48,6 +55,61 @@ export function parseDeviceLatencyHeaders(headers: Headers): DeviceLatencyReport
     headers.get(LATENCY_HEADER_FIRST_AUDIO),
   );
   return tFirstAudioMs !== undefined ? { tFirstAudioMs } : {};
+}
+
+/** Same integer range as Convex `X-Pebble-Firmware` / `recordSample`. */
+export function parseFirmwareVersionNumber(
+  raw: unknown,
+): number | undefined {
+  if (typeof raw === "number") {
+    if (!Number.isInteger(raw) || raw < 1 || raw > 999_999) return undefined;
+    return raw;
+  }
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 1 || n > 999_999) return undefined;
+  return n;
+}
+
+function asMaybeNumber(raw: unknown): number | undefined {
+  if (typeof raw === "number") return raw;
+  if (typeof raw === "string") return Number(raw.trim());
+  return undefined;
+}
+
+/**
+ * Optional JSON body for POST /v1/latency:
+ * `{ "tFirstAudioMs": <int>, "firmwareVersion": <int> }`.
+ * Junk / missing fields are omitted — never throw.
+ */
+export function parseDeviceLatencyBody(raw: unknown): DeviceLatencyBody {
+  if (raw === null || raw === undefined || typeof raw !== "object") return {};
+  if (Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const tFirstAudioMs = clampLatencyMs(asMaybeNumber(obj.tFirstAudioMs));
+  const firmwareVersion = parseFirmwareVersionNumber(obj.firmwareVersion);
+  const out: DeviceLatencyBody = {};
+  if (tFirstAudioMs !== undefined) out.tFirstAudioMs = tFirstAudioMs;
+  if (firmwareVersion !== undefined) out.firmwareVersion = firmwareVersion;
+  return out;
+}
+
+/**
+ * Merge header + body. Header `X-Pebble-T-First-Audio` wins when both
+ * carry a valid first-audio mark. Body may supply firmwareVersion.
+ */
+export function mergeDeviceLatencyReport(
+  header: DeviceLatencyReport,
+  body: DeviceLatencyBody,
+): DeviceLatencyBody {
+  const tFirstAudioMs = header.tFirstAudioMs ?? body.tFirstAudioMs;
+  const firmwareVersion = body.firmwareVersion;
+  const out: DeviceLatencyBody = {};
+  if (tFirstAudioMs !== undefined) out.tFirstAudioMs = tFirstAudioMs;
+  if (firmwareVersion !== undefined) out.firmwareVersion = firmwareVersion;
+  return out;
 }
 
 /** META `rtt: 1` when the desk toggle is on. Omit the key when off. */

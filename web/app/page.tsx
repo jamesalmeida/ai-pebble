@@ -867,11 +867,15 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             <span className="mt-0.5 block text-xs text-zinc-500">
               Off by default. When on, the next talk ships META{" "}
               <span className="font-mono text-zinc-400">rtt: 1</span> so the
-              puck can show time-to-first-audio. Device may report{" "}
+              puck can show time-to-first-audio. After first audio the device
+              reports{" "}
+              <span className="font-mono text-zinc-400">POST /v1/latency</span>{" "}
+              (
               <span className="font-mono text-zinc-400">
                 X-Pebble-T-First-Audio
               </span>{" "}
-              (ms). Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
+              or JSON <span className="font-mono text-zinc-400">tFirstAudioMs</span>
+              ). Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
               and never logs. Not a parent feature.
             </span>
           </span>
@@ -1477,8 +1481,9 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
         <p className="mt-1 text-xs text-zinc-500">
           Debug samples for this pebble.{" "}
           <span className="text-zinc-400">Device</span> is{" "}
-          <span className="font-mono">X-Pebble-T-First-Audio</span> (capture
-          start → first audio).{" "}
+          <span className="font-mono">POST /v1/latency</span> after first audio
+          (<span className="font-mono">X-Pebble-T-First-Audio</span> /{" "}
+          <span className="font-mono">tFirstAudioMs</span>).{" "}
           <span className="text-zinc-400">Server</span> is Convex request start
           → first AUDIO frame scheduled. Off the audio path — no poll.
         </p>

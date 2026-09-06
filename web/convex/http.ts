@@ -34,6 +34,8 @@ import {
 } from "./utterStream";
 import {
   deviceLatencyReportHasMarks,
+  mergeDeviceLatencyReport,
+  parseDeviceLatencyBody,
   parseDeviceLatencyHeaders,
   type DeviceLatencyReport,
 } from "./latencyLib";
@@ -113,6 +115,8 @@ http.route({
     const mute = wantsPebbleMute(request.headers);
     const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
     const responseTimer = found.settings.responseTimer === true;
+    // Legacy / non-stream only. Streaming first-audio is unknown while this
+    // POST is open — fw 30 must fire POST /v1/latency after I2S starts.
     const deviceLatency = responseTimer
       ? parseDeviceLatencyHeaders(request.headers)
       : {};
@@ -441,6 +445,57 @@ http.route({
   method: "GET",
   handler: httpAction(async () => new Response("ok")),
 });
+
+/**
+ * #89 device first-audio report (fw 30 streaming).
+ * Same Bearer as /v1/utter. Header and/or JSON body. 204 always when
+ * the token is valid — toggle off / missing marks is a no-op (fire-and-forget).
+ */
+http.route({
+  path: "/v1/latency",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const token = bearerToken(request);
+    if (!token) {
+      return new Response("missing device token", { status: 401 });
+    }
+    const tokenHash = await sha256Hex(token);
+    const found = await ctx.runQuery(internal.deviceInternal.getByTokenHash, {
+      tokenHash,
+    });
+    if (!found?.device || !found.settings) {
+      return new Response("unknown device", { status: 401 });
+    }
+
+    const headerMarks = parseDeviceLatencyHeaders(request.headers);
+    const bodyMarks = parseDeviceLatencyBody(await readOptionalJson(request));
+    const merged = mergeDeviceLatencyReport(headerMarks, bodyMarks);
+    const firmwareVersion =
+      merged.firmwareVersion ??
+      parsePebbleFirmwareVersion(request.headers) ??
+      undefined;
+
+    if (deviceLatencyReportHasMarks(merged)) {
+      await ctx.runMutation(internal.latency.recordSample, {
+        deviceId: found.device._id,
+        source: "device",
+        tFirstAudioMs: merged.tFirstAudioMs,
+        ...(firmwareVersion !== undefined ? { firmwareVersion } : {}),
+      });
+    }
+    return new Response(null, { status: 204 });
+  }),
+});
+
+async function readOptionalJson(request: Request): Promise<unknown> {
+  const text = await request.text();
+  if (!text.trim()) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
 
 http.route({
   path: "/v1/firmware",

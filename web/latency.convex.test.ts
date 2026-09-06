@@ -1,10 +1,12 @@
 /**
  * #89 admin response timer: store only when toggle on; owner-only list.
+ * POST /v1/latency is the streaming device report path.
  * Run with: npx vitest run latency.convex.test.ts
  */
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api, internal } from "./convex/_generated/api";
+import { sha256Hex } from "./convex/lib";
 import schema from "./convex/schema";
 
 const modules = import.meta.glob("./convex/**/*.ts");
@@ -17,7 +19,10 @@ function identity(userId: string) {
   };
 }
 
+const DEVICE_TOKEN = "pb_test_latency_report";
+
 async function seedOwnerDevice(t: ReturnType<typeof convexTest>) {
+  const tokenHash = await sha256Hex(DEVICE_TOKEN);
   return await t.run(async (ctx) => {
     const ownerId = await ctx.db.insert("users", {
       email: "owner@example.test",
@@ -28,7 +33,7 @@ async function seedOwnerDevice(t: ReturnType<typeof convexTest>) {
     const deviceId = await ctx.db.insert("devices", {
       ownerUserId: ownerId,
       name: "Kitchen",
-      tokenHash: "hash-kitchen",
+      tokenHash,
       createdAt: Date.now(),
     });
     const settingsId = await ctx.db.insert("settings", {
@@ -41,6 +46,34 @@ async function seedOwnerDevice(t: ReturnType<typeof convexTest>) {
       responseTimer: false,
     });
     return { ownerId, otherId, deviceId, settingsId };
+  });
+}
+
+function latencyPost(
+  t: ReturnType<typeof convexTest>,
+  init: {
+    token?: string | null;
+    headerMs?: string;
+    body?: unknown;
+    firmware?: string;
+  },
+) {
+  const headers = new Headers();
+  if (init.token !== null) {
+    headers.set("Authorization", `Bearer ${init.token ?? DEVICE_TOKEN}`);
+  }
+  if (init.headerMs !== undefined) {
+    headers.set("X-Pebble-T-First-Audio", init.headerMs);
+  }
+  if (init.firmware !== undefined) {
+    headers.set("X-Pebble-Firmware", init.firmware);
+  }
+  const hasBody = init.body !== undefined;
+  if (hasBody) headers.set("Content-Type", "application/json");
+  return t.fetch("/v1/latency", {
+    method: "POST",
+    headers,
+    body: hasBody ? JSON.stringify(init.body) : undefined,
   });
 }
 
@@ -193,4 +226,86 @@ test("recordSample refuses after the toggle is turned off", async () => {
     .query(api.latency.listRecent, { deviceId });
   expect(listed).toHaveLength(1);
   expect(listed[0]?.tFirstAudioMs).toBe(100);
+});
+
+test("POST /v1/latency is 401 without a valid device token", async () => {
+  const t = convexTest(schema, modules);
+  await seedOwnerDevice(t);
+
+  const missing = await latencyPost(t, { token: null, headerMs: "900" });
+  expect(missing.status).toBe(401);
+  expect(await missing.text()).toBe("missing device token");
+
+  const unknown = await latencyPost(t, {
+    token: "pb_not_this_device",
+    headerMs: "900",
+  });
+  expect(unknown.status).toBe(401);
+  expect(await unknown.text()).toBe("unknown device");
+
+  const listed = await t.run(async (ctx) =>
+    ctx.db.query("latencySamples").collect(),
+  );
+  expect(listed).toEqual([]);
+});
+
+test("POST /v1/latency stores a device sample when the toggle is on", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId, settingsId } = await seedOwnerDevice(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(settingsId, { responseTimer: true });
+  });
+
+  const viaHeader = await latencyPost(t, {
+    headerMs: "910",
+    firmware: "30",
+  });
+  expect(viaHeader.status).toBe(204);
+  expect(await viaHeader.text()).toBe("");
+
+  const viaBody = await latencyPost(t, {
+    body: { tFirstAudioMs: 842, firmwareVersion: 30 },
+  });
+  expect(viaBody.status).toBe(204);
+
+  const headerPlusJunkJson = await t.fetch("/v1/latency", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${DEVICE_TOKEN}`,
+      "X-Pebble-T-First-Audio": "777",
+      "Content-Type": "application/json",
+    },
+    body: "{not json",
+  });
+  expect(headerPlusJunkJson.status).toBe(204);
+
+  const listed = await t
+    .withIdentity(identity(String(ownerId)))
+    .query(api.latency.listRecent, { deviceId });
+  expect(listed).toHaveLength(3);
+  expect(listed[0]?.source).toBe("device");
+  expect(listed[0]?.tFirstAudioMs).toBe(777);
+  expect(listed[1]?.tFirstAudioMs).toBe(842);
+  expect(listed[1]?.firmwareVersion).toBe(30);
+  expect(listed[2]?.tFirstAudioMs).toBe(910);
+  expect(listed[2]?.firmwareVersion).toBe(30);
+});
+
+test("POST /v1/latency is 204 no-op when the toggle is off or marks are missing", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerDevice(t);
+
+  const off = await latencyPost(t, { headerMs: "910" });
+  expect(off.status).toBe(204);
+
+  const noMarks = await latencyPost(t, { body: {} });
+  expect(noMarks.status).toBe(204);
+
+  const junk = await latencyPost(t, { headerMs: "nope" });
+  expect(junk.status).toBe(204);
+
+  const listed = await t
+    .withIdentity(identity(String(ownerId)))
+    .query(api.latency.listRecent, { deviceId });
+  expect(listed).toEqual([]);
 });
