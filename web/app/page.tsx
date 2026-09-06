@@ -30,9 +30,9 @@ export default function Home() {
   );
 
   return (
-    <main className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-6 py-10">
-      <header className="flex items-start justify-between gap-4">
-        <div>
+    <main className="desk-gutter mx-auto flex w-full max-w-5xl flex-col gap-8">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0 flex-1">
           <p className="text-sm tracking-[0.2em] text-amber-200/80">GROK PEBBLE</p>
           <h1 className="mt-2 flex flex-wrap items-center gap-3 text-3xl font-semibold">
             Parent desk
@@ -48,7 +48,7 @@ export default function Home() {
         </div>
         <button
           onClick={() => void signOut()}
-          className="rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300"
+          className="min-h-11 shrink-0 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300"
         >
           Sign out
         </button>
@@ -220,7 +220,7 @@ function DevicesSection({
                     }
                   }}
                   aria-label="Pebble name"
-                  className="min-w-40 rounded-full border border-amber-300/70 bg-zinc-900 px-4 py-2 text-sm text-zinc-100"
+                  className="min-h-11 min-w-40 rounded-full border border-amber-300/70 bg-zinc-900 px-4 py-2 text-base text-zinc-100"
                 />
                 <button
                   type="submit"
@@ -286,7 +286,7 @@ function DevicesSection({
             ref={addNameRef}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            className="min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2"
+            className="min-h-11 min-w-48 flex-1 rounded-full border border-zinc-700 bg-zinc-900 px-4 py-2 text-base"
             placeholder="Name this pebble"
             aria-label="Name this pebble"
           />
@@ -442,7 +442,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           <input
             value={form.childName}
             onChange={(e) => edit({ ...form, childName: e.target.value })}
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
             placeholder="Optional — leave blank to not use a name"
           />
         </label>
@@ -451,7 +451,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           <input
             value={form.assistantName}
             onChange={(e) => edit({ ...form, assistantName: e.target.value })}
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
             placeholder="Ara"
           />
           <span className="mt-1 block text-xs text-zinc-500">
@@ -464,7 +464,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
           <select
             value={form.voiceId}
             onChange={(e) => edit({ ...form, voiceId: e.target.value })}
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100"
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
           >
             <option value="eve">Eve</option>
             <option value="ara">Ara</option>
@@ -504,7 +504,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             value={form.systemPrompt}
             onChange={(e) => edit({ ...form, systemPrompt: e.target.value })}
             rows={8}
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-100"
+            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-base text-zinc-100"
           />
         </label>
         <div className="mt-4 flex flex-wrap items-center gap-3">

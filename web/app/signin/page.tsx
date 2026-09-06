@@ -25,7 +25,7 @@ export default function SignInPage() {
   }
 
   return (
-    <main className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center px-6 py-16">
+    <main className="desk-gutter mx-auto flex min-h-full w-full max-w-md flex-col justify-center">
       <p className="text-sm tracking-[0.2em] text-amber-200/80">GROK PEBBLE</p>
       <h1 className="mt-3 text-3xl font-semibold tracking-tight">
         Parent sign in
@@ -41,7 +41,7 @@ export default function SignInPage() {
             name="email"
             type="email"
             required
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100 outline-none focus:border-amber-300"
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100 outline-none focus:border-amber-300"
           />
         </label>
         <label className="text-sm text-zinc-300">
@@ -51,14 +51,14 @@ export default function SignInPage() {
             type="password"
             required
             minLength={8}
-            className="mt-1 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-zinc-100 outline-none focus:border-amber-300"
+            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100 outline-none focus:border-amber-300"
           />
         </label>
         {error ? <p className="text-sm text-red-400">{error}</p> : null}
         <button
           type="submit"
           disabled={pending}
-          className="rounded-full bg-amber-300 px-4 py-2 font-medium text-zinc-950 disabled:opacity-60"
+          className="min-h-11 rounded-full bg-amber-300 px-4 py-2 font-medium text-zinc-950 disabled:opacity-60"
         >
           {pending
             ? "Working…"
