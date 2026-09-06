@@ -36,7 +36,7 @@ Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. P
 
 ## Parent desk / memories (#7)
 
-`memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health/stranger-danger, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: list + delete one / clear all — **no manual add**. Speech `forget` is not in v1. `/v1/utter` injects `Known facts:`. Firmware unchanged.
+`memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health (conditions and medicine)/stranger-danger, instruction-shaped text, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: list + delete one / clear all — **no manual add**. Speech `forget` is not in v1. `/v1/utter` injects `Known facts:` as untrusted quoted data. Firmware unchanged.
 
 ## Parent desk / flags (#2)
 
