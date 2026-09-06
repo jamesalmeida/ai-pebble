@@ -584,11 +584,13 @@ static bool initImu() {
 }
 
 // IMU chip +X/+Y → panel-native (rot=0 framebuffer). +Z is out of the
-// glass (az ≈ +1 g screen-up). If Auto lands a quadrant off, swap/negate
-// here — do not invent a fifth framebuffer angle.
+// glass (az ≈ +1 g screen-up). fw 16 identity snapped one quadrant too
+// far clockwise on the aluminum 1.75C (#44). 90° CCW: (ix, iy) → (-iy, ix)
+// subtracts 90° from atan2(nx, ny) so gravity → gRot matches the case.
+// Still only 0/90/180/270 — do not invent a fifth framebuffer angle.
 static void imuToNative(float ix, float iy, float *nx, float *ny) {
-  *nx = ix;
-  *ny = iy;
+  *nx = -iy;
+  *ny = ix;
 }
 
 static float angDiffDeg(float a, float b) {
