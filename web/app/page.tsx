@@ -27,7 +27,12 @@ import {
   DEFAULT_QUIET_HOURS_START,
   browserTimeZone,
 } from "../convex/quietHours";
-import { DeskLock, DeskPinSettings, useDeskAutoLock } from "./DeskPin";
+import {
+  DeskLock,
+  DeskPinErrorBoundary,
+  DeskPinSettings,
+  useDeskAutoLock,
+} from "./DeskPin";
 
 type SettingsDraft = {
   childName: string;
@@ -63,8 +68,16 @@ function writeDeskDeviceParam(deviceId: Id<"devices">) {
 }
 
 export default function Home() {
+  return (
+    <DeskPinErrorBoundary fallback={<Desk skipPin />}>
+      <Desk />
+    </DeskPinErrorBoundary>
+  );
+}
+
+function Desk({ skipPin = false }: { skipPin?: boolean }) {
   const { signOut } = useAuthActions();
-  const pinStatus = useQuery(api.deskPin.status);
+  const pinStatus = useQuery(api.deskPin.status, skipPin ? "skip" : {});
   const [unlocked, setUnlocked] = useState(false);
   const pinEnabled = pinStatus?.enabled === true;
   const locked = pinEnabled && !unlocked;
@@ -75,7 +88,7 @@ export default function Home() {
     onLock: () => setUnlocked(false),
   });
 
-  const skipDesk = pinStatus === undefined || locked;
+  const skipDesk = (!skipPin && pinStatus === undefined) || locked;
   const devices = useQuery(api.devices.list, skipDesk ? "skip" : {});
   const [selected, setSelected] = useState<Id<"devices"> | null>(null);
   const [urlDevice, setUrlDevice] = useState<string | null>(null);
@@ -95,7 +108,7 @@ export default function Home() {
     !skipDesk && deviceId ? { deviceId } : "skip",
   );
 
-  if (pinStatus === undefined) {
+  if (!skipPin && pinStatus === undefined) {
     return (
       <main className="desk-gutter mx-auto flex w-full max-w-5xl flex-col gap-8">
         <p className="text-zinc-500">Loading…</p>
@@ -137,7 +150,7 @@ export default function Home() {
         </button>
       </header>
 
-      <DeskPinSettings />
+      {skipPin ? null : <DeskPinSettings />}
 
       <DevicesSection
         devices={devices}

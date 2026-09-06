@@ -1,7 +1,14 @@
 "use client";
 
 import { useMutation, useQuery } from "convex/react";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import {
+  Component,
+  FormEvent,
+  ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../convex/_generated/api";
 
 /** Matches `DESK_PIN_IDLE_MS` in `convex/deskPinLib.ts`. */
@@ -20,6 +27,20 @@ function pinHint(reason: PinReason | string | undefined): string {
 
 const pinFieldClass =
   "mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base tracking-[0.3em] text-zinc-100";
+
+/** If `deskPin.status` is missing (Convex not pushed yet), show the desk unlocked. */
+export class DeskPinErrorBoundary extends Component<
+  { children: ReactNode; fallback: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
 
 export function useDeskAutoLock({
   enabled,
