@@ -64,13 +64,18 @@ static const uint8_t kVolDefault = 80;
 static const uint8_t kLevelStep = 10;
 static uint8_t gBrt = kBrtDefault;
 static uint8_t gVol = kVolDefault;
-// #60 — NVS `idle` minutes. 0 = disabled. Default 5. Clamp 0–60.
-// Same enterSleep as short PWR. Reset gIdleAt on real user activity
-// only (touch / BOOT / PWR / settings / Replay) — not bat / Wi-Fi / IMU.
-static const uint8_t kIdleMax = 60;
-static const uint8_t kIdleDefault = 5;
-static const uint8_t kIdleStep = 5;
-static uint8_t gIdleMins = kIdleDefault;
+// #60 / fw 29 — NVS `idleSec` uint16 seconds. 0 = off.
+// Discrete presets only (not a 0–60 min ±5 stepper):
+//   30s, 1m, 2m, 5m, 10m, 15m, off
+// Default 300 (5m) matches the old default-minutes intent.
+// Old NVS `idle` was uint8 minutes 0–60 — migrate once to nearest
+// preset (0 stays off). Same enterSleep as short PWR. Reset gIdleAt
+// on real user activity only (touch / BOOT / PWR / settings / Replay)
+// — not bat / Wi-Fi / IMU.
+static const uint16_t kIdlePresets[] = {30, 60, 120, 300, 600, 900};
+static const uint8_t kIdlePresetN = 6;
+static const uint16_t kIdleDefaultSec = 300;
+static uint16_t gIdleSec = kIdleDefaultSec;
 static uint32_t gIdleAt = 0;
 static es8311_handle_t gEs = nullptr;
 static bool gAsleep = false;
@@ -299,8 +304,11 @@ static const uint8_t kSleepChgBright = 28;
 // VBUS insert/remove while light-sleeping (#72). PEK INTSTS still latches;
 // this only refreshes charge chrome, it does not wake the UI.
 static bool gSleepVbusEdge = false;
-// True only if we had to WIFI_OFF so light sleep could enter. Wake
-// begins the MRU join (non-blocking). Prefer leaving STA up.
+// fw 29: always WIFI_OFF for light sleep. fw 24–28 left STA up in
+// modem sleep when `esp_light_sleep_start` accepted it; the Wi-Fi
+// MAC then missed beacons across the 200 ms timer cycle and the S3
+// reset around 40–60 s (James). Wake begins the MRU join
+// (non-blocking, off the utter path).
 static bool gWifiSleeping = false;
 
 // #61 tap-to-wake. CST9217 INT (TP_INT / GPIO 11) is a light-sleep
@@ -316,10 +324,10 @@ static const uint32_t kTouchWakeHoldMs = 100;
 static const uint32_t kTouchWakePollMs = 400;
 
 static void sleepWifiOff() {
-  if (WiFi.getMode() == WIFI_OFF) {
-    gWifiSleeping = false;
-    return;
-  }
+  if (WiFi.getMode() == WIFI_OFF) return;
+  // Drop STA before the CPU gates. Leaving modem-sleep associated
+  // through the 200 ms PEK poll is what rebooted the puck (~40–60 s).
+  WiFi.setAutoReconnect(false);
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
   gWifiSleeping = true;
@@ -327,6 +335,7 @@ static void sleepWifiOff() {
 
 static void wakeWifiOn() {
   WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
   if (!gWifiSleeping) return;
   gWifiSleeping = false;
   if (gWifiN <= 0) return;
@@ -514,20 +523,20 @@ static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
 
 static const int16_t kSetRowX = 70;
 static const int16_t kSetRowW = 326;
-static const int16_t kSetRowH = 36;
-// 36 px even stack so idle (#60) fits under vol without clipping
-// fw on the 466 circle. 0 gap after bat. Last row stays at 364.
-static const int16_t kSetTitleY = 56;
-static const int16_t kSetBatY = 86;
-static const int16_t kSetBatH = 24;
-static const int16_t kSetBackY = 112;
-static const int16_t kSetWifiY = 148;
-static const int16_t kSetRotY = 184;
-static const int16_t kSetMuteY = 220;
-static const int16_t kSetBrtY = 256;
-static const int16_t kSetVolY = 292;
-static const int16_t kSetIdleY = 328;
-static const int16_t kSetFwY = 364;
+// fw 29 — 64 px rows (~6 mm on the 1.75″ 466 glass) so a finger can
+// hit bright / vol / idle / mute without a miss. Title + bat + back
+// stay pinned; wifi…fw live in a swipe-scroll viewport (same dy
+// language as last-reply text).
+static const int16_t kSetRowH = 64;
+static const int16_t kSetRowGap = 4;
+static const int16_t kFwBackH = 36; // fw pane only — keep the pill clear
+static const int16_t kSetTitleY = 40;
+static const int16_t kSetBatY = 72;
+static const int16_t kSetBatH = 28;
+static const int16_t kSetBackY = 104;
+static const int16_t kSetListY0 = 172;
+static const int16_t kSetListY1 = 428;
+static const int16_t kSetListCount = 7; // wifi, rotate, mute, bright, vol, idle, fw
 // fw 28 — stepper cluster on bright / vol / idle. Value is centered
 // here with geometric chevrons on each side. Hit split is this X
 // (not the row midpoint): fw 26 drew `60m` on the far right, so a
@@ -537,11 +546,11 @@ static const int16_t kSetFwY = 364;
 static const int16_t kSetStepValCx = 284;
 static const int16_t kSetStepLeftCx = 220;
 static const int16_t kSetStepRightCx = 352;
+static int16_t gSetScroll = 0;
 static_assert((kSetTitleY & 1) == 0 && (kSetBatY & 1) == 0 &&
-                  (kSetBackY & 1) == 0 && (kSetWifiY & 1) == 0 &&
-                  (kSetRotY & 1) == 0 && (kSetMuteY & 1) == 0 &&
-                  (kSetBrtY & 1) == 0 && (kSetVolY & 1) == 0 &&
-                  (kSetIdleY & 1) == 0 && (kSetFwY & 1) == 0 &&
+                  (kSetBatH & 1) == 0 && (kSetBackY & 1) == 0 &&
+                  (kSetListY0 & 1) == 0 && (kSetListY1 & 1) == 0 &&
+                  (kSetRowH & 1) == 0 && (kSetRowGap & 1) == 0 &&
                   (kSetStepValCx & 1) == 0 && (kSetStepLeftCx & 1) == 0 &&
                   (kSetStepRightCx & 1) == 0,
               "settings rows must be even");
@@ -566,7 +575,7 @@ static_assert((kFwNoCx & 1) == 0 && (kFwYesCx & 1) == 0 &&
                   (kFwYesCy & 1) == 0 && (kFwYesR & 1) == 0,
               "fw Cancel/Yes discs must be even");
 static const int16_t kBatBodyX = 128;
-static const int16_t kBatBodyY = 88;
+static const int16_t kBatBodyY = 76;
 static const int16_t kBatBodyW = 48;
 static const int16_t kBatBodyH = 20;
 static const int16_t kBatNubW = 4;
@@ -894,11 +903,16 @@ static void presentSettingsBat(const BatSnap &s) {
   present();
 }
 
-static void drawSettingRow(int16_t y, const char *left, const char *right) {
-  fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
+static int16_t setRowTextY(int16_t y, int16_t h) {
+  return (y + ((h - 16) / 2)) & ~1;
+}
+
+static void drawSettingRowH(int16_t y, int16_t h, const char *left,
+                            const char *right) {
+  fillEven(kSetRowX, y, kSetRowW, h, gfx->color565(16, 36, 70));
   gfx->setTextSize(2);
   gfx->setTextColor(RGB565_WHITE);
-  gfx->setCursor(86, (y + 12) & ~1);
+  gfx->setCursor(86, setRowTextY(y, h));
   gfx->print(left);
   if (right && right[0]) {
     int16_t x1, y1;
@@ -907,9 +921,13 @@ static void drawSettingRow(int16_t y, const char *left, const char *right) {
     int16_t rx = (380 - (int16_t)tw) & ~1;
     if (rx < 220) rx = 220;
     gfx->setTextColor(gfx->color565(140, 190, 255));
-    gfx->setCursor(rx, (y + 12) & ~1);
+    gfx->setCursor(rx, setRowTextY(y, h));
     gfx->print(right);
   }
+}
+
+static void drawSettingRow(int16_t y, const char *left, const char *right) {
+  drawSettingRowH(y, kSetRowH, left, right);
 }
 
 // Geometric ◀ / ▶ via even 2 px bands. No font glyph — fw 13's
@@ -936,13 +954,13 @@ static void drawChevron(int16_t cx, int16_t cy, int dir, uint16_t color) {
 }
 
 // bright / vol / idle: label + ← value →. Chevrons dim at the clamp
-// so 60m / 100% / off do not look like they wrap.
+// so 15m / 100% / off do not look like they wrap.
 static void drawStepperRow(int16_t y, const char *left, const char *value,
                            bool canDown, bool canUp) {
   fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
   gfx->setTextSize(2);
   gfx->setTextColor(RGB565_WHITE);
-  gfx->setCursor(86, (y + 12) & ~1);
+  gfx->setCursor(86, setRowTextY(y, kSetRowH));
   gfx->print(left);
   const int16_t cy = (y + kSetRowH / 2) & ~1;
   const uint16_t on = gfx->color565(140, 190, 255);
@@ -950,8 +968,47 @@ static void drawStepperRow(int16_t y, const char *left, const char *value,
   drawChevron(kSetStepLeftCx, cy, -1, canDown ? on : dim);
   drawChevron(kSetStepRightCx, cy, 1, canUp ? on : dim);
   if (value && value[0]) {
-    drawCenteredAt(value, kSetStepValCx, (y + 12) & ~1, 2, on);
+    drawCenteredAt(value, kSetStepValCx, setRowTextY(y, kSetRowH), 2, on);
   }
+}
+
+static int16_t setRowStride() { return (int16_t)(kSetRowH + kSetRowGap); }
+
+static int16_t setListMaxScroll() {
+  const int16_t content = (int16_t)(kSetListCount * setRowStride());
+  const int16_t view = (int16_t)(kSetListY1 - kSetListY0);
+  int16_t max = (int16_t)(content - view);
+  if (max < 0) max = 0;
+  return max & ~1;
+}
+
+static void clampSetScroll() {
+  const int16_t max = setListMaxScroll();
+  if (gSetScroll < 0) gSetScroll = 0;
+  if (gSetScroll > max) gSetScroll = max;
+  gSetScroll &= ~1;
+}
+
+static int16_t setListRowY(int i) {
+  return (int16_t)(kSetListY0 + i * setRowStride() - gSetScroll);
+}
+
+static void idleLabel(char *out, size_t n) {
+  if (!gIdleSec) {
+    snprintf(out, n, "off");
+    return;
+  }
+  if (gIdleSec < 60) {
+    snprintf(out, n, "%us", (unsigned)gIdleSec);
+    return;
+  }
+  snprintf(out, n, "%um", (unsigned)(gIdleSec / 60u));
+}
+
+static bool idleCanDown() { return gIdleSec != 0; }
+
+static bool idleCanUp() {
+  return gIdleSec != kIdlePresets[kIdlePresetN - 1];
 }
 
 static int stepperDir(int16_t x) { return x < kSetStepValCx ? -1 : 1; }
@@ -963,23 +1020,10 @@ static void clipLabel(const String &in, char *out, size_t maxn) {
   out[n] = 0;
 }
 
-static void showSettings() {
-  if (gScreen != Screen::Settings) {
-    gSettingsFrom = gScreen;
-    gSetPane = SetPane::Main;
-    gFwUi = FwUi::Idle;
-    gFwRemote = 0;
-  }
-  resetSettingsTouch();
-  stopOrb();
-  ensureAwake();
+static void paintSettingsMain(bool readBat) {
   applyBright();
-  if (gSetPane == SetPane::Fw) {
-    drawFwPane();
-    return;
-  }
-  gfx->fillScreen(gfx->color565(0, 8, 28));
-  drawCentered("settings", kSetTitleY, 3, RGB565_WHITE);
+  const uint16_t bg = gfx->color565(0, 8, 28);
+  gfx->fillScreen(bg);
 
   String ssid;
   if (WiFi.status() == WL_CONNECTED) {
@@ -993,30 +1037,67 @@ static void showSettings() {
   clipLabel(ssid, wifi, sizeof(wifi));
   char fw[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
-
   char brt[8];
   char vol[8];
   char idle[8];
   snprintf(brt, sizeof(brt), "%d%%", (int)gBrt);
   snprintf(vol, sizeof(vol), "%d%%", (int)gVol);
-  if (gIdleMins) snprintf(idle, sizeof(idle), "%dm", (int)gIdleMins);
-  else snprintf(idle, sizeof(idle), "off");
+  idleLabel(idle, sizeof(idle));
 
-  drawSettingRow(kSetBackY, "back", "tap");
-  drawSettingRow(kSetWifiY, "wifi", wifi);
-  drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
-  drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
-  drawStepperRow(kSetBrtY, "bright", brt, gBrt > kBrtMin, gBrt < kBrtMax);
-  drawStepperRow(kSetVolY, "vol", vol, gVol > 0, gVol < kVolMax);
-  drawStepperRow(kSetIdleY, "idle", idle, gIdleMins > 0,
-                 gIdleMins < kIdleMax);
-  drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
-  gBat = readBattery();
-  applyBatFlags(gBat);
-  gBatMs = millis();
+  clampSetScroll();
+  const int16_t yWifi = setListRowY(0);
+  const int16_t yRot = setListRowY(1);
+  const int16_t yMute = setListRowY(2);
+  const int16_t yBrt = setListRowY(3);
+  const int16_t yVol = setListRowY(4);
+  const int16_t yIdle = setListRowY(5);
+  const int16_t yFw = setListRowY(6);
+  drawSettingRow(yWifi, "wifi", wifi);
+  drawSettingRow(yRot, "rotate", rotPrefLabel());
+  drawSettingRow(yMute, "mute", gMute ? "on" : "off");
+  drawStepperRow(yBrt, "bright", brt, gBrt > kBrtMin, gBrt < kBrtMax);
+  drawStepperRow(yVol, "vol", vol, gVol > 0, gVol < kVolMax);
+  drawStepperRow(yIdle, "idle", idle, idleCanDown(), idleCanUp());
+  drawSettingRow(yFw, "fw", fw); // tap → version + Check for updates (#47)
+
+  // Cover rows that scrolled under the pinned chrome / below the glass.
+  fillEven(0, 0, LCD_WIDTH, kSetListY0, bg);
+  fillEven(0, kSetListY1, LCD_WIDTH, LCD_HEIGHT - kSetListY1, bg);
+  drawCentered("settings", kSetTitleY, 3, RGB565_WHITE);
+  drawSettingRowH(kSetBackY, kSetRowH, "back", "tap");
+  if (readBat) {
+    gBat = readBattery();
+    applyBatFlags(gBat);
+    gBatMs = millis();
+  }
   drawBatteryMeter(gBat);
+  if (gSetScroll > 0) {
+    fillEven(228, (kSetListY0 - 10) & ~1, 10, 6, gfx->color565(80, 140, 220));
+  }
+  if (gSetScroll < setListMaxScroll()) {
+    fillEven(228, kSetListY1, 10, 6, gfx->color565(80, 140, 220));
+  }
   present();
   gScreen = Screen::Settings;
+}
+
+static void showSettings() {
+  if (gScreen != Screen::Settings) {
+    gSettingsFrom = gScreen;
+    gSetPane = SetPane::Main;
+    gFwUi = FwUi::Idle;
+    gFwRemote = 0;
+    gSetScroll = 0;
+  }
+  resetSettingsTouch();
+  stopOrb();
+  ensureAwake();
+  applyBright();
+  if (gSetPane == SetPane::Fw) {
+    drawFwPane();
+    return;
+  }
+  paintSettingsMain(true);
 }
 
 static bool inFwPill(int16_t x, int16_t y) {
@@ -1040,7 +1121,7 @@ static void drawFwPane() {
   char ver[12];
   snprintf(ver, sizeof(ver), "%d", FW_VERSION);
   drawCentered(ver, kFwVerY, 5, RGB565_WHITE);
-  drawSettingRow(kFwBackY, "back", "tap");
+  drawSettingRowH(kFwBackY, kFwBackH, "back", "tap");
 
   const bool showPill = (gFwUi != FwUi::Checking && gFwUi != FwUi::Newer);
   if (showPill) {
@@ -1304,9 +1385,8 @@ static void armSleepWake() {
 
 static void sleepCpuUntilEvent() {
   armSleepWake();
-  // Prefer STA still associated (kid path after wake stays instant).
-  // If the radio blocks light sleep, drop it and retry — wake begins
-  // the MRU join off the utter path.
+  // Radio should already be off (enterSleep). If something brought
+  // STA back, drop it and retry — do not light-sleep with Wi-Fi up.
   esp_err_t err = esp_light_sleep_start();
   if (err != ESP_OK && WiFi.getMode() != WIFI_OFF) {
     sleepWifiOff();
@@ -1432,8 +1512,9 @@ static void runAsleepWait() {
 // Keep gScreen so wake restores the face. #52 / #69: if charging, paint
 // the battery-icon chrome once. Further % ticks wait for VBUS insert/
 // remove (drain fix beats continuous asleep updates). Unplug still goes
-// fully off. PA drops; STA stays up in modem sleep when it can. If light
-// sleep refuses the radio, WIFI_OFF and wake begins the MRU join.
+// fully off. PA drops. fw 29 always WIFI_OFFs — STA + 200 ms light
+// sleep rebooted after ~40–60 s (beacon loss / reconnect TX). Wake
+// begins the MRU join off the utter path.
 static void enterSleep() {
   if (gAsleep) return;
   gStopPlay = true;
@@ -1447,8 +1528,9 @@ static void enterSleep() {
   gSleepTouchPollAt = 0;
   applySleepFace(true);
   digitalWrite(PA, LOW);
-  if (WiFi.status() == WL_CONNECTED) WiFi.setSleep(true);
-  Serial.println("sleep");
+  sleepWifiOff();
+  Serial.println(gWifiSleeping ? "sleep wifi off" : "sleep");
+  Serial.flush();
 }
 
 static void wakeFromSleep() {
@@ -1534,12 +1616,12 @@ static void pollAwakeBattery() {
 
 // #60 — same enterSleep as short PWR. Mid-listen / think / first-play /
 // Replay / OTA must not sleep. Settings may (they walked away). Bat /
-// Wi-Fi / IMU ticks do not reset gIdleAt. 0 minutes = disabled.
+// Wi-Fi / IMU ticks do not reset gIdleAt. 0 seconds = disabled.
 static bool canIdleSleep() {
-  if (!gIdleMins || gAsleep || gOtaBusy) return false;
+  if (!gIdleSec || gAsleep || gOtaBusy) return false;
   if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
   if (gAudioPlaying || gReplaying || gTurnLive) return false;
-  const uint32_t limitMs = (uint32_t)gIdleMins * 60u * 1000u;
+  const uint32_t limitMs = (uint32_t)gIdleSec * 1000u;
   return (int32_t)(millis() - gIdleAt) >= (int32_t)limitMs;
 }
 
@@ -1586,7 +1668,85 @@ static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
 static void persistBrt() { prefs.putUChar("brt", gBrt); }
 static void persistVol() { prefs.putUChar("vol", gVol); }
-static void persistIdle() { prefs.putUChar("idle", gIdleMins); }
+static uint16_t snapIdleSec(uint32_t sec) {
+  if (sec == 0) return 0;
+  uint16_t best = kIdlePresets[0];
+  uint32_t bestD = sec > best ? sec - best : best - sec;
+  for (uint8_t i = 1; i < kIdlePresetN; i++) {
+    const uint16_t p = kIdlePresets[i];
+    const uint32_t d = sec > p ? sec - p : p - sec;
+    if (d < bestD) {
+      best = p;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+static uint16_t idleSecFromOldMinutes(uint8_t mins) {
+  if (mins == 0) return 0;
+  return snapIdleSec((uint32_t)mins * 60u);
+}
+
+// Source of truth is `idleSec`. Also write old `idle` minutes so a
+// downgrade to fw 28 still has a nearby timeout (30s → 1).
+static void persistIdle() {
+  prefs.putUShort("idleSec", gIdleSec);
+  uint8_t mins = 0;
+  if (gIdleSec) {
+    uint32_t m = ((uint32_t)gIdleSec + 59u) / 60u;
+    if (m < 1) m = 1;
+    if (m > 60) m = 60;
+    mins = (uint8_t)m;
+  }
+  prefs.putUChar("idle", mins);
+}
+
+// Serial / migrate: `off`/`0`; `30s`; `1m`; bare 30/60/120/300/600/900
+// are seconds; other 1–60 are old minutes (snap to nearest preset).
+static bool parseIdleArg(const String &arg, uint16_t *sec) {
+  if (!sec) return false;
+  String a = arg;
+  a.trim();
+  a.toLowerCase();
+  if (!a.length()) return false;
+  if (a == "off") {
+    *sec = 0;
+    return true;
+  }
+  bool isSec = false;
+  bool isMin = false;
+  if (a.endsWith("s")) {
+    isSec = true;
+    a.remove(a.length() - 1);
+  } else if (a.endsWith("m")) {
+    isMin = true;
+    a.remove(a.length() - 1);
+  }
+  a.trim();
+  if (!a.length()) return false;
+  for (unsigned i = 0; i < a.length(); i++) {
+    if (a[i] < '0' || a[i] > '9') return false;
+  }
+  const long n = a.toInt();
+  if (n < 0) return false;
+  if (n == 0) {
+    *sec = 0;
+    return true;
+  }
+  uint32_t raw;
+  if (isSec) raw = (uint32_t)n;
+  else if (isMin) raw = (uint32_t)n * 60u;
+  else if (n == 30 || n == 60 || n == 120 || n == 300 || n == 600 || n == 900) {
+    raw = (uint32_t)n;
+  } else if (n <= 60) {
+    raw = (uint32_t)n * 60u;
+  } else {
+    raw = (uint32_t)n;
+  }
+  *sec = snapIdleSec(raw);
+  return true;
+}
 
 static uint8_t clampBrt(int n) {
   if (n < (int)kBrtMin) return kBrtMin;
@@ -1600,11 +1760,7 @@ static uint8_t clampVol(int n) {
   return (uint8_t)n;
 }
 
-static uint8_t clampIdle(int n) {
-  if (n < 0) return 0;
-  if (n > (int)kIdleMax) return kIdleMax;
-  return (uint8_t)n;
-}
+static uint16_t clampIdleSec(uint32_t n) { return snapIdleSec(n); }
 
 // ES8311 I2C — loop/setup only. Never from the orb or playPcm.
 // META desk sync (#58) may call once before first AUDIO.
@@ -1636,17 +1792,38 @@ static void setVol(int n) {
 static void bumpBrt(int dir) { setBrt((int)gBrt + dir * (int)kLevelStep); }
 static void bumpVol(int dir) { setVol((int)gVol + dir * (int)kLevelStep); }
 
-static void setIdleMins(int n) {
-  const uint8_t v = clampIdle(n);
-  if (v != gIdleMins) {
-    gIdleMins = v;
+static void setIdleSec(uint16_t n) {
+  const uint16_t v = clampIdleSec(n);
+  if (v != gIdleSec) {
+    gIdleSec = v;
     persistIdle();
   }
   noteIdleActivity();
 }
 
+// Stepper order: off ↔ 30s ↔ 1m ↔ 2m ↔ 5m ↔ 10m ↔ 15m. Clamp, no wrap
+// (same as bright/vol). Left is less time / off.
+static int idlePresetIndex() {
+  if (gIdleSec == 0) return -1;
+  for (uint8_t i = 0; i < kIdlePresetN; i++) {
+    if (kIdlePresets[i] == gIdleSec) return (int)i;
+  }
+  return 0;
+}
+
 static void bumpIdle(int dir) {
-  setIdleMins((int)gIdleMins + dir * (int)kIdleStep);
+  int i = idlePresetIndex();
+  if (dir < 0) {
+    if (i < 0) return;
+    if (i == 0) setIdleSec(0);
+    else setIdleSec(kIdlePresets[i - 1]);
+    return;
+  }
+  if (i < 0) {
+    setIdleSec(kIdlePresets[0]);
+    return;
+  }
+  if (i + 1 < (int)kIdlePresetN) setIdleSec(kIdlePresets[i + 1]);
 }
 
 static void refreshSettingsIfOpen() {
@@ -1842,14 +2019,23 @@ static void nativeToLogical(int16_t nx, int16_t ny, int16_t *lx, int16_t *ly) {
   }
 }
 
-static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
+static bool inSettingRowH(int16_t x, int16_t y, int16_t rowY, int16_t h) {
   return x >= kSetRowX && x < kSetRowX + kSetRowW && y >= rowY &&
-         y < rowY + kSetRowH;
+         y < rowY + h;
+}
+
+static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
+  return inSettingRowH(x, y, rowY, kSetRowH);
+}
+
+static bool inSetListRow(int16_t x, int16_t y, int index) {
+  if (y < kSetListY0 || y >= kSetListY1) return false;
+  return inSettingRow(x, y, setListRowY(index));
 }
 
 static void handleFwTap(int16_t x, int16_t y) {
   if (gFwUi == FwUi::Checking) return;
-  if (inSettingRow(x, y, kFwBackY)) {
+  if (inSettingRowH(x, y, kFwBackY, kFwBackH)) {
     gSetPane = SetPane::Main;
     gFwUi = FwUi::Idle;
     gFwRemote = 0;
@@ -1887,7 +2073,7 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     handleFwTap(x, y);
     return;
   }
-  if (inSettingRow(x, y, kSetRotY)) {
+  if (inSetListRow(x, y, 1)) {
     cycleRotPref();
     persistRotPref();
     if (rotIsAuto()) persistRotSnap();
@@ -1896,32 +2082,34 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     Serial.printf("OK rot %s tap\n", rotPrefLabel());
     return;
   }
-  if (inSettingRow(x, y, kSetMuteY)) {
+  if (inSetListRow(x, y, 2)) {
     gMute = !gMute;
     persistMute();
     showSettings();
     Serial.printf("OK mute %d tap\n", gMute ? 1 : 0);
     return;
   }
-  if (inSettingRow(x, y, kSetBrtY)) {
+  if (inSetListRow(x, y, 3)) {
     bumpBrt(stepperDir(x));
     showSettings();
     Serial.printf("OK brt %d tap\n", (int)gBrt);
     return;
   }
-  if (inSettingRow(x, y, kSetVolY)) {
+  if (inSetListRow(x, y, 4)) {
     bumpVol(stepperDir(x));
     showSettings();
     Serial.printf("OK vol %d tap\n", (int)gVol);
     return;
   }
-  if (inSettingRow(x, y, kSetIdleY)) {
+  if (inSetListRow(x, y, 5)) {
     bumpIdle(stepperDir(x));
     showSettings();
-    Serial.printf("OK idle %d tap\n", (int)gIdleMins);
+    char idle[8];
+    idleLabel(idle, sizeof(idle));
+    Serial.printf("OK idle %s tap\n", idle);
     return;
   }
-  if (inSettingRow(x, y, kSetFwY)) {
+  if (inSetListRow(x, y, 6)) {
     gSetPane = SetPane::Fw;
     gFwUi = FwUi::Idle;
     gFwRemote = 0;
@@ -1929,7 +2117,7 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     Serial.println("fw pane");
     return;
   }
-  if (inSettingRow(x, y, kSetWifiY)) {
+  if (inSetListRow(x, y, 0)) {
     return;
   }
   if (x >= kSetRowX && x < kSetRowX + kSetRowW && y >= kSetBatY &&
@@ -1950,18 +2138,47 @@ static bool readRawTouch(int16_t *nx, int16_t *ny) {
 }
 
 static bool gSetFinger = false;
-static int16_t gSetFingerX = 0, gSetFingerY = 0;
+static int16_t gSetFingerX = 0, gSetFingerY = 0, gSetLastY = 0;
+static int16_t gSetAcc = 0;
+static bool gSetMoved = false;
 static uint8_t gSetGone = 0;
 static uint32_t gSetIgnoreUntil = 0;
 
 static void resetSettingsTouch() {
   gSetFinger = false;
   gSetGone = 0;
+  gSetMoved = false;
+  gSetAcc = 0;
   gSetIgnoreUntil = millis() + TAP_MS;
 }
 
 static void pollSettingsTouch() {
   if (gScreen != Screen::Settings || !gTouchOk) return;
+  if (gSetPane == SetPane::Fw) {
+    // Fw pane is not the scrolling list — tap only.
+    if (millis() < gSetIgnoreUntil) return;
+    int16_t nx, ny, lx, ly;
+    const bool down = readRawTouch(&nx, &ny);
+    if (down) {
+      nativeToLogical(nx, ny, &lx, &ly);
+      gSetGone = 0;
+      noteIdleActivity();
+      if (!gSetFinger) {
+        gSetFinger = true;
+        gSetFingerX = lx;
+        gSetFingerY = ly;
+      }
+      return;
+    }
+    if (!gSetFinger) return;
+    if (++gSetGone < 2) return;
+    const int16_t tx = gSetFingerX, ty = gSetFingerY;
+    gSetFinger = false;
+    gSetGone = 0;
+    handleSettingsTap(tx, ty);
+    gSetIgnoreUntil = millis() + TAP_MS;
+    return;
+  }
   if (millis() < gSetIgnoreUntil) return;
 
   int16_t nx, ny, lx, ly;
@@ -1974,15 +2191,40 @@ static void pollSettingsTouch() {
       gSetFinger = true;
       gSetFingerX = lx;
       gSetFingerY = ly;
+      gSetLastY = ly;
+      gSetMoved = false;
+      gSetAcc = 0;
+    } else {
+      const int16_t dy = (int16_t)(gSetLastY - ly);
+      gSetLastY = ly;
+      if (abs((int)ly - (int)gSetFingerY) > 12 ||
+          abs((int)lx - (int)gSetFingerX) > 12) {
+        gSetMoved = true;
+      }
+      if (gSetMoved && gSetPane == SetPane::Main) {
+        gSetAcc = (int16_t)(gSetAcc + dy);
+        int steps = gSetAcc / 2;
+        if (steps) {
+          gSetAcc = (int16_t)(gSetAcc - steps * 2);
+          const int16_t before = gSetScroll;
+          gSetScroll = (int16_t)(gSetScroll + steps);
+          clampSetScroll();
+          if (gSetScroll != before) paintSettingsMain(false);
+        }
+      }
     }
     return;
   }
   if (!gSetFinger) return;
   if (++gSetGone < 2) return;
+  const bool moved = gSetMoved;
+  const int16_t tx = gSetFingerX, ty = gSetFingerY;
   gSetFinger = false;
   gSetGone = 0;
-  handleSettingsTap(gSetFingerX, gSetFingerY);
+  gSetMoved = false;
+  gSetAcc = 0;
   gSetIgnoreUntil = millis() + TAP_MS;
+  if (!moved) handleSettingsTap(tx, ty);
 }
 
 static void freeLastPcm() {
@@ -2409,8 +2651,14 @@ void loadConfig() {
                                     : kBrtDefault);
   gVol = clampVol(prefs.isKey("vol") ? prefs.getUChar("vol", kVolDefault)
                                     : kVolDefault);
-  gIdleMins = clampIdle(prefs.isKey("idle") ? prefs.getUChar("idle", kIdleDefault)
-                                           : kIdleDefault);
+  if (prefs.isKey("idleSec")) {
+    gIdleSec = snapIdleSec(prefs.getUShort("idleSec", kIdleDefaultSec));
+  } else if (prefs.isKey("idle")) {
+    gIdleSec = idleSecFromOldMinutes(prefs.getUChar("idle", 5));
+    persistIdle();
+  } else {
+    gIdleSec = kIdleDefaultSec;
+  }
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -2937,7 +3185,7 @@ static bool runOta(bool force) {
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 //   BRT / BRT n                                  — print or set brightness 10–100 (NVS `brt`)
 //   VOL / VOL n                                  — print or set speaker 0–100 (NVS `vol`)
-//   IDLE / IDLE n / IDLE OFF                     — print or set idle auto-sleep minutes 0–60 (NVS `idle`; 0 = off)
+//   IDLE / IDLE 30s|1m|2m|5m|10m|15m|off         — print or set idle auto-sleep (NVS `idleSec`; 0 = off)
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
@@ -2951,7 +3199,7 @@ bool pollProvisionLine() {
     Serial.printf(
         "OK fw %d %s rot %s mute %d brt %d vol %d idle %d bat %s sleep %d low %d\n",
         FW_VERSION, p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0,
-        (int)gBrt, (int)gVol, (int)gIdleMins, batTxt, gAsleep ? 1 : 0,
+        (int)gBrt, (int)gVol, (int)gIdleSec, batTxt, gAsleep ? 1 : 0,
         (int)batLowLevel());
     return false;
   }
@@ -3008,24 +3256,22 @@ bool pollProvisionLine() {
     return false;
   }
   if (line == "IDLE") {
-    Serial.printf("OK idle %d\n", (int)gIdleMins);
-    return false;
-  }
-  if (line == "IDLE OFF" || line == "IDLE off") {
-    setIdleMins(0);
-    refreshSettingsIfOpen();
-    Serial.printf("OK idle %d\n", (int)gIdleMins);
+    char idle[8];
+    idleLabel(idle, sizeof(idle));
+    Serial.printf("OK idle %u %s\n", (unsigned)gIdleSec, idle);
     return false;
   }
   if (line.startsWith("IDLE ")) {
-    const int n = line.substring(5).toInt();
-    if (n < 0 || n > (int)kIdleMax) {
-      Serial.println("ERR idle 0-60");
+    uint16_t sec = 0;
+    if (!parseIdleArg(line.substring(5), &sec)) {
+      Serial.println("ERR idle 30s|1m|2m|5m|10m|15m|off");
       return false;
     }
-    setIdleMins(n);
+    setIdleSec(sec);
     refreshSettingsIfOpen();
-    Serial.printf("OK idle %d\n", (int)gIdleMins);
+    char idle[8];
+    idleLabel(idle, sizeof(idle));
+    Serial.printf("OK idle %u %s\n", (unsigned)gIdleSec, idle);
     return false;
   }
   if (line == "OTA" || line.startsWith("OTA ")) {
@@ -3997,8 +4243,8 @@ void setup() {
   present();
   if (rotIsAuto()) Serial.printf("rot auto %d\n", gRot);
   else Serial.printf("rot %d\n", gRot);
-  Serial.printf("brt %d vol %d idle %d mute %d\n", (int)gBrt, (int)gVol,
-                (int)gIdleMins, gMute ? 1 : 0);
+  Serial.printf("brt %d vol %d idle %u mute %d\n", (int)gBrt, (int)gVol,
+                (unsigned)gIdleSec, gMute ? 1 : 0);
   if (!configured()) {
     waitForUsbProvision();
   }
