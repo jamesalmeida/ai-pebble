@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
 
 export const getByTokenHash = internalQuery({
@@ -285,6 +286,56 @@ export const applyChildNameFromSpeech = internalMutation({
       childName: checked.name,
       note: `Kid asked to be called ${checked.name}.`,
       reason: null,
+    };
+  },
+});
+
+const assistantNameSpeechResult = v.object({
+  ok: v.boolean(),
+  assistantName: v.string(),
+  note: v.union(v.string(), v.null()),
+  reason: v.union(v.string(), v.null()),
+  flag: v.boolean(),
+});
+
+export const applyAssistantNameFromSpeech = internalMutation({
+  args: {
+    deviceId: v.id("devices"),
+    name: v.string(),
+  },
+  returns: assistantNameSpeechResult,
+  handler: async (ctx, args) => {
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    if (!settings) {
+      return {
+        ok: false,
+        assistantName: "",
+        note: null,
+        reason: "missing_settings",
+        flag: false,
+      };
+    }
+    const current = settings.assistantName ?? "";
+    const checked = validateSpokenAssistantName(args.name);
+    if (!checked.ok) {
+      return {
+        ok: false,
+        assistantName: current,
+        note: null,
+        reason: checked.reason,
+        flag: checked.reason === "blocked",
+      };
+    }
+    await ctx.db.patch(settings._id, { assistantName: checked.name });
+    return {
+      ok: true,
+      assistantName: checked.name,
+      note: `Kid named the voice friend ${checked.name}.`,
+      reason: null,
+      flag: false,
     };
   },
 });

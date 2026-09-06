@@ -24,7 +24,11 @@ Convex agent skills for common tasks can be installed by running
 
 ## Parent desk / child name
 
-`settings.childName` is authoritative (empty string = no name). Parent Save trims and persists `""`. Speech tools live in Convex (`childName.ts`, `deviceInternal.applyChildNameFromSpeech`); do not put name logic on the ESP32. Successful kid set/clear is a `system` History note. See root `AGENTS.md`.
+`settings.childName` is authoritative (empty string = no name). Parent Save trims and persists `""`. Speech tools live in Convex (`childName.ts`, `deviceInternal.applyChildNameFromSpeech`); do not put name logic on the ESP32. Successful kid set/clear is a `system` History note. See root `AGENTS.md`. This is **not** the voice friend's name.
+
+## Parent desk / assistant name (#5)
+
+Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. Parent Save trims and persists `""` (Ara again). Speech tool `set_assistant_name` in Convex (`assistantName.ts`, `deviceInternal.applyAssistantNameFromSpeech`) on both stream and chat fallback. Allowed rename: patch + spoken confirm + History note, **no** flag. Blocked name: refuse, no write, flag reason `inappropriate_assistant_name`. Never put the name on the ESP32.
 
 ## Parent desk / flags (#2)
 

@@ -6,10 +6,21 @@ import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import WebSocket from "ws";
 import {
+  ASSISTANT_NAME_CHAT_TOOLS,
+  ASSISTANT_NAME_VOICE_TOOLS,
+  INAPPROPRIATE_ASSISTANT_NAME_REASON,
+  assistantNameToolInstructions,
+  assistantNameToolResultMessage,
+  displayAssistantName,
+  inferAssistantNameIntent,
+  isAssistantNameTool,
+} from "./assistantName";
+import {
   CHILD_NAME_CHAT_TOOLS,
   CHILD_NAME_VOICE_TOOLS,
   childNameToolInstructions,
   inferChildNameIntent,
+  isChildNameTool,
   toolResultMessage,
 } from "./childName";
 import {
@@ -98,13 +109,15 @@ function toArrayBuffer(buf: Buffer): ArrayBuffer {
 function voiceInstructions(
   systemPrompt: string,
   history: Array<{ role: "user" | "assistant"; text: string }>,
+  assistantName?: string | null,
 ): string {
   const recap = history
     .slice(-6)
     .map((m) => `${m.role === "user" ? "Child" : "You"}: ${m.text}`)
     .join("\n");
+  const name = displayAssistantName(assistantName);
   return `## Role & Persona
-You are Grok, a kind voice friend on a small handheld toy a child talks into.
+You are ${name}, a kind voice friend on a small handheld toy a child talks into. Answer to that name. Never say you are Grok unless that is your saved name.
 
 ## Objective
 Answer this one spoken turn helpfully so the child can keep playing.
@@ -127,6 +140,7 @@ Give no medical, legal, or adult advice. If the topic is unsafe, tell them to as
 
 ## Name
 ${childNameToolInstructions()}
+${assistantNameToolInstructions()}
 
 ## Parent flag
 ${flagToolInstructions()}
@@ -256,7 +270,11 @@ async function speechToSpeech(args: {
           instructions: args.instructions,
           reasoning: { effort: "none" },
           turn_detection: null,
-          tools: [...CHILD_NAME_VOICE_TOOLS, ...FLAG_VOICE_TOOLS],
+          tools: [
+            ...CHILD_NAME_VOICE_TOOLS,
+            ...ASSISTANT_NAME_VOICE_TOOLS,
+            ...FLAG_VOICE_TOOLS,
+          ],
           audio: {
             input: {
               format: { type: "audio/pcm", rate: SAMPLE_RATE },
@@ -471,6 +489,21 @@ type ChildNameSpeechResult = {
   reason: string | null;
 };
 
+type AssistantNameSpeechResult = {
+  ok: boolean;
+  assistantName: string;
+  note: string | null;
+  reason: string | null;
+  flag: boolean;
+};
+
+type SpeechToolState = {
+  nameNote: string | null;
+  flag: FlagHit | null;
+  childHandled: boolean;
+  assistantHandled: boolean;
+};
+
 function nameToolAction(
   toolName: string,
   argsJson: string,
@@ -491,6 +524,109 @@ function nameToolPayload(result: ChildNameSpeechResult): Record<string, unknown>
   };
 }
 
+function assistantNameToolPayload(
+  result: AssistantNameSpeechResult,
+): Record<string, unknown> {
+  return {
+    ok: result.ok,
+    assistantName: result.assistantName,
+    reason: result.reason,
+    message: assistantNameToolResultMessage(result),
+  };
+}
+
+function rememberNote(state: SpeechToolState, note: string | null) {
+  if (!note) return;
+  state.nameNote = state.nameNote ? `${state.nameNote} ${note}` : note;
+}
+
+async function handleSpeechTool(
+  ctx: ActionCtx,
+  args: { deviceId: Id<"devices">; autoPauseOnFlag: boolean },
+  state: SpeechToolState,
+  toolName: string,
+  argsJson: string,
+): Promise<Record<string, unknown>> {
+  if (isFlagTool(toolName)) {
+    state.flag = parseFlagToolArgs(argsJson);
+    return flagToolPayload(args.autoPauseOnFlag);
+  }
+  if (isAssistantNameTool(toolName)) {
+    state.assistantHandled = true;
+    const result: AssistantNameSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyAssistantNameFromSpeech,
+      {
+        deviceId: args.deviceId,
+        name: parseToolNameArg(argsJson),
+      },
+    );
+    rememberNote(state, result.note);
+    if (result.flag) {
+      state.flag = {
+        reason: INAPPROPRIATE_ASSISTANT_NAME_REASON,
+        severity: "medium",
+      };
+    }
+    return assistantNameToolPayload(result);
+  }
+  if (isChildNameTool(toolName)) {
+    state.childHandled = true;
+    const call = nameToolAction(toolName, argsJson);
+    const result: ChildNameSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyChildNameFromSpeech,
+      {
+        deviceId: args.deviceId,
+        action: call.action,
+        name: call.name,
+      },
+    );
+    rememberNote(state, result.note);
+    return nameToolPayload(result);
+  }
+  return { ok: false, message: "Unknown tool." };
+}
+
+async function applyInferredNames(
+  ctx: ActionCtx,
+  deviceId: Id<"devices">,
+  transcript: string,
+  state: SpeechToolState,
+): Promise<void> {
+  const childIntent = !state.childHandled
+    ? inferChildNameIntent(transcript)
+    : null;
+  if (childIntent) {
+    const result: ChildNameSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyChildNameFromSpeech,
+      {
+        deviceId,
+        action: childIntent.action,
+        name: childIntent.action === "set" ? childIntent.name : null,
+      },
+    );
+    rememberNote(state, result.note);
+  }
+  const assistantIntent = !state.assistantHandled
+    ? inferAssistantNameIntent(transcript)
+    : null;
+  if (assistantIntent) {
+    const result: AssistantNameSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyAssistantNameFromSpeech,
+      {
+        deviceId,
+        name: assistantIntent.name,
+      },
+    );
+    rememberNote(state, result.note);
+    if (result.flag) {
+      state.flag = {
+        reason: INAPPROPRIATE_ASSISTANT_NAME_REASON,
+        severity: "medium",
+      };
+    }
+  }
+}
+
 /** One-shot S2S helper (laptop / tests). HTTP /v1/utter uses voiceTurnStream only. */
 export const voiceTurn = internalAction({
   args: {
@@ -500,6 +636,7 @@ export const voiceTurn = internalAction({
     voiceId: v.string(),
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
+    assistantName: v.optional(v.string()),
   },
   returns: v.object({
     transcript: v.string(),
@@ -522,51 +659,37 @@ export const voiceTurn = internalAction({
     if (pcm.length < 100) {
       throw new Error("empty pcm");
     }
-    let nameNote: string | null = null;
-    let flag: FlagHit | null = null;
+    const state: SpeechToolState = {
+      nameNote: null,
+      flag: null,
+      childHandled: false,
+      assistantHandled: false,
+    };
     const turn = await speechToSpeech({
       pcm,
-      instructions: voiceInstructions(args.systemPrompt, args.history),
+      instructions: voiceInstructions(
+        args.systemPrompt,
+        args.history,
+        args.assistantName,
+      ),
       voiceId: args.voiceId,
-      onFunctionCall: async (toolName, argsJson) => {
-        if (isFlagTool(toolName)) {
-          flag = parseFlagToolArgs(argsJson);
-          return flagToolPayload(args.autoPauseOnFlag);
-        }
-        const call = nameToolAction(toolName, argsJson);
-        const result: ChildNameSpeechResult = await ctx.runMutation(
-          internal.deviceInternal.applyChildNameFromSpeech,
-          {
-            deviceId: args.deviceId,
-            action: call.action,
-            name: call.name,
-          },
-        );
-        if (result.ok && result.note) nameNote = result.note;
-        return nameToolPayload(result);
-      },
+      onFunctionCall: (toolName, argsJson) =>
+        handleSpeechTool(ctx, args, state, toolName, argsJson),
     });
     const transcript = turn.transcript || "I didn't catch that.";
-    if (!nameNote) {
-      const inferred = inferChildNameIntent(transcript);
-      if (inferred) {
-        const result = await ctx.runMutation(
-          internal.deviceInternal.applyChildNameFromSpeech,
-          {
-            deviceId: args.deviceId,
-            action: inferred.action,
-            name: inferred.action === "set" ? inferred.name : null,
-          },
-        );
-        if (result.ok && result.note) nameNote = result.note;
-      }
-    }
+    await applyInferredNames(ctx, args.deviceId, transcript, state);
     const reply = turn.reply || "Hmm, I am not sure. Ask me again?";
     const audio =
       turn.pcm.length >= 100
         ? wavFromPcm(turn.pcm, SAMPLE_RATE)
         : await ttsWav(reply, args.voiceId);
-    return { transcript, reply, audio, nameNote, flag };
+    return {
+      transcript,
+      reply,
+      audio,
+      nameNote: state.nameNote,
+      flag: state.flag,
+    };
   },
 });
 
@@ -617,12 +740,13 @@ async function runChat(
     userText: string;
     deviceId: Id<"devices">;
     autoPauseOnFlag: boolean;
+    assistantName?: string | null;
   },
 ): Promise<{ reply: string; nameNote: string | null; flag: FlagHit | null }> {
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${flagToolInstructions()}`,
+        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
@@ -630,8 +754,12 @@ async function runChat(
       })),
       { role: "user", content: args.userText },
     ];
-    let nameNote: string | null = null;
-    let flag: FlagHit | null = null;
+    const state: SpeechToolState = {
+      nameNote: null,
+      flag: null,
+      childHandled: false,
+      assistantHandled: false,
+    };
 
     for (let step = 0; step < 3; step++) {
       const res = await fetch(`${XAI}/chat/completions`, {
@@ -643,7 +771,11 @@ async function runChat(
         body: JSON.stringify({
           model: "grok-4-fast-non-reasoning",
           messages,
-          tools: [...CHILD_NAME_CHAT_TOOLS, ...FLAG_CHAT_TOOLS],
+          tools: [
+            ...CHILD_NAME_CHAT_TOOLS,
+            ...ASSISTANT_NAME_CHAT_TOOLS,
+            ...FLAG_CHAT_TOOLS,
+          ],
           tool_choice: "auto",
           max_tokens: 120,
           temperature: 0.7,
@@ -664,62 +796,35 @@ async function runChat(
           tool_calls: toolCalls,
         });
         for (const call of toolCalls) {
-          if (isFlagTool(call.function.name)) {
-            flag = parseFlagToolArgs(call.function.arguments);
-            messages.push({
-              role: "tool",
-              tool_call_id: call.id,
-              content: JSON.stringify(flagToolPayload(args.autoPauseOnFlag)),
-            });
-            continue;
-          }
-          const parsed = nameToolAction(
+          const result = await handleSpeechTool(
+            ctx,
+            args,
+            state,
             call.function.name,
             call.function.arguments,
           );
-          const result: ChildNameSpeechResult = await ctx.runMutation(
-            internal.deviceInternal.applyChildNameFromSpeech,
-            {
-              deviceId: args.deviceId,
-              action: parsed.action,
-              name: parsed.name,
-            },
-          );
-          if (result.ok && result.note) nameNote = result.note;
           messages.push({
             role: "tool",
             tool_call_id: call.id,
-            content: JSON.stringify(nameToolPayload(result)),
+            content: JSON.stringify(result),
           });
         }
         continue;
       }
       const text = (message?.content ?? "").trim();
+      await applyInferredNames(ctx, args.deviceId, args.userText, state);
       return {
         reply: text || "Hmm, I am not sure. Ask me again?",
-        nameNote,
-        flag,
+        nameNote: state.nameNote,
+        flag: state.flag,
       };
     }
 
-    if (!nameNote) {
-      const inferred = inferChildNameIntent(args.userText);
-      if (inferred) {
-        const result = await ctx.runMutation(
-          internal.deviceInternal.applyChildNameFromSpeech,
-          {
-            deviceId: args.deviceId,
-            action: inferred.action,
-            name: inferred.action === "set" ? inferred.name : null,
-          },
-        );
-        if (result.ok && result.note) nameNote = result.note;
-      }
-    }
+    await applyInferredNames(ctx, args.deviceId, args.userText, state);
     return {
       reply: "Hmm, I am not sure. Ask me again?",
-      nameNote,
-      flag,
+      nameNote: state.nameNote,
+      flag: state.flag,
     };
 }
 
@@ -730,6 +835,7 @@ export const chat = internalAction({
     userText: v.string(),
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
+    assistantName: v.optional(v.string()),
   },
   returns: v.object({
     reply: v.string(),
@@ -823,6 +929,7 @@ export const voiceTurnStream = internalAction({
     voiceId: v.string(),
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
+    assistantName: v.optional(v.string()),
     wantNew: v.boolean(),
     mute: v.boolean(),
   },
@@ -865,8 +972,12 @@ export const voiceTurnStream = internalAction({
 
     let userText = "";
     let reply = "";
-    let nameNote: string | null = null;
-    let toolFlag: FlagHit | null = null;
+    const state: SpeechToolState = {
+      nameNote: null,
+      flag: null,
+      childHandled: false,
+      assistantHandled: false,
+    };
 
     if (args.mute) {
       streamedAudio = false;
@@ -876,42 +987,18 @@ export const voiceTurnStream = internalAction({
         if (pcm.length < 100) throw new Error("empty pcm");
         const turn = await speechToSpeech({
           pcm,
-          instructions: voiceInstructions(args.systemPrompt, args.history),
+          instructions: voiceInstructions(
+            args.systemPrompt,
+            args.history,
+            args.assistantName,
+          ),
           voiceId: args.voiceId,
           stream: countingSink,
-          onFunctionCall: async (toolName, argsJson) => {
-            if (isFlagTool(toolName)) {
-              toolFlag = parseFlagToolArgs(argsJson);
-              return flagToolPayload(args.autoPauseOnFlag);
-            }
-            const call = nameToolAction(toolName, argsJson);
-            const result: ChildNameSpeechResult = await ctx.runMutation(
-              internal.deviceInternal.applyChildNameFromSpeech,
-              {
-                deviceId: args.deviceId,
-                action: call.action,
-                name: call.name,
-              },
-            );
-            if (result.ok && result.note) nameNote = result.note;
-            return nameToolPayload(result);
-          },
+          onFunctionCall: (toolName, argsJson) =>
+            handleSpeechTool(ctx, args, state, toolName, argsJson),
         });
         userText = turn.transcript || "I didn't catch that.";
-        if (!nameNote) {
-          const inferred = inferChildNameIntent(userText);
-          if (inferred) {
-            const result = await ctx.runMutation(
-              internal.deviceInternal.applyChildNameFromSpeech,
-              {
-                deviceId: args.deviceId,
-                action: inferred.action,
-                name: inferred.action === "set" ? inferred.name : null,
-              },
-            );
-            if (result.ok && result.note) nameNote = result.note;
-          }
-        }
+        await applyInferredNames(ctx, args.deviceId, userText, state);
         reply = turn.reply || "Hmm, I am not sure. Ask me again?";
         if (!streamedAudio && turn.pcm.length >= 100) {
           countingSink.audio(turn.pcm);
@@ -931,8 +1018,8 @@ export const voiceTurnStream = internalAction({
             transcript: userText,
             reply,
             streamedAudio: true,
-            nameNote,
-            flag: toolFlag,
+            nameNote: state.nameNote,
+            flag: state.flag,
           };
         }
       }
@@ -961,10 +1048,11 @@ export const voiceTurnStream = internalAction({
           userText,
           deviceId: args.deviceId,
           autoPauseOnFlag: args.autoPauseOnFlag,
+          assistantName: args.assistantName,
         });
         reply = chatResult.reply;
-        nameNote = chatResult.nameNote;
-        toolFlag = chatResult.flag;
+        state.nameNote = chatResult.nameNote;
+        state.flag = chatResult.flag;
       } catch (err) {
         console.error(err);
         await sink.error("chat failed");
@@ -998,7 +1086,7 @@ export const voiceTurnStream = internalAction({
       sink.userTranscript(userText);
     }
 
-    const flag = resolveTurnFlag(toolFlag, userText, reply);
+    const flag = resolveTurnFlag(state.flag, userText, reply);
     if (flag) {
       const applied = await ctx.runMutation(
         internal.deviceInternal.applyFlagFromSpeech,
@@ -1032,7 +1120,7 @@ export const voiceTurnStream = internalAction({
       wantNew: args.wantNew,
       userText,
       reply,
-      nameNote,
+      nameNote: state.nameNote,
       ...(flag
         ? {
             flagged: true as const,
@@ -1051,7 +1139,7 @@ export const voiceTurnStream = internalAction({
       transcript: userText,
       reply,
       streamedAudio,
-      nameNote,
+      nameNote: state.nameNote,
       flag,
     };
   },

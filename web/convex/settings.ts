@@ -1,6 +1,7 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { normalizeStoredAssistantName } from "./assistantName";
 import { normalizeStoredChildName } from "./childName";
 
 const settingsDoc = v.object({
@@ -8,6 +9,7 @@ const settingsDoc = v.object({
   _creationTime: v.number(),
   deviceId: v.id("devices"),
   childName: v.string(),
+  assistantName: v.optional(v.string()),
   systemPrompt: v.string(),
   voiceId: v.string(),
   paused: v.boolean(),
@@ -35,6 +37,7 @@ export const update = mutation({
   args: {
     deviceId: v.id("devices"),
     childName: v.string(),
+    assistantName: v.optional(v.string()),
     systemPrompt: v.string(),
     voiceId: v.string(),
     paused: v.boolean(),
@@ -42,7 +45,10 @@ export const update = mutation({
     quietHoursStart: v.optional(v.string()),
     quietHoursEnd: v.optional(v.string()),
   },
-  returns: v.object({ childName: v.string() }),
+  returns: v.object({
+    childName: v.string(),
+    assistantName: v.string(),
+  }),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not signed in");
@@ -58,8 +64,10 @@ export const update = mutation({
     // Whitespace-only is a real clear — persist "" so the next utter
     // does not keep injecting the previous name.
     const childName = normalizeStoredChildName(args.childName);
+    const assistantName = normalizeStoredAssistantName(args.assistantName ?? "");
     await ctx.db.patch(existing._id, {
       childName,
+      assistantName,
       systemPrompt: args.systemPrompt,
       voiceId: args.voiceId,
       paused: args.paused,
@@ -67,6 +75,6 @@ export const update = mutation({
       quietHoursStart: args.quietHoursStart,
       quietHoursEnd: args.quietHoursEnd,
     });
-    return { childName };
+    return { childName, assistantName };
   },
 });

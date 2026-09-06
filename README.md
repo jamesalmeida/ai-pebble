@@ -84,6 +84,8 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 
 **Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
 
+**Friend's name:** the pebble answers to **Ara** unless the parent (or the kid, out loud) sets a different display name. That lives in Convex `settings.assistantName` on that device — not on the puck. A blocked kid rename is refused and flagged for the parent; a normal rename just updates the field.
+
 **Flags (v1, in-app only):** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. Email/push is v2.
 
 **Streaming utter (#21):** product path is framed PCM (`application/x-pebble-utter-v1`) plus `X-Pebble-Mute: 1` to skip TTS / `AUDIO`. `X-Pebble-Stream: 1` is a soft landing flag — one puck, no long-term dual client. Omit the header and Convex still runs the same turn, then wraps it as a full WAV + `X-Transcript` / `X-Reply`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.

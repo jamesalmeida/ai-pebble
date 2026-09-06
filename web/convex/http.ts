@@ -9,6 +9,7 @@ import {
   sha256BytesHex,
   sha256Hex,
 } from "./lib";
+import { assistantNameInstruction } from "./assistantName";
 import { childNameInstruction } from "./childName";
 import {
   FRAME,
@@ -74,7 +75,7 @@ http.route({
         })
       : [];
     const autoPauseOnFlag = found.settings.autoPauseOnFlag === true;
-    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}`;
+    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}\n${assistantNameInstruction(found.settings.assistantName)}`;
     const prior = history.map(
       (m: { role: "user" | "assistant"; text: string }) => ({
         role: m.role,
@@ -91,6 +92,7 @@ http.route({
       history: prior,
       voiceId: found.settings.voiceId,
       autoPauseOnFlag,
+      assistantName: found.settings.assistantName,
       mute,
     };
     // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
@@ -112,6 +114,7 @@ type UtterArgs = {
   history: Array<{ role: "user" | "assistant"; text: string }>;
   voiceId: string;
   autoPauseOnFlag: boolean;
+  assistantName?: string;
   mute: boolean;
 };
 
@@ -130,6 +133,7 @@ async function pumpUtterFrames(
     voiceId: args.voiceId,
     deviceId: args.deviceId,
     autoPauseOnFlag: args.autoPauseOnFlag,
+    assistantName: args.assistantName,
     wantNew: args.wantNew,
     mute: args.mute,
   });

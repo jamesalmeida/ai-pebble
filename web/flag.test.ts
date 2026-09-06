@@ -113,4 +113,5 @@ test("auto-pause spoken line is appended once and kid is not told about the flag
   assert.match(instructions, /dragons/);
   assert.equal(isFlagTool(FLAG_TOOL_NAME), true);
   assert.equal(isFlagTool("set_child_name"), false);
+  assert.equal(isFlagTool("set_assistant_name"), false);
 });
