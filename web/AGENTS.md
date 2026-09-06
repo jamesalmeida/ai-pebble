@@ -24,7 +24,7 @@ Convex agent skills for common tasks can be installed by running
 
 ## Latency (kid speech → reply audio)
 
-**Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag notify (#55)**, and memory bookkeeping stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
+**Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag notify (#55)**, memory bookkeeping, and **#89 latency samples** stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM or a latency insert on the audio path. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
 
 ## Battery life (small cell)
 
@@ -53,6 +53,10 @@ Devices + Settings show `On device: N · Latest: N`. Latest is `firmware.publish
 Optional `settings.brightness` (10–100, default **70**) and `settings.volume` (0–100, default **80**) — same ranges as firmware NVS `brt` / `vol`. Parent Save clamps (`deviceLevels.ts`). Desk Settings: stepped sliders with −/+ (step 10, ≥16px). The next `/v1/utter` META JSON includes `brt` and `vol` (ints) from the settings row **already loaded** for that request — no extra Convex query, no device heartbeat, no poll loop. Hardware applies META `brt`/`vol` → NVS at **utter start (before first AUDIO)** — not after END, not a poll. Unset → META defaults 70/80.
 
 On-device **idle auto-sleep** (#60 / fw 26 / presets fw 29) is NVS `idleSec` seconds only (30s/1m/2m/5m/10m/15m/off) — no desk field, no META, no heartbeat. Do not add a parent timeout sync unless a later issue asks for it.
+
+## Parent desk / response timer (#89)
+
+Optional `settings.responseTimer` (bool, default **false**). Desk Settings: **Admin: response timer (debug)** — clearly not a parent product control. Save writes the flag. The next `/v1/utter` META includes `"rtt": 1` from the settings row **already loaded** — no extra query, no heartbeat, no poll. Off: omit `rtt` or `"rtt": 0`. **Never** put `responseTimer` in META. Hardware (fw 30) owns the on-glass timer. Device may send **only** `X-Pebble-T-First-Audio: <integer ms>` (capture start → first audio start). Store that header **only when the toggle is on**. Do not invent other timing header names. Convex also records a **server** mark (request start → first AUDIO scheduled) via `runAfter` after the frame is written. Both land in `latencySamples` only when the toggle is on. Desk debug list labels Device vs Server.
 
 ## Parent desk / devices (#26)
 

@@ -22,6 +22,8 @@ import type * as flag from "../flag.js";
 import type * as flagNotify from "../flagNotify.js";
 import type * as flagNotifyLib from "../flagNotifyLib.js";
 import type * as http from "../http.js";
+import type * as latency from "../latency.js";
+import type * as latencyLib from "../latencyLib.js";
 import type * as lib from "../lib.js";
 import type * as memories from "../memories.js";
 import type * as memory from "../memory.js";
@@ -53,6 +55,8 @@ declare const fullApi: ApiFromModules<{
   flagNotify: typeof flagNotify;
   flagNotifyLib: typeof flagNotifyLib;
   http: typeof http;
+  latency: typeof latency;
+  latencyLib: typeof latencyLib;
   lib: typeof lib;
   memories: typeof memories;
   memory: typeof memory;

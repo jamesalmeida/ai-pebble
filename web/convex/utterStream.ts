@@ -156,6 +156,8 @@ export const STREAM_META = {
 export type StreamMetaLevels = {
   brt?: number | null;
   vol?: number | null;
+  /** #89 locked: true / 1 → META `"rtt": 1`. Off omits `rtt` (or may send `0`). Never `responseTimer`. */
+  rtt?: boolean | number | null;
 };
 
 /** Same ranges as `deviceLevels.ts` / firmware NVS. Kept local so node tests stay import-free. */
@@ -170,11 +172,23 @@ function clampMetaLevel(
 }
 
 export function streamMetaPayload(levels?: StreamMetaLevels) {
-  return {
+  const payload: {
+    v: number;
+    sampleRate: number;
+    channels: number;
+    encoding: string;
+    brt: number;
+    vol: number;
+    rtt?: number;
+  } = {
     ...STREAM_META,
     brt: clampMetaLevel(levels?.brt, 10, 100, 70),
     vol: clampMetaLevel(levels?.vol, 0, 100, 80),
   };
+  if (levels?.rtt === true || levels?.rtt === 1) {
+    payload.rtt = 1;
+  }
+  return payload;
 }
 
 export function encodeMetaFrame(levels?: StreamMetaLevels): Uint8Array {
