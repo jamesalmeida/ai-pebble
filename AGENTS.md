@@ -18,17 +18,17 @@ Before compaction or handoff: refresh the **Handoff** snapshot (on-device `FW_VE
 
 ## Handoff (2026-09-06)
 
-On-device firmware is still **5** until this change is USB-flashed or OTA’d. Tree is **6** (`-DFW_VERSION=6` in `pebble/platformio.ini`). `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Git `main` @ `68c6083` plus #9.
+On-device firmware is still **5** until USB-flashed or OTA’d. Tree is **7** (`-DFW_VERSION=7` in `pebble/platformio.ini`): merged #15 / #9 PWR settings is **6**, this #8 cancel is **7**. `rot=1` (90° CW) confirmed: BOOT/PWR at the top when reading. Replaces closed conflicting #16 — cherry-picked `677b7e9` onto `main` @ `75ad940` (merged #15).
 
 | Closed | Open (suggested next) |
 | --- | --- |
-| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1, #13 child-name, **#9 PWR tap settings** (v1 placeholder; rotate row is display-only) | **#1 scroll+repeat**. Then #5 rename friend. Later: #8 cancel, #2 flags, #7 memory. PWR settings follow-ups: make rotate write NVS `rot`, Wi-Fi list, brightness. #11 v1.1 web Wi-Fi manager still later. |
+| #3 save feedback, #4 rotate, #6 dup of #11, #10 History threads, #11 Wi-Fi v1, #12 OTA v1, #13 child-name, **#9 PWR tap settings** (v1 placeholder; rotate row is display-only), **#8 BOOT cancel during Thinking** (firmware HTTP abort only) | **#1 scroll+repeat**. Then #5 rename friend. Later: #2 flags, #7 memory. PWR settings follow-ups: make rotate write NVS `rot`, Wi-Fi list, brightness. #8 v1.1 cancel API (drop History row) still later. #11 v1.1 web Wi-Fi manager still later. |
 
 Serial (app alive, DTR/RTS off; open may still USB-reset): `VER`, `OTA` / `OTA FORCE`, `ROT` / `ROT 0-3`, `P`/`W`/`WDEL`. Provision/flash: `/tmp/espvenv/bin/python` (pyserial). Build: `/tmp/piovenv/bin/pio`.
 
 ## What we are building
 
-Kid voice pebble: hold **BOOT** to talk, release to send a 16 kHz WAV to Convex, play Grok’s spoken reply. Last reply **stays on screen**. Tap BOOT from the reply → idle bead ring. Tap from idle → last reply again (same thread). Hold BOOT from either screen → record the next turn. Parent web app (Next.js + Convex) for history/settings. iOS later against the same Convex deployment. **Replace** Waveshare ESP-Brookesia; do not add a launcher app.
+Kid voice pebble: hold **BOOT** to talk, release to send a 16 kHz WAV to Convex, play Grok’s spoken reply. Last reply **stays on screen**. Tap BOOT from the reply → idle bead ring. Tap from idle → last reply again (same thread). Hold BOOT from either screen → record the next turn. Any BOOT press during Thinking cancels that in-flight send. Parent web app (Next.js + Convex) for history/settings. iOS later against the same Convex deployment. **Replace** Waveshare ESP-Brookesia; do not add a launcher app.
 
 xAI key is Convex env `XAI_API_KEY` only. Never on the pebble, never in the Next.js bundle, never in git.
 
@@ -100,7 +100,7 @@ platform = https://github.com/pioarduino/platform-espressif32/releases/download/
 - Drivers under `pebble/lib/` are copies of Waveshare 1.75C Arduino examples.
 - CO5300 QSPI: every update window x, y, w, h must be **even** or the panel tears/shifts. Do not `fillCircle()` (odd scanlines). `fillScreen` on 466×466 is even; the round glass already clips. Center text on even coordinates.
 - **Rotation:** CO5300 MADCTL has MX/MY only (0°/180°/mirrors) — **no 90° hardware**. Faces draw into a PSRAM `Arduino_Canvas` and `flush()` a 466×466 even blit. NVS `rot` is 0–3 (0/90/180/270° clockwise). **Default 1 (90° CW)** so BOOT/PWR sit at the top when the reply is upright. Serial `ROT` cycles, `ROT n` sets. Settings v1 (#9) **shows** the current degrees only — it does not write `rot` yet. USB-C stays on the rim; only the picture rotates. Touch (#1) must use the same `gRot`.
-- Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle (next hold is a **new** thread); tap from idle restores that reply (next hold **continues**); hold from either records. **PWR short** from idle or last-reply → settings placeholder (title + even `fillRect` rows: back, wifi, rotate, fw); PWR short again returns to that face. Stop the orb before drawing settings. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1. **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
+- Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle (next hold is a **new** thread); tap from idle restores that reply (next hold **continues**); hold from either records. **Any BOOT press during Thinking** cancels the in-flight `/v1/utter` (tap or hold — do not start a recording). Abort the socket, free the outbound WAV, drop any partial download, stop the orb, brief `canceled` text, then last reply if any else idle. Wait for BOOT release before returning to `loop()` so a held cancel cannot start PTT. Next hold-to-talk is normal (idle = new thread, reply = continue). **PWR short** from idle or last-reply → settings placeholder (title + even `fillRect` rows: back, wifi, rotate, fw); PWR short again returns to that face. Stop the orb before drawing settings or cancel UI. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1; cancel watch is GPIO + `WiFiClientSecure::stop()` only (core 1). **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
 - WAV is 16 kHz 16-bit mono. xAI TTS WAV sometimes has a bogus `data` size (`0x7FFFFFFF`); Convex `pcmFromWav` clamps to file length. Pebble-recorded WAVs are a normal 44-byte header.
 
 **Provisioning:** never paste onto the round screen. After a blank-NVS flash the pebble shows `usb`.
@@ -151,14 +151,24 @@ PWR is the AXP2101 power key (PEK), **not** `digitalRead` like BOOT/GPIO0.
 
 - **Short tap:** while idle or showing the last reply, stop the orb and show a full-screen settings placeholder (even `fillRect` rows). Tap again (or the Back row, same key) returns to that face. Rows are labels only in v1: connected/saved Wi-Fi SSID, current `rot` in degrees, `FW_VERSION`.
 - **Long hold:** leave the chip default (~4 s) power-off. Do not call `disableLongPressShutdown()` or change `setPowerKeyPressOffTime`.
-- **During listen / think / HTTP:** ignore. `discardPwrEvents()` clears INTSTS so a bump mid-turn does not open settings afterward.
-- **BOOT** tap/hold is unchanged. Settings is an overlay: BOOT uses the face underneath (idle = new thread, reply = continue).
+- **During listen / think / HTTP:** ignore. `discardPwrEvents()` clears INTSTS so a bump mid-turn does not open settings afterward. Cancel is **BOOT** only — do not steal PWR.
+- **BOOT** tap/hold on idle/reply is unchanged. Settings is an overlay: BOOT uses the face underneath (idle = new thread, reply = continue). During Thinking, BOOT is cancel (see **Cancel in-flight utter (#8)**).
 
 **How the key is read:** after `Wire.begin(IIC_SDA, IIC_SCL)` (15/14), `XPowersPMU::begin` on `AXP2101_SLAVE_ADDRESS` (`lewisxhe/XPowersLib`). Enable `XPOWERS_AXP2101_PKEY_SHORT_IRQ`. The main loop polls `getIrqStatus()` / `isPekeyShortPressIrq()` and `clearIrqStatus()`. I2C is shared with ES7210/ES8311/touch — PMU init is right after `Wire.begin`, before the codecs. Do not attach a GPIO ISR: the 1.75**C** schematic labels `AXP_IRQ` at the PMU (chip pin 38) but does **not** route it to a usable ESP32 GPIO (GPIO26–35 are OPI PSRAM). Waveshare’s 1.75C `pin_config.h` has no PMU IRQ pin.
 
 Do not touch charger settings unless you cap constant current at **200 mA** (`XPOWERS_AXP2101_CHG_CUR_200MA`). v1 does not change the charger or rails.
 
-Flash/test: `/tmp/piovenv/bin/pio run -e esp32s3_175c` then `scripts/flash-pebble.py` (not `pio upload`). After boot, short-tap PWR from the bead ring and from a last reply. Long-hold still powers off. Serial `VER` prints `fw 6`.
+Flash/test: `/tmp/piovenv/bin/pio run -e esp32s3_175c` then `scripts/flash-pebble.py` (not `pio upload`). After boot, short-tap PWR from the bead ring and from a last reply. Long-hold still powers off. Serial `VER` prints `fw 7` on this stack (`fw 6` was #9 alone).
+
+## Cancel in-flight utter (#8)
+
+While the Thinking orb is up and `POST /v1/utter` is in flight, **any BOOT press** (GPIO0, tap or hold) cancels that send. PWR is not used (short = settings from #9; long = AXP power-off).
+
+Firmware v1 is HTTP abort only (`gUtterTls.stop()`, drop the WAV, do not play a partial reply). There is **no** Convex cancel route yet.
+
+**Known limitation:** if Convex already finished transcription / the voice turn before the TCP drop, a History row may still appear. A later v1.1 `requestId` + cancel API can drop that row. Documented so parents are not surprised.
+
+Idle/Reply BOOT tap/hold is unchanged when not Thinking. After cancel, wait for BOOT release so the next hold records a new turn.
 
 ## Web / Convex
 

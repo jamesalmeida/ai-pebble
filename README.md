@@ -2,7 +2,7 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
+Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture). Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** for the on-device settings placeholder; long-hold PWR still powers off. Parents see History grouped by those threads. iOS comes later against the same Convex backend.
 
 Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
