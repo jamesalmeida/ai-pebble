@@ -34,6 +34,10 @@ Convex agent skills for common tasks can be installed by running
 
 Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. Parent Save trims and persists `""` (Ara again). Speech tool `set_assistant_name` in Convex (`assistantName.ts`, `deviceInternal.applyAssistantNameFromSpeech`) on both stream and chat fallback. Allowed rename: patch + spoken confirm + History note, **no** flag. Blocked name: refuse, no write, flag reason `inappropriate_assistant_name`. Never put the name on the ESP32.
 
+## Parent desk / memories (#7)
+
+`memories` is per device (`deviceId`, `text`, `source` model|parent, `createdAt`; `by_device`). Cap is **~2000 characters total** of `text`, not a row count; one fact max 200 chars. Speech tool `remember({ fact })` in Convex (`memory.ts`, `deviceInternal.applyRememberFromSpeech`) on stream + chat fallback. Over budget: refuse out loud, do not drop oldest. Do not store passwords/addresses/school/health/stranger-danger, or the child's / friend's name (those stay `set_child_name` / `set_assistant_name`). Parent desk: list + delete one / clear all — **no manual add**. Speech `forget` is not in v1. `/v1/utter` injects `Known facts:`. Firmware unchanged.
+
 ## Parent desk / flags (#2)
 
 Sensitive turns call S2S/chat tool `flag_for_parent` in Convex (`flag.ts`). Persist optional `messages.flagged` / `flagReason` / `flagSeverity` / `flaggedAt` on the user + assistant rows. Heuristic fallback flags health / strangers / passwords / self-harm / adult — not dragons/stories. v1 badge is parent History only (unread count + mark seen). `settings.autoPauseOnFlag` defaults off; when on, a flag also sets `paused` and the spoken reply asks the kid to have a parent unpause. Never tell the kid “I flagged this.” Product `/v1/utter` is framed PCM (#21) + mute skip. `X-Pebble-Stream: 1` is a soft flag; omitting it wraps the same turn as WAV. `streamWriter` must not serialize `REPLY_DELTA` behind AUDIO mutations (xAI deltas are pass-through). Flags queries are device-owner only.

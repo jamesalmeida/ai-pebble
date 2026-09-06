@@ -35,6 +35,14 @@ import {
   resolveTurnFlag,
   withUnpauseAsk,
 } from "./flag";
+import {
+  REMEMBER_CHAT_TOOLS,
+  REMEMBER_VOICE_TOOLS,
+  isRememberTool,
+  parseRememberToolArgs,
+  rememberToolInstructions,
+  rememberToolResultMessage,
+} from "./memory";
 import { allocUtterSeq, pcmFromWavBytes, streamWriter } from "./utterStream";
 
 const XAI = "https://api.x.ai/v1";
@@ -135,6 +143,9 @@ Give no medical, legal, or adult advice. If the topic is unsafe, tell them to as
 ## Name
 ${childNameToolInstructions()}
 ${assistantNameToolInstructions()}
+
+## Memory
+${rememberToolInstructions()}
 
 ## Parent flag
 ${flagToolInstructions()}
@@ -267,6 +278,7 @@ async function speechToSpeech(args: {
           tools: [
             ...CHILD_NAME_VOICE_TOOLS,
             ...ASSISTANT_NAME_VOICE_TOOLS,
+            ...REMEMBER_VOICE_TOOLS,
             ...FLAG_VOICE_TOOLS,
           ],
           audio: {
@@ -491,12 +503,35 @@ type AssistantNameSpeechResult = {
   flag: boolean;
 };
 
+type RememberSpeechResult = {
+  ok: boolean;
+  text: string;
+  reason: string | null;
+  already: boolean;
+  flag: boolean;
+  flagReason: string | null;
+  flagSeverity: FlagHit["severity"] | null;
+  note: string | null;
+};
+
 type SpeechToolState = {
   nameNote: string | null;
   flag: FlagHit | null;
   childHandled: boolean;
   assistantHandled: boolean;
 };
+
+function rememberToolPayload(
+  result: RememberSpeechResult,
+): Record<string, unknown> {
+  return {
+    ok: result.ok,
+    text: result.text,
+    reason: result.reason,
+    already: result.already,
+    message: rememberToolResultMessage(result),
+  };
+}
 
 function nameToolAction(
   toolName: string,
@@ -544,6 +579,23 @@ async function handleSpeechTool(
   if (isFlagTool(toolName)) {
     state.flag = parseFlagToolArgs(argsJson);
     return flagToolPayload(args.autoPauseOnFlag);
+  }
+  if (isRememberTool(toolName)) {
+    const result: RememberSpeechResult = await ctx.runMutation(
+      internal.deviceInternal.applyRememberFromSpeech,
+      {
+        deviceId: args.deviceId,
+        fact: parseRememberToolArgs(argsJson),
+      },
+    );
+    rememberNote(state, result.note);
+    if (result.flag && result.flagReason) {
+      state.flag = {
+        reason: result.flagReason,
+        severity: result.flagSeverity ?? "medium",
+      };
+    }
+    return rememberToolPayload(result);
   }
   if (isAssistantNameTool(toolName)) {
     state.assistantHandled = true;
@@ -740,7 +792,7 @@ async function runChat(
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${flagToolInstructions()}`,
+        content: `${args.systemPrompt}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
@@ -768,6 +820,7 @@ async function runChat(
           tools: [
             ...CHILD_NAME_CHAT_TOOLS,
             ...ASSISTANT_NAME_CHAT_TOOLS,
+            ...REMEMBER_CHAT_TOOLS,
             ...FLAG_CHAT_TOOLS,
           ],
           tool_choice: "auto",

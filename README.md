@@ -22,7 +22,7 @@ The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), n
 ```
 pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
                          |  (stream + mute are the product; fw 12 always sends the flag)
-                         +-- tables: devices, settings, threads, messages, firmware
+                         +-- tables: devices, settings, threads, messages, memories, firmware
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
 ```
@@ -89,6 +89,8 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 **Friend's name:** the pebble answers to **Ara** unless the parent (or the kid, out loud) sets a different display name. That lives in Convex `settings.assistantName` on that device — not on the puck. A blocked kid rename is refused and flagged for the parent; a normal rename just updates the field.
 
 **Flags (v1, in-app only):** if the kid asks a real-world grown-up question (health, strangers, passwords, self-harm, adult topics), Convex flags that turn. Parent History shows a badge and an unread count; **Mark flags seen** clears it. The pebble still only hears the spoken reply (streamed PCM, or a WAV wrap if it omitted `X-Pebble-Stream: 1`) — nothing about the flag. Auto-pause on flag is a Settings toggle, **off by default**. Manual pause is always available. Email/push is v2.
+
+**Memories:** the voice friend can `remember` a short stable fact (sibling name, pet, favorite color). Convex stores it per pebble, injects a compact **Known facts** list on the next `/v1/utter`, and caps the lot at about **2000 characters**. If the budget is full, it refuses out loud instead of dropping the oldest. Parents can list and delete facts on the desk; there is no parent-add or kid “forget” yet. Child name and friend’s name stay their own settings — not memory rows. Passwords, addresses, school location, and health details are not stored.
 
 **Streaming utter (#21):** product path is framed PCM (`application/x-pebble-utter-v1`) plus `X-Pebble-Mute: 1` to skip TTS / `AUDIO`. `X-Pebble-Stream: 1` is a soft landing flag — one puck, no long-term dual client. Omit the header and Convex still runs the same turn, then wraps it as a full WAV + `X-Transcript` / `X-Reply`. Frame table: `AGENTS.md`. Hardware owns the puck-side parser.
 

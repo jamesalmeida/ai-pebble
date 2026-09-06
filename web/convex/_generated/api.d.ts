@@ -17,6 +17,8 @@ import type * as firmware from "../firmware.js";
 import type * as flag from "../flag.js";
 import type * as http from "../http.js";
 import type * as lib from "../lib.js";
+import type * as memories from "../memories.js";
+import type * as memory from "../memory.js";
 import type * as messages from "../messages.js";
 import type * as settings from "../settings.js";
 import type * as utterStream from "../utterStream.js";
@@ -39,6 +41,8 @@ declare const fullApi: ApiFromModules<{
   flag: typeof flag;
   http: typeof http;
   lib: typeof lib;
+  memories: typeof memories;
+  memory: typeof memory;
   messages: typeof messages;
   settings: typeof settings;
   utterStream: typeof utterStream;

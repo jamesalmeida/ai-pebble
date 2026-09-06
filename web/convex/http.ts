@@ -11,6 +11,7 @@ import {
 } from "./lib";
 import { assistantNameInstruction } from "./assistantName";
 import { childNameInstruction } from "./childName";
+import { memoryFactsInstruction } from "./memory";
 import {
   FRAME,
   UTTER_STREAM_CONTENT_TYPE,
@@ -77,7 +78,11 @@ http.route({
         })
       : [];
     const autoPauseOnFlag = found.settings.autoPauseOnFlag === true;
-    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}\n${assistantNameInstruction(found.settings.assistantName)}`;
+    const memoryFacts = await ctx.runQuery(
+      internal.deviceInternal.listMemoryTexts,
+      { deviceId: found.device._id },
+    );
+    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}\n${assistantNameInstruction(found.settings.assistantName)}\n${memoryFactsInstruction(memoryFacts)}`;
     const prior = history.map(
       (m: { role: "user" | "assistant"; text: string }) => ({
         role: m.role,
