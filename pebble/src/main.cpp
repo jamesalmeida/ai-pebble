@@ -13,6 +13,7 @@
 #include "Arduino_GFX_Library.h"
 #include "pin_config.h"
 #include "XPowersLib.h"
+#include "TouchDrvCSTXXX.hpp"
 #include "es7210.h"
 #include "es8311.h"
 #include "audio_hal.h"
@@ -53,6 +54,8 @@ int16_t *pcm = nullptr;
 
 XPowersPMU gPmu;
 static bool gPmuOk = false;
+TouchDrvCST92xx gTouch;
+static bool gTouchOk = false;
 
 String gToken, gSite;
 
@@ -292,6 +295,7 @@ static const uint32_t TAP_MS = 280;
 
 static void showLastReply();
 static void goIdle();
+static void resetSettingsTouch();
 
 static Screen baseScreen() {
   return gScreen == Screen::Settings ? gSettingsFrom : gScreen;
@@ -307,8 +311,16 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
   gfx->print(s);
 }
 
+static const int16_t kSetRowX = 70;
+static const int16_t kSetRowW = 326;
+static const int16_t kSetRowH = 40;
+static const int16_t kSetBackY = 140;
+static const int16_t kSetWifiY = 188;
+static const int16_t kSetRotY = 236;
+static const int16_t kSetFwY = 284;
+
 static void drawSettingRow(int16_t y, const char *left, const char *right) {
-  fillEven(70, y, 326, 40, gfx->color565(16, 36, 70));
+  fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
   gfx->setTextSize(2);
   gfx->setTextColor(RGB565_WHITE);
   gfx->setCursor(86, (y + 12) & ~1);
@@ -334,6 +346,7 @@ static void clipLabel(const String &in, char *out, size_t maxn) {
 
 static void showSettings() {
   if (gScreen != Screen::Settings) gSettingsFrom = gScreen;
+  resetSettingsTouch();
   stopOrb();
   panel->setBrightness(200);
   gfx->fillScreen(gfx->color565(0, 8, 28));
@@ -354,11 +367,10 @@ static void showSettings() {
   char fw[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
 
-  // v1 rows are labels only (except PWR tap / back dismisses).
-  drawSettingRow(140, "back", "pwr");
-  drawSettingRow(188, "wifi", wifi);
-  drawSettingRow(236, "rotate", deg);
-  drawSettingRow(284, "fw", fw);
+  drawSettingRow(kSetBackY, "back", "pwr");
+  drawSettingRow(kSetWifiY, "wifi", wifi);
+  drawSettingRow(kSetRotY, "rotate", deg);
+  drawSettingRow(kSetFwY, "fw", fw);
   present();
   gScreen = Screen::Settings;
 }
@@ -379,6 +391,20 @@ static void handlePwrTap() {
   if (gScreen == Screen::Idle || gScreen == Screen::Reply) {
     showSettings();
   }
+}
+
+static bool initTouch() {
+  // Waveshare 1.75C Arduino: SensorLib CST9217 on the shared I2C bus.
+  gTouch.setPins(TP_RST, TP_INT);
+  if (!gTouch.begin(Wire, 0x5A, IIC_SDA, IIC_SCL)) {
+    Serial.println("CST9217 missing");
+    return false;
+  }
+  gTouch.setMaxCoordinates(LCD_WIDTH, LCD_HEIGHT);
+  // Native panel origin matches rot=0 framebuffer (Waveshare LVGL demo).
+  gTouch.setMirrorXY(true, true);
+  Serial.printf("touch %s\n", gTouch.getModelName());
+  return true;
 }
 
 static bool initPmu() {
@@ -435,6 +461,96 @@ static void applyRot() {
   gfx->setRotation(gRot);
   persistRot();
   goIdle();
+}
+
+// Inverse of Arduino_Canvas::writePixelPreclipped for _rotation 0–3.
+// Touch after setMirrorXY(true,true) is native framebuffer; drawing uses gRot.
+static void nativeToLogical(int16_t nx, int16_t ny, int16_t *lx, int16_t *ly) {
+  const int16_t maxx = LCD_WIDTH - 1;
+  const int16_t maxy = LCD_HEIGHT - 1;
+  switch (gRot & 3) {
+    case 1:
+      *lx = ny;
+      *ly = maxy - nx;
+      break;
+    case 2:
+      *lx = maxx - nx;
+      *ly = maxy - ny;
+      break;
+    case 3:
+      *lx = maxx - ny;
+      *ly = nx;
+      break;
+    default:
+      *lx = nx;
+      *ly = ny;
+      break;
+  }
+}
+
+static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
+  return x >= kSetRowX && x < kSetRowX + kSetRowW && y >= rowY &&
+         y < rowY + kSetRowH;
+}
+
+static void handleSettingsTap(int16_t x, int16_t y) {
+  if (inSettingRow(x, y, kSetRotY)) {
+    gRot = (gRot + 1) & 3;
+    persistRot();
+    gfx->setRotation(gRot);
+    showSettings();
+    Serial.printf("OK rot %d tap\n", gRot);
+    return;
+  }
+  if (inSettingRow(x, y, kSetWifiY) || inSettingRow(x, y, kSetFwY)) {
+    return;
+  }
+  hideSettings();
+}
+
+static bool readRawTouch(int16_t *nx, int16_t *ny) {
+  if (!gTouchOk) return false;
+  int16_t x[2], y[2];
+  const uint8_t n = gTouch.getPoint(x, y, 1);
+  if (!n) return false;
+  *nx = x[0];
+  *ny = y[0];
+  return true;
+}
+
+static bool gSetFinger = false;
+static int16_t gSetFingerX = 0, gSetFingerY = 0;
+static uint8_t gSetGone = 0;
+static uint32_t gSetIgnoreUntil = 0;
+
+static void resetSettingsTouch() {
+  gSetFinger = false;
+  gSetGone = 0;
+  gSetIgnoreUntil = millis() + TAP_MS;
+}
+
+static void pollSettingsTouch() {
+  if (gScreen != Screen::Settings || !gTouchOk) return;
+  if (millis() < gSetIgnoreUntil) return;
+
+  int16_t nx, ny, lx, ly;
+  const bool down = readRawTouch(&nx, &ny);
+  if (down) {
+    nativeToLogical(nx, ny, &lx, &ly);
+    gSetGone = 0;
+    if (!gSetFinger) {
+      gSetFinger = true;
+      gSetFingerX = lx;
+      gSetFingerY = ly;
+    }
+    return;
+  }
+  if (!gSetFinger) return;
+  if (++gSetGone < 2) return;
+  gSetFinger = false;
+  gSetGone = 0;
+  handleSettingsTap(gSetFingerX, gSetFingerY);
+  gSetIgnoreUntil = millis() + TAP_MS;
 }
 
 static bool looksReal(const String &s) {
@@ -1083,7 +1199,9 @@ bool initAudio() {
 }
 
 // BOOT-during-Thinking cancel (#8). Watch task only reads GPIO0 and
-// stop()s the utter socket — no gfx. HTTP/I2S stay on loop (core 1).
+// sets gCancelUtter — no gfx, no TLS. HTTP/I2S stay on loop (core 1).
+// Never WiFiClientSecure::stop() / HTTPClient from this task: that races
+// mbedtls on the loop task and panics (looks like a reboot to startup).
 enum class UtterStatus : uint8_t { Ok, Fail, Canceled };
 
 static WiFiClientSecure gUtterTls;
@@ -1091,8 +1209,9 @@ static volatile bool gCancelUtter = false;
 static volatile bool gWatchCancel = false;
 static TaskHandle_t gCancelTask = nullptr;
 
-static void abortUtterSocket() {
-  gCancelUtter = true;
+static void requestCancelUtter() { gCancelUtter = true; }
+
+static void utterTeardown() {
   gUtterTls.setTimeout(1);
   gUtterTls.stop();
 }
@@ -1106,7 +1225,7 @@ static void cancelWatchTask(void *) {
   vTaskDelay(pdMS_TO_TICKS(40));
   while (gWatchCancel) {
     if (digitalRead(BOOT_PIN) == LOW) {
-      abortUtterSocket();
+      requestCancelUtter();
       break;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -1160,79 +1279,186 @@ static void restoreAfterCancel() {
   }
 }
 
+static String utterHost() {
+  String h = gSite;
+  if (h.startsWith("https://")) h.remove(0, 8);
+  else if (h.startsWith("http://")) h.remove(0, 7);
+  const int slash = h.indexOf('/');
+  if (slash >= 0) h = h.substring(0, slash);
+  return h;
+}
+
+static bool utterWrite(const uint8_t *p, size_t n) {
+  size_t off = 0;
+  while (off < n) {
+    if (gCancelUtter) return false;
+    size_t chunk = n - off;
+    if (chunk > 1024) chunk = 1024;
+    const int w = gUtterTls.write(p + off, chunk);
+    if (w < 0) return false;
+    if (w == 0) {
+      delay(5);
+      if (!gUtterTls.connected()) return false;
+      continue;
+    }
+    off += (size_t)w;
+  }
+  return true;
+}
+
+static bool utterWriteStr(const String &s) {
+  return utterWrite((const uint8_t *)s.c_str(), s.length());
+}
+
+static bool headerLine(const String &hdrs, const char *key, String *out) {
+  String pat = String(key);
+  pat.toLowerCase();
+  String lower = hdrs;
+  lower.toLowerCase();
+  int i = lower.indexOf(pat);
+  if (i < 0) return false;
+  i += pat.length();
+  while (i < (int)hdrs.length() && (hdrs[i] == ' ' || hdrs[i] == '\t')) i++;
+  int e = hdrs.indexOf('\r', i);
+  if (e < 0) e = hdrs.indexOf('\n', i);
+  if (e < 0) return false;
+  *out = hdrs.substring(i, e);
+  out->trim();
+  return true;
+}
+
 static UtterStatus postUtterance(const uint8_t *wav, size_t len, uint8_t **out,
                                  size_t *outLen, bool newThread) {
   *out = nullptr;
   *outLen = 0;
-  if (gCancelUtter) return UtterStatus::Canceled;
+  if (gCancelUtter) {
+    utterTeardown();
+    return UtterStatus::Canceled;
+  }
 
-  gUtterTls.setTimeout(60000);
+  const String host = utterHost();
+  if (!host.length()) return UtterStatus::Fail;
+
+  gUtterTls.setInsecure();
+  gUtterTls.setHandshakeTimeout(15);
+  gUtterTls.setTimeout(10000);
   gUtterTls.stop();
   delay(5);
-  gUtterTls.setInsecure();
-  HTTPClient http;
-  String url = gSite + "/v1/utter";
-  if (!http.begin(gUtterTls, url)) return UtterStatus::Fail;
-  const char *keys[] = {"X-Reply", "X-Transcript"};
-  http.collectHeaders(keys, 2);
-  http.addHeader("Authorization", String("Bearer ") + gToken);
-  http.addHeader("Content-Type", "audio/wav");
-  http.addHeader("X-Thread", newThread ? "new" : "continue");
-  http.setReuse(false);
-  http.setTimeout(60000);
   if (gCancelUtter) {
-    http.end();
+    utterTeardown();
     return UtterStatus::Canceled;
   }
-  int code = http.POST(const_cast<uint8_t *>(wav), len);
+  if (!gUtterTls.connect(host.c_str(), 443)) {
+    utterTeardown();
+    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+  }
+  gUtterTls.setTimeout(400);
   if (gCancelUtter) {
-    http.end();
+    utterTeardown();
     return UtterStatus::Canceled;
+  }
+
+  String req;
+  req.reserve(256 + gToken.length());
+  req += "POST /v1/utter HTTP/1.1\r\nHost: ";
+  req += host;
+  req += "\r\nAuthorization: Bearer ";
+  req += gToken;
+  req += "\r\nContent-Type: audio/wav\r\nX-Thread: ";
+  req += newThread ? "new" : "continue";
+  req += "\r\nContent-Length: ";
+  req += String(len);
+  req += "\r\nConnection: close\r\n\r\n";
+  if (!utterWriteStr(req) || !utterWrite(wav, len)) {
+    utterTeardown();
+    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+  }
+
+  String hdrs;
+  hdrs.reserve(512);
+  unsigned long t0 = millis();
+  bool gotHdr = false;
+  while (millis() - t0 < 60000) {
+    if (gCancelUtter) {
+      utterTeardown();
+      return UtterStatus::Canceled;
+    }
+    while (gUtterTls.available()) {
+      hdrs += (char)gUtterTls.read();
+      if (hdrs.length() > 4096) {
+        utterTeardown();
+        return UtterStatus::Fail;
+      }
+      if (hdrs.indexOf("\r\n\r\n") >= 0 || hdrs.indexOf("\n\n") >= 0) {
+        gotHdr = true;
+        break;
+      }
+    }
+    if (gotHdr) break;
+    if (!gUtterTls.connected() && !gUtterTls.available()) break;
+    delay(5);
+  }
+  if (!gotHdr) {
+    utterTeardown();
+    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+  }
+
+  int code = 0;
+  if (hdrs.startsWith("HTTP/")) {
+    const int sp = hdrs.indexOf(' ');
+    if (sp > 0) code = hdrs.substring(sp + 1).toInt();
   }
   if (code != 200) {
-    Serial.printf("utter HTTP %d %s\n", code, http.getString().c_str());
-    http.end();
-    return UtterStatus::Fail;
+    Serial.printf("utter HTTP %d\n", code);
+    utterTeardown();
+    return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
-  const String replyHdr = urlDecode(http.header("X-Reply"));
-  const String userHdr = urlDecode(http.header("X-Transcript"));
-  WiFiClient *stream = http.getStreamPtr();
-  int size = http.getSize();
+
+  String replyHdr, userHdr, lenStr;
+  headerLine(hdrs, "x-reply:", &replyHdr);
+  headerLine(hdrs, "x-transcript:", &userHdr);
+  headerLine(hdrs, "content-length:", &lenStr);
+  int size = lenStr.length() ? lenStr.toInt() : 0;
   if (size <= 0) size = 64 * 1024;
-  *out = (uint8_t *)ps_malloc(size);
+  if (size > 256 * 1024) size = 64 * 1024;
+
+  *out = (uint8_t *)ps_malloc((size_t)size);
   if (!*out) {
-    http.end();
+    utterTeardown();
     return UtterStatus::Fail;
   }
   size_t got = 0;
   unsigned long start = millis();
-  while (http.connected() && got < (size_t)size && millis() - start < 30000) {
+  while (got < (size_t)size && millis() - start < 30000) {
     if (gCancelUtter) {
       free(*out);
       *out = nullptr;
       *outLen = 0;
-      http.end();
+      utterTeardown();
       return UtterStatus::Canceled;
     }
-    size_t avail = stream->available();
-    if (!avail) {
+    const int avail = gUtterTls.available();
+    if (avail <= 0) {
+      if (!gUtterTls.connected()) break;
       delay(5);
       continue;
     }
-    got += stream->readBytes(*out + got, avail);
+    size_t want = (size_t)size - got;
+    if (want > (size_t)avail) want = (size_t)avail;
+    const int n = gUtterTls.readBytes(*out + got, want);
+    if (n > 0) got += (size_t)n;
   }
+  utterTeardown();
   if (gCancelUtter) {
     free(*out);
     *out = nullptr;
     *outLen = 0;
-    http.end();
     return UtterStatus::Canceled;
   }
   *outLen = got;
-  http.end();
   if (got <= 44) return UtterStatus::Fail;
-  gLastReply = replyHdr;
-  gLastUser = userHdr;
+  gLastReply = urlDecode(replyHdr);
+  gLastUser = urlDecode(userHdr);
   return UtterStatus::Ok;
 }
 
@@ -1273,6 +1499,7 @@ void setup() {
     show(Face::Error, "mic?");
     return;
   }
+  gTouchOk = initTouch();
   runOta(false);
   startOrb(OrbMode::Idle);
 }
@@ -1284,6 +1511,9 @@ void loop() {
   }
   if (pollPwrShort()) {
     handlePwrTap();
+  }
+  if (gScreen == Screen::Settings) {
+    pollSettingsTouch();
   }
   if (digitalRead(BOOT_PIN) != LOW) {
     if (gScreen == Screen::Idle && gOrb != OrbMode::Idle) {
@@ -1356,7 +1586,7 @@ void loop() {
   free(wav);
   wav = nullptr;
   stopCancelWatch();
-  if (utter == UtterStatus::Canceled) {
+  if (utter == UtterStatus::Canceled || gCancelUtter) {
     if (reply) {
       free(reply);
       reply = nullptr;
