@@ -132,6 +132,127 @@ export function bytesToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
+/** Allocate the next frame seq before any await so concurrent pushes stay unique. */
+export function allocUtterSeq(counter: { next: number }): number {
+  const seq = counter.next;
+  if (!Number.isInteger(seq) || seq < 0) {
+    throw new Error("seq counter must be a non-negative integer");
+  }
+  counter.next = seq + 1;
+  return seq;
+}
+
+export type StreamPush = (
+  type: number,
+  payload: ArrayBuffer,
+) => Promise<void>;
+
+export type StreamWriter = {
+  userTranscript: (text: string) => void;
+  replyDelta: (text: string) => void;
+  audio: (pcm: Uint8Array) => void;
+  flushAudio: () => Promise<void>;
+  end: (args: { reply: string; transcript: string }) => Promise<void>;
+  error: (message: string) => Promise<void>;
+  wait: () => Promise<void>;
+};
+
+/**
+ * Queue utter frames. AUDIO stays on its own mutation chain; REPLY_DELTA and
+ * USER_TRANSCRIPT push immediately so karaoke is not stuck behind PCM writes.
+ * Each Realtime transcript delta is one REPLY_DELTA (pass-through).
+ */
+export function streamWriter(push: StreamPush): StreamWriter {
+  const audio = new AudioChunker();
+  let audioChain = Promise.resolve();
+  const pending: Promise<void>[] = [];
+  let lastTranscript = "";
+
+  const track = (p: Promise<void>) => {
+    pending.push(p);
+  };
+
+  const waitPending = async () => {
+    if (pending.length === 0) return;
+    await Promise.all(pending.splice(0, pending.length));
+  };
+
+  const enqueueAudio = (payload: ArrayBuffer) => {
+    audioChain = audioChain.then(() => push(FRAME.AUDIO, payload));
+    track(audioChain);
+  };
+
+  const enqueueText = (type: number, payload: ArrayBuffer) => {
+    track(push(type, payload));
+  };
+
+  const emitAudioChunks = (chunks: Uint8Array[]) => {
+    for (const chunk of chunks) {
+      enqueueAudio(bytesToArrayBuffer(chunk));
+    }
+  };
+
+  return {
+    userTranscript: (text) => {
+      if (!text || text === lastTranscript) return;
+      lastTranscript = text;
+      enqueueText(FRAME.USER_TRANSCRIPT, bytesToArrayBuffer(utf8Bytes(text)));
+    },
+    replyDelta: (text) => {
+      if (!text) return;
+      enqueueText(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(text)));
+    },
+    audio: (pcm) => {
+      emitAudioChunks(audio.push(pcm));
+    },
+    flushAudio: async () => {
+      emitAudioChunks(audio.flush());
+      await waitPending();
+    },
+    end: async ({ reply, transcript }) => {
+      emitAudioChunks(audio.flush());
+      await waitPending();
+      await push(
+        FRAME.END,
+        bytesToArrayBuffer(
+          utf8Bytes(JSON.stringify({ reply, transcript, ok: true })),
+        ),
+      );
+    },
+    error: async (message) => {
+      await waitPending();
+      await push(
+        FRAME.ERROR,
+        bytesToArrayBuffer(utf8Bytes(JSON.stringify({ message }))),
+      );
+    },
+    wait: () => waitPending(),
+  };
+}
+
+/** HTTP pump: emit a row as soon as it exists, even if a lower seq is in flight. */
+export type UtterPumpState = {
+  contiguous: number;
+  seen: Set<number>;
+};
+
+export function takeFreshUtterFrames<T extends { seq: number }>(
+  batch: T[],
+  state: UtterPumpState,
+): T[] {
+  const fresh: T[] = [];
+  for (const frame of batch) {
+    if (!Number.isInteger(frame.seq) || frame.seq < 0) continue;
+    if (state.seen.has(frame.seq)) continue;
+    state.seen.add(frame.seq);
+    fresh.push(frame);
+  }
+  while (state.seen.has(state.contiguous + 1)) {
+    state.contiguous += 1;
+  }
+  return fresh;
+}
+
 /** Coalesce PCM into AUDIO payloads: first flush ASAP, then ~1024–2048, max 4096. */
 export class AudioChunker {
   #buf: Uint8Array = new Uint8Array(0);

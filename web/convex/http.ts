@@ -19,9 +19,11 @@ import {
   encodeMetaFrame,
   foldUtterFrames,
   legacyWavFromFold,
+  takeFreshUtterFrames,
   utf8Bytes,
   wantsPebbleMute,
   wantsPebbleStream,
+  type UtterPumpState,
 } from "./utterStream";
 
 const http = httpRouter();
@@ -105,6 +107,28 @@ http.route({
 
 const STREAM_POLL_MS = 20;
 const STREAM_TIMEOUT_MS = 40_000;
+const STREAM_TAKE = 32;
+
+async function takeUtterBatch(
+  ctx: ActionCtx,
+  requestId: string,
+  pump: UtterPumpState,
+): Promise<Array<{ seq: number; type: number; payload: ArrayBuffer }>> {
+  const fresh: Array<{ seq: number; type: number; payload: ArrayBuffer }> = [];
+  let cursor = pump.contiguous;
+  for (;;) {
+    const batch = await ctx.runQuery(internal.utterStreamStore.takeAfter, {
+      requestId,
+      afterSeq: cursor,
+    });
+    if (batch.length === 0) break;
+    fresh.push(...takeFreshUtterFrames(batch, pump));
+    const last = batch[batch.length - 1];
+    if (last && last.seq > cursor) cursor = last.seq;
+    if (batch.length < STREAM_TAKE) break;
+  }
+  return fresh;
+}
 
 type UtterArgs = {
   wav: ArrayBuffer;
@@ -137,7 +161,7 @@ async function pumpUtterFrames(
     wantNew: args.wantNew,
     mute: args.mute,
   });
-  let lastSeq = -1;
+  const pump: UtterPumpState = { contiguous: -1, seen: new Set<number>() };
   const started = Date.now();
   try {
     let sawTerminal = false;
@@ -149,12 +173,8 @@ async function pumpUtterFrames(
         );
         break;
       }
-      const batch = await ctx.runQuery(internal.utterStreamStore.takeAfter, {
-        requestId,
-        afterSeq: lastSeq,
-      });
+      const batch = await takeUtterBatch(ctx, requestId, pump);
       for (const frame of batch) {
-        lastSeq = frame.seq;
         await onFrame(frame.type, new Uint8Array(frame.payload));
         if (frame.type === FRAME.END || frame.type === FRAME.ERROR) {
           sawTerminal = true;
