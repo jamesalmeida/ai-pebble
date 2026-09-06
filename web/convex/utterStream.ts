@@ -1,7 +1,5 @@
 /** Framed /v1/utter stream (#21). Pure helpers — no Convex functions, no Node. */
 
-import { clampBrightness, clampVolume } from "./deviceLevels";
-
 export const UTTER_STREAM_CONTENT_TYPE = "application/x-pebble-utter-v1";
 export const UTTER_STREAM_HEADER = "X-Pebble-Stream";
 export const UTTER_MUTE_HEADER = "X-Pebble-Mute";
@@ -150,11 +148,22 @@ export type StreamMetaLevels = {
   vol?: number | null;
 };
 
+/** Same ranges as `deviceLevels.ts` / firmware NVS. Kept local so node tests stay import-free. */
+function clampMetaLevel(
+  n: number | null | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof n !== "number" || !Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
 export function streamMetaPayload(levels?: StreamMetaLevels) {
   return {
     ...STREAM_META,
-    brt: clampBrightness(levels?.brt),
-    vol: clampVolume(levels?.vol),
+    brt: clampMetaLevel(levels?.brt, 10, 100, 70),
+    vol: clampMetaLevel(levels?.vol, 0, 100, 80),
   };
 }
 
