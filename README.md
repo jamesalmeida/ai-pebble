@@ -21,7 +21,7 @@ The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), n
 
 ```
 pebble --HTTPS WAV + X-Pebble-Stream--> Convex HTTP /v1/utter --realtime S2S--> api.x.ai
-                         |  (stream + mute are the product; fw 11 always sends the flag)
+                         |  (stream + mute are the product; fw 12 always sends the flag)
                          +-- tables: devices, settings, threads, messages, firmware
                          |
 Next.js / iOS  <---------+  (parent login, history, pause)
