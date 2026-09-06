@@ -10,7 +10,7 @@ export default defineSchema({
     name: v.string(),
     tokenHash: v.string(),
     createdAt: v.number(),
-    // Last `X-Pebble-Firmware` seen on `/v1/utter` or `GET /v1/firmware`.
+    // Last `X-Pebble-Firmware` on `/v1/utter` (fw 28+) or `GET /v1/firmware`.
     firmwareVersion: v.optional(v.number()),
     firmwareSeenAt: v.optional(v.number()),
   })
