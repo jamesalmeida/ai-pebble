@@ -224,6 +224,8 @@ static void drawLowWarnChrome();
 // turn's META. No NVS. App owns the desk toggle.
 // fw 31/33: when THIS utter's META had rtt:1 and playPcm set
 // gRttLastMs, POST /v1/latency after stream END (off the hot path).
+// fw 34: optional META `tid` (opaque ≤32) echoed on that POST.
+static const size_t kTidMax = 32;
 static volatile bool gRtt = false;
 static volatile bool gRttThisUtter = false;
 static volatile bool gRttHaveMs = false;
@@ -232,10 +234,13 @@ static volatile uint32_t gRttStartMs = 0;
 static volatile uint32_t gRttHoldMs = 0;
 static volatile uint32_t gRttLastMs = 0;
 static volatile uint32_t gLatencyPendingMs = 0;
+static char gRttTid[kTidMax + 1];
+static char gLatencyPendingTid[kTidMax + 1];
 static void drawRttChrome();
 static void startRttClock();
 static void stopRttClock();
 static void pollLatencyReport();
+static void applyMetaTid(const String &json, bool rttOn);
 
 // Large even beads — AMOLED likes a few big pixels, not a 3D globe.
 // Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
@@ -2874,10 +2879,7 @@ static void applyMetaLevels(const String &json) {
   if (on != gRtt) Serial.printf("utter meta rtt %d\n", on ? 1 : 0);
   gRtt = on;
   gRttThisUtter = on;
-  // TODO(#89 tid): when App ships META `tid` with `rtt:1`, stash it
-  // here (string vs int TBD — GPA). Echo on POST /v1/latency as
-  // X-Pebble-Turn-Id and/or JSON (exact field TBD). Do not invent
-  // a shape. Off the I2S path. Absent `tid` = today's report.
+  applyMetaTid(json, on);
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -2889,6 +2891,28 @@ static bool jsonStr(const String &j, const char *key, String *out) {
   if (e < 0) return false;
   *out = j.substring(i, e);
   return true;
+}
+
+// GPA locked: META `"tid":"<opaque ≤32>"` only when `rtt:1`.
+// Reject empty / oversize / quotes / controls so the latency
+// header and JSON can echo the same bytes. Off / absent = omit.
+static bool tidOk(const String &s) {
+  const unsigned n = s.length();
+  if (n < 1 || n > kTidMax) return false;
+  for (unsigned i = 0; i < n; i++) {
+    const char c = s[i];
+    if (c < 0x21 || c > 0x7E) return false;
+    if (c == '"' || c == '\\') return false;
+  }
+  return true;
+}
+
+static void applyMetaTid(const String &json, bool rttOn) {
+  gRttTid[0] = 0;
+  if (!rttOn) return;
+  String tid;
+  if (!jsonStr(json, "tid", &tid) || !tidOk(tid)) return;
+  tid.toCharArray(gRttTid, sizeof(gRttTid));
 }
 
 // END / ERROR payloads may contain escaped quotes. jsonStr stops at the
@@ -2987,14 +3011,21 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
   http.addHeader("Authorization", String("Bearer ") + gToken);
   http.addHeader("X-Pebble-T-First-Audio", String(tFirstAudioMs));
   http.addHeader("X-Pebble-Firmware", String(FW_VERSION));
-  // TODO(#89 tid): if this utter's META had `tid`, add
-  // X-Pebble-Turn-Id and/or the matching JSON field (shape TBD —
-  // GPA). Still fire-and-forget; never on the utter/I2S path.
+  // fw 34: echo META tid when this utter stashed one. Absent = omit
+  // (today's report still fires). Off the I2S / karaoke path.
+  if (gLatencyPendingTid[0]) {
+    http.addHeader("X-Pebble-Turn-Id", gLatencyPendingTid);
+  }
   http.addHeader("Content-Type", "application/json");
   http.setTimeout(3000);
   http.setReuse(false);
-  const String body =
-      String("{\"tFirstAudioMs\":") + String(tFirstAudioMs) + "}";
+  String body = String("{\"tFirstAudioMs\":") + String(tFirstAudioMs);
+  if (gLatencyPendingTid[0]) {
+    body += ",\"turnId\":\"";
+    body += gLatencyPendingTid;
+    body += "\"";
+  }
+  body += "}";
   const int code = http.POST(body);
   http.end();
   Serial.printf("latency HTTP %d %lu\n", code, (unsigned long)tFirstAudioMs);
@@ -3005,6 +3036,7 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
 static void queueLatencyReport() {
   if (!gRttThisUtter || !gRttHaveMs) return;
   gLatencyPendingMs = gRttLastMs;
+  memcpy(gLatencyPendingTid, gRttTid, sizeof(gLatencyPendingTid));
   gLatencyPending = true;
 }
 
@@ -4317,6 +4349,7 @@ static bool waitWifiReady(uint32_t ms) {
 static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread) {
   gRttThisUtter = false;
   gRttHaveMs = false;
+  gRttTid[0] = 0;
   if (gCancelUtter) {
     utterTeardown();
     return UtterStatus::Canceled;
