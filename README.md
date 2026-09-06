@@ -36,7 +36,41 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 | `web/` | Next.js + Convex |
 | `scripts/` | Flash, provision, restore |
 
+## After cloning / new machine
+
+A **git clone is not enough**. Two files never ship in the repo. Without them, Convex push / firmware publish / OTA fail, and a real pebble builds with placeholder Wi-Fi and token (pink `usb` face, broken join). Copy them from another trusted machine or from Convex env — **do not invent secrets and do not commit them**.
+
+Flash, OTA, and USB-JTAG details: **`AGENTS.md`**.
+
+### `web/.env.local` (gitignored)
+
+```bash
+cp web/.env.example web/.env.local
+```
+
+The example already has the public Convex URLs. Then add (or confirm `npx convex` wrote):
+
+| Key | Why |
+| --- | --- |
+| `NEXT_PUBLIC_CONVEX_URL` / `NEXT_PUBLIC_CONVEX_SITE_URL` | Already in `.env.example` (dev: `industrious-peacock-158`) |
+| `CONVEX_DEPLOYMENT=dev:industrious-peacock-158` | After `npx convex` link/select for this project |
+| `FIRMWARE_PUBLISH_SECRET` | **Same value** as Convex env on that deployment. Required for `scripts/publish-firmware.py`. Missing this blocks publish. |
+
+`npx convex env get FIRMWARE_PUBLISH_SECRET` (from `web/`, after link) is the source of truth. Never paste the real secret into git, chat, or this README.
+
+### `pebble/secrets.h` (gitignored)
+
+```bash
+cp pebble/secrets.example.h pebble/secrets.h
+```
+
+Fill real `WIFI_SSID` / `WIFI_PASSWORD`, `DEVICE_TOKEN` (`pb_…` from **Add pebble**), `CONVEX_SITE_URL` (`https://industrious-peacock-158.convex.site` on dev), and `FIRMWARE_HMAC_KEY` (**must match** Convex env `FIRMWARE_HMAC_KEY`).
+
+Firmware `#include`s `secrets.h` when present, otherwise **`secrets.example.h`**. Building a real device from the example file alone is wrong — placeholder SSID/token leave the puck on pink `usb`.
+
 ## Web
+
+Local Next + Convex need `web/.env.local` first (see **After cloning**). Then:
 
 ```bash
 cd web
@@ -58,19 +92,22 @@ Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer 
 python3 scripts/provision-pebble.py   # adds this SSID; keeps any already saved (up to 16)
 ```
 
-Optional compile-time copy: `pebble/secrets.h` (gitignored). Template: `pebble/secrets.example.h`.
+A real device also needs compile-time `pebble/secrets.h` (not the example file). See **After cloning**.
 
 ## Pebble — update firmware
 
 **Normal path is OTA** (Wi-Fi, status on the round screen). USB ROM flash is **brick recovery** and the first image; the app is not running then, so the screen cannot show a live percent.
 
+Need both gitignored files first: real `pebble/secrets.h` (or the bin is placeholders) and `FIRMWARE_PUBLISH_SECRET` in `web/.env.local` (or publish exits). Flash/OTA steps: **`AGENTS.md`**.
+
 ```bash
-# build
+# build (uses pebble/secrets.h if present, else secrets.example.h — do not ship the latter)
 cd pebble
 /tmp/piovenv/bin/pio run -e esp32s3_175c
 
 # publish to Convex, then ask the pebble to download
-/tmp/espvenv/bin/python ../scripts/publish-firmware.py   # uses web/.env.local; do not ask for the secret
+# reads FIRMWARE_PUBLISH_SECRET from web/.env.local (same as Convex env). Do not ask for the secret.
+/tmp/espvenv/bin/python ../scripts/publish-firmware.py
 /tmp/espvenv/bin/python ../scripts/ota-pebble.py --port /dev/ttyACM0
 ```
 
