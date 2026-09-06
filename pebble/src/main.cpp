@@ -49,8 +49,34 @@ static uint8_t gRot = 1; // live canvas/touch 0–3 (0/90/180/270 CW)
 static const uint8_t kRotAuto = 4;
 static uint8_t gRotPref = 1; // NVS `rot`: 0–3 fixed, 4 = Auto
 static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
+// #57 — local NVS only (desk sync is #58). `brt` 10–100 → CO5300 0–255.
+// `vol` 0–100 → ES8311 DAC. Independent of mute. Defaults match the
+// old hardcoded awake ~180 / speaker 80. Never touch these on the
+// utter / first-AUDIO path — apply at boot and on settings/serial.
+static const uint8_t kBrtMin = 10;
+static const uint8_t kBrtMax = 100;
+static const uint8_t kBrtDefault = 70;
+static const uint8_t kVolMax = 100;
+static const uint8_t kVolDefault = 80;
+static const uint8_t kLevelStep = 10;
+static uint8_t gBrt = kBrtDefault;
+static uint8_t gVol = kVolDefault;
+static es8311_handle_t gEs = nullptr;
+static bool gAsleep = false;
 
 static void present() { gfx->flush(); }
+
+static uint8_t panelBright() {
+  const uint16_t v = ((uint16_t)gBrt * 255u + 50u) / 100u;
+  return v > 255 ? 255 : (uint8_t)v;
+}
+
+// Awake faces only. Sleep-off and #52 charge chrome set their own
+// levels. Serial BRT while asleep still persists NVS.
+static void applyBright() {
+  if (gAsleep) return;
+  panel->setBrightness(panelBright());
+}
 
 I2SClass i2s;
 Preferences prefs;
@@ -196,7 +222,7 @@ static void drawIdleFrame(uint32_t ms) {
   const float t = ms * 0.001f;
   const float breathe = 0.5f + 0.5f * sinf(t * 1.15f);
   gfx->fillScreen(gfx->color565(0, 8, 28));
-  panel->setBrightness((uint8_t)(90 + breathe * 70));
+  applyBright();
   const int16_t r = (int16_t)(118 + breathe * 28) & ~1;
   beadRing(232, 232, r, 16, 18, gfx->color565(80, 160, 255));
   fillEvenDisc(232, 232, 10, gfx->color565(180, 220, 255));
@@ -206,7 +232,7 @@ static void drawIdleFrame(uint32_t ms) {
 
 static void drawListeningFrame(uint32_t ms) {
   gfx->fillScreen(RGB565_BLACK);
-  panel->setBrightness(200);
+  applyBright();
   const float t = ms * 0.001f;
   for (int k = 0; k < 3; k++) {
     const int16_t r = (int16_t)fmodf(t * 110.0f + k * 58.0f, 190.0f) & ~1;
@@ -219,7 +245,7 @@ static void drawListeningFrame(uint32_t ms) {
 
 static void drawThinkingFrame(uint32_t ms) {
   gfx->fillScreen(gfx->color565(18, 10, 0));
-  panel->setBrightness(190);
+  applyBright();
   const float t = ms * 0.001f;
   const float spin = t * 1.7f;
   for (int i = 0; i < 3; i++) {
@@ -252,7 +278,6 @@ static void orbTask(void *) {
   vTaskDelete(nullptr);
 }
 
-static bool gAsleep = false;
 // #52 — charge chrome is up while asleep (panel on + dim). Distinct from
 // gAsleep: unplug hides the chrome and displayOff()s without waking.
 static bool gSleepChg = false;
@@ -265,7 +290,7 @@ static void ensureAwake() {
   gAsleep = false;
   gSleepChg = false;
   panel->displayOn();
-  panel->setBrightness(180);
+  applyBright();
 }
 
 static void startOrb(OrbMode mode) {
@@ -283,7 +308,7 @@ static void stopOrb() {
     delay(10);
   }
   gOrbTask = nullptr;
-  if (!gAsleep) panel->setBrightness(180);
+  if (!gAsleep) applyBright();
 }
 
 static String urlDecode(const String &in) {
@@ -435,13 +460,24 @@ static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
 static const int16_t kSetRowX = 70;
 static const int16_t kSetRowW = 326;
 static const int16_t kSetRowH = 40;
-static const int16_t kSetBatY = 108;
+// Tight even stack so bright + vol fit under mute without clipping
+// the last row on the 466 circle. 40 px rows, 0 gap after bat.
+static const int16_t kSetTitleY = 64;
+static const int16_t kSetBatY = 96;
 static const int16_t kSetBatH = 24;
-static const int16_t kSetBackY = 140;
-static const int16_t kSetWifiY = 188;
-static const int16_t kSetRotY = 236;
-static const int16_t kSetMuteY = 284;
-static const int16_t kSetFwY = 332;
+static const int16_t kSetBackY = 124;
+static const int16_t kSetWifiY = 164;
+static const int16_t kSetRotY = 204;
+static const int16_t kSetMuteY = 244;
+static const int16_t kSetBrtY = 284;
+static const int16_t kSetVolY = 324;
+static const int16_t kSetFwY = 364;
+static_assert((kSetTitleY & 1) == 0 && (kSetBatY & 1) == 0 &&
+                  (kSetBackY & 1) == 0 && (kSetWifiY & 1) == 0 &&
+                  (kSetRotY & 1) == 0 && (kSetMuteY & 1) == 0 &&
+                  (kSetBrtY & 1) == 0 && (kSetVolY & 1) == 0 &&
+                  (kSetFwY & 1) == 0,
+              "settings rows must be even");
 // Firmware detail pane (#47). Own back row — title + large version
 // would collide with kSetBackY. All even for CO5300.
 static const int16_t kFwTitleY = 56;
@@ -463,7 +499,7 @@ static_assert((kFwNoCx & 1) == 0 && (kFwYesCx & 1) == 0 &&
                   (kFwYesCy & 1) == 0 && (kFwYesR & 1) == 0,
               "fw Cancel/Yes discs must be even");
 static const int16_t kBatBodyX = 128;
-static const int16_t kBatBodyY = 110;
+static const int16_t kBatBodyY = 98;
 static const int16_t kBatBodyW = 48;
 static const int16_t kBatBodyH = 20;
 static const int16_t kBatNubW = 4;
@@ -607,7 +643,7 @@ static void drawLowWarnChrome() {
 
 static void drawLowFace() {
   stopOrb();
-  panel->setBrightness(180);
+  applyBright();
   gfx->fillScreen(gfx->color565(28, 8, 8));
   fillEvenDisc(232, 200, 40, gfx->color565(120, 32, 32));
   drawCentered("low", 248, 3, gfx->color565(255, 180, 170));
@@ -733,13 +769,13 @@ static void showSettings() {
   resetSettingsTouch();
   stopOrb();
   ensureAwake();
-  panel->setBrightness(200);
+  applyBright();
   if (gSetPane == SetPane::Fw) {
     drawFwPane();
     return;
   }
   gfx->fillScreen(gfx->color565(0, 8, 28));
-  drawCentered("settings", 72, 3, RGB565_WHITE);
+  drawCentered("settings", kSetTitleY, 3, RGB565_WHITE);
 
   String ssid;
   if (WiFi.status() == WL_CONNECTED) {
@@ -754,10 +790,17 @@ static void showSettings() {
   char fw[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
 
+  char brt[8];
+  char vol[8];
+  snprintf(brt, sizeof(brt), "%d%%", (int)gBrt);
+  snprintf(vol, sizeof(vol), "%d%%", (int)gVol);
+
   drawSettingRow(kSetBackY, "back", "tap");
   drawSettingRow(kSetWifiY, "wifi", wifi);
   drawSettingRow(kSetRotY, "rotate", rotPrefLabel());
   drawSettingRow(kSetMuteY, "mute", gMute ? "on" : "off");
+  drawSettingRow(kSetBrtY, "bright", brt); // left − / right +
+  drawSettingRow(kSetVolY, "vol", vol);
   drawSettingRow(kSetFwY, "fw", fw); // tap → version + Check for updates (#47)
   gBat = readBattery();
   applyBatFlags(gBat);
@@ -782,7 +825,7 @@ static bool inDisc(int16_t x, int16_t y, int16_t cx, int16_t cy, int16_t r) {
 static void drawFwPane() {
   stopOrb();
   ensureAwake();
-  panel->setBrightness(200);
+  applyBright();
   gfx->fillScreen(gfx->color565(0, 8, 28));
   drawCentered("firmware", kFwTitleY, 3, RGB565_WHITE);
   char ver[12];
@@ -1155,6 +1198,51 @@ static const char *rotPrefLabel() {
 static void persistRotPref() { prefs.putUChar("rot", gRotPref); }
 static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
+static void persistBrt() { prefs.putUChar("brt", gBrt); }
+static void persistVol() { prefs.putUChar("vol", gVol); }
+
+static uint8_t clampBrt(int n) {
+  if (n < (int)kBrtMin) return kBrtMin;
+  if (n > (int)kBrtMax) return kBrtMax;
+  return (uint8_t)n;
+}
+
+static uint8_t clampVol(int n) {
+  if (n < 0) return 0;
+  if (n > (int)kVolMax) return kVolMax;
+  return (uint8_t)n;
+}
+
+// ES8311 I2C — loop/setup only. Never from the orb or the utter path.
+static void applyVol() {
+  if (!gEs) return;
+  es8311_voice_volume_set(gEs, (int)gVol, nullptr);
+}
+
+static void setBrt(int n) {
+  const uint8_t v = clampBrt(n);
+  if (v != gBrt) {
+    gBrt = v;
+    persistBrt();
+  }
+  applyBright();
+}
+
+static void setVol(int n) {
+  const uint8_t v = clampVol(n);
+  if (v != gVol) {
+    gVol = v;
+    persistVol();
+  }
+  applyVol();
+}
+
+static void bumpBrt(int dir) { setBrt((int)gBrt + dir * (int)kLevelStep); }
+static void bumpVol(int dir) { setVol((int)gVol + dir * (int)kLevelStep); }
+
+static void refreshSettingsIfOpen() {
+  if (gScreen == Screen::Settings && gSetPane == SetPane::Main) showSettings();
+}
 
 static void cycleRotPref() {
   if (gRotPref >= kRotAuto) {
@@ -1404,6 +1492,20 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     Serial.printf("OK mute %d tap\n", gMute ? 1 : 0);
     return;
   }
+  if (inSettingRow(x, y, kSetBrtY)) {
+    const int16_t mid = kSetRowX + kSetRowW / 2;
+    bumpBrt(x < mid ? -1 : 1);
+    showSettings();
+    Serial.printf("OK brt %d tap\n", (int)gBrt);
+    return;
+  }
+  if (inSettingRow(x, y, kSetVolY)) {
+    const int16_t mid = kSetRowX + kSetRowW / 2;
+    bumpVol(x < mid ? -1 : 1);
+    showSettings();
+    Serial.printf("OK vol %d tap\n", (int)gVol);
+    return;
+  }
   if (inSettingRow(x, y, kSetFwY)) {
     gSetPane = SetPane::Fw;
     gFwUi = FwUi::Idle;
@@ -1627,7 +1729,7 @@ static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
 static void paintSpeech(bool followEnd, bool showRepeat) {
   ensureAwake();
   stopOrb();
-  panel->setBrightness(200);
+  applyBright();
   gfx->fillScreen(RGB565_BLACK);
   gfx->setTextSize(2);
   gfx->setTextWrap(false);
@@ -1886,6 +1988,10 @@ void loadConfig() {
   }
   if (!prefs.isKey("rot")) prefs.putUChar("rot", gRotPref);
   gMute = prefs.isKey("mute") ? prefs.getBool("mute", false) : false;
+  gBrt = clampBrt(prefs.isKey("brt") ? prefs.getUChar("brt", kBrtDefault)
+                                    : kBrtDefault);
+  gVol = clampVol(prefs.isKey("vol") ? prefs.getUChar("vol", kVolDefault)
+                                    : kVolDefault);
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -2019,7 +2125,7 @@ static int gOtaLastPct = -1;
 
 static void drawOtaChrome() {
   stopOrb();
-  panel->setBrightness(200);
+  applyBright();
   gfx->fillScreen(gfx->color565(0, 8, 28));
   gfx->setTextColor(RGB565_WHITE);
   gfx->setTextSize(3);
@@ -2382,8 +2488,10 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   VER                                          — print fw + rot + mute + bat + sleep + low
+//   VER                                          — print fw + rot + mute + brt + vol + bat + sleep + low
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
+//   BRT / BRT n                                  — print or set brightness 10–100 (NVS `brt`)
+//   VOL / VOL n                                  — print or set speaker 0–100 (NVS `vol`)
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
@@ -2394,9 +2502,10 @@ bool pollProvisionLine() {
     char batTxt[12];
     batLabel(bat, batTxt, sizeof(batTxt));
     applyBatFlags(bat);
-    Serial.printf("OK fw %d %s rot %s mute %d bat %s sleep %d low %d\n",
-                  FW_VERSION, p ? p->label : "?", rotPrefLabel(),
-                  gMute ? 1 : 0, batTxt, gAsleep ? 1 : 0, (int)batLowLevel());
+    Serial.printf(
+        "OK fw %d %s rot %s mute %d brt %d vol %d bat %s sleep %d low %d\n",
+        FW_VERSION, p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0,
+        (int)gBrt, (int)gVol, batTxt, gAsleep ? 1 : 0, (int)batLowLevel());
     return false;
   }
   if (line == "ROT") {
@@ -2419,6 +2528,36 @@ bool pollProvisionLine() {
     }
     applyRot();
     Serial.printf("OK rot %s\n", rotPrefLabel());
+    return false;
+  }
+  if (line == "BRT") {
+    Serial.printf("OK brt %d\n", (int)gBrt);
+    return false;
+  }
+  if (line.startsWith("BRT ")) {
+    const int n = line.substring(4).toInt();
+    if (n < (int)kBrtMin || n > (int)kBrtMax) {
+      Serial.println("ERR brt 10-100");
+      return false;
+    }
+    setBrt(n);
+    refreshSettingsIfOpen();
+    Serial.printf("OK brt %d\n", (int)gBrt);
+    return false;
+  }
+  if (line == "VOL") {
+    Serial.printf("OK vol %d\n", (int)gVol);
+    return false;
+  }
+  if (line.startsWith("VOL ")) {
+    const int n = line.substring(4).toInt();
+    if (n < 0 || n > (int)kVolMax) {
+      Serial.println("ERR vol 0-100");
+      return false;
+    }
+    setVol(n);
+    refreshSettingsIfOpen();
+    Serial.printf("OK vol %d\n", (int)gVol);
     return false;
   }
   if (line == "OTA" || line.startsWith("OTA ")) {
@@ -2604,8 +2743,8 @@ bool initAudio() {
                       GAIN_37_5DB);
   es7210_adc_ctrl_state(cfg.codec_mode, AUDIO_HAL_CTRL_START);
 
-  es8311_handle_t es = es8311_create(0, ES8311_ADDRRES_0);
-  if (!es) {
+  gEs = es8311_create(0, ES8311_ADDRRES_0);
+  if (!gEs) {
     Serial.println("es8311 create failed");
     return false;
   }
@@ -2616,8 +2755,8 @@ bool initAudio() {
       .mclk_frequency = SAMPLE_RATE * 256,
       .sample_frequency = SAMPLE_RATE,
   };
-  es8311_init(es, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
-  es8311_voice_volume_set(es, 80, nullptr);
+  es8311_init(gEs, &clk, ES8311_RESOLUTION_16, ES8311_RESOLUTION_16);
+  applyVol();
   return true;
 }
 
@@ -2684,7 +2823,7 @@ static void waitBootReleased() {
 
 static void showCanceled() {
   stopOrb();
-  panel->setBrightness(180);
+  applyBright();
   gfx->fillScreen(gfx->color565(0, 8, 28));
   drawCentered("canceled", 220, 3, RGB565_WHITE);
   present();
@@ -3375,11 +3514,12 @@ void setup() {
   loadConfig();
   if (!gfx->begin()) Serial.println("display begin failed");
   gfx->setRotation(gRot);
-  panel->setBrightness(160);
+  applyBright();
   gfx->fillScreen(RGB565_BLACK);
   present();
   if (rotIsAuto()) Serial.printf("rot auto %d\n", gRot);
   else Serial.printf("rot %d\n", gRot);
+  Serial.printf("brt %d vol %d mute %d\n", (int)gBrt, (int)gVol, gMute ? 1 : 0);
   if (!configured()) {
     waitForUsbProvision();
   }
