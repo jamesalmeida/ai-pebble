@@ -1239,7 +1239,7 @@ bool initAudio() {
 // sets gCancelUtter — no gfx, no TLS. HTTP/I2S stay on loop (core 1).
 // Never WiFiClientSecure::stop() / HTTPClient from this task: that races
 // mbedtls on the loop task and panics (looks like a reboot to startup).
-enum class UtterStatus : uint8_t { Ok, Fail, Canceled };
+enum class UtterStatus : uint8_t { Ok, Fail, Canceled, StreamError };
 
 static WiFiClientSecure gUtterTls;
 static volatile bool gCancelUtter = false;
@@ -1378,8 +1378,11 @@ static const uint32_t kTextFrameMax = 4096;
 static const size_t kReplyMax = 1400;
 static const size_t kPaintAfterPcm = 3200; // ~100 ms @ 16 kHz s16le
 static const uint32_t kPaintMinMs = 180;
-static const uint32_t kBodyIdleMs = 20000;
-static const uint32_t kBodyTotalMs = 60000;
+// Convex #23 pumps frames via table poll (~20 ms) into a TransformStream.
+// META is early; first AUDIO waits on S2S (or STT→chat→TTS if S2S dies
+// before any PCM). Idle must cover that gap — do not assume tight frames.
+static const uint32_t kBodyIdleMs = 40000;
+static const uint32_t kBodyTotalMs = 70000;
 
 enum class BodyKind : uint8_t { Length, Chunked, Close };
 
@@ -1657,6 +1660,8 @@ static UtterStatus readUtterStream(UtterBody *b) {
       appendDelta(&live, pay, take);
       pendingPaint = true;
     } else if (type == kFrmAudio) {
+      // Start I2S on the first PCM chunk. Poll latency may precede this;
+      // never wait on REPLY_DELTA / END / gfx before writing.
       if (pcmWritten == 0 && take) {
         Serial.printf("utter audio first %u\n", (unsigned)take);
       }
@@ -1677,13 +1682,19 @@ static UtterStatus readUtterStream(UtterBody *b) {
       pendingPaint = live.length() > 0;
       Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
     } else if (type == kFrmErr) {
+      // After AUDIO started, Convex sends ERROR and does not mix in STT/TTS.
+      // Before AUDIO, fallback frames (USER_TRANSCRIPT / REPLY_DELTA / AUDIO)
+      // arrive instead — we only land here if that path also died.
+      // Do not commit karaoke / live text. Teardown; keep previous last reply.
       String json;
+      json.reserve(take + 1);
       for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
       String msg;
       jsonQuoted(json, "message", &msg);
-      Serial.printf("utter stream error %s\n", msg.c_str());
+      Serial.printf("utter stream error pcm %u %s\n", (unsigned)pcmWritten,
+                    msg.c_str());
       free(pay);
-      return UtterStatus::Fail;
+      return UtterStatus::StreamError;
     } else if (type == kFrmMeta) {
       // PCM format is locked (16 kHz s16le mono). Soft-ignore extras.
     }
@@ -1964,7 +1975,9 @@ void loop() {
   }
   stopOrb();
   if (utter != UtterStatus::Ok) {
-    show(Face::Error, "net?");
+    // StreamError: S2S died after AUDIO (or fallback died). Partial karaoke
+    // is not gLastReply — show a brief face, then the previous last reply.
+    show(Face::Error, utter == UtterStatus::StreamError ? "sorry" : "net?");
     delay(1200);
     discardPwrEvents();
     if (gLastReply.length()) {

@@ -196,9 +196,11 @@ Response when streaming: `Content-Type: application/x-pebble-utter-v1`. Frames a
 | 3 | REPLY_DELTA | UTF-8 karaoke, best-effort; never block audio |
 | 4 | AUDIO | raw PCM; `i2s.write` on first frame (skip if muted) |
 | 5 | END | JSON `{reply,transcript,ok}` — persist `reply` as last text |
-| 6 | ERROR | JSON `{message}` — fail the turn, keep previous last reply |
+| 6 | ERROR | JSON `{message}` — fail the turn, **do not** commit karaoke; keep previous last reply |
 
 Parse incrementally as HTTP body bytes arrive (chunked, Content-Length, or Connection: close). Do not buffer the whole response before playing. Unknown frame types: skip (soft headers). Mute path: META + text + END, no AUDIO — skip I2S, still show reply text.
+
+Convex #23 writes META immediately, then pumps frames from ephemeral tables on a ~20 ms poll into a `TransformStream`. Expect a gap before first `AUDIO` (S2S, or STT→chat→TTS if S2S dies **before** any PCM). Start I2S on the first `AUDIO` frame anyway — do not wait for more text. If S2S dies **after** AUDIO started, the next frame is `ERROR` (no STT mix-in): stop feeding I2S, do not treat karaoke as last reply, brief `sorry`, then the previous last reply (or idle). Fallback frames before any AUDIO are parsed the same as a normal stream.
 
 ## Web / Convex
 
