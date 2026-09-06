@@ -174,6 +174,25 @@ test("timezone saves with quiet hours off and is reused for the clock", async ()
   expect(row?.quietHoursTimeZone).toBe("America/New_York");
 });
 
+test("parent Save persists admin responseTimer; omit keeps existing", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedOwnerDevice(t);
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+    responseTimer: true,
+  });
+  const on = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(on?.responseTimer).toBe(true);
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+  });
+  const kept = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(kept?.responseTimer).toBe(true);
+});
+
 test("quiet hours enable without a time zone is rejected", async () => {
   const t = convexTest(schema, modules);
   const { ownerId, deviceId } = await seedOwnerDevice(t);

@@ -35,6 +35,8 @@ export default defineSchema({
     // #58 parent desk + META. Unset → firmware NVS defaults (70 / 80).
     brightness: v.optional(v.number()),
     volume: v.optional(v.number()),
+    // #89 admin/debug response timer. Unset / false → META omits `rtt`; never log.
+    responseTimer: v.optional(v.boolean()),
   }).index("by_device", ["deviceId"]),
 
   threads: defineTable({
@@ -115,6 +117,19 @@ export default defineSchema({
   })
     .index("by_device", ["deviceId"])
     .index("by_thread", ["threadId"]),
+
+  // #89 admin response-timer samples. Written only when settings.responseTimer
+  // is on. source labels device headers vs Convex first-AUDIO schedule.
+  latencySamples: defineTable({
+    deviceId: v.id("devices"),
+    createdAt: v.number(),
+    source: v.union(v.literal("device"), v.literal("server")),
+    tFirstAudioMs: v.optional(v.number()),
+    tMetaMs: v.optional(v.number()),
+    tFirstDeltaMs: v.optional(v.number()),
+    tRecordMs: v.optional(v.number()),
+    firmwareVersion: v.optional(v.number()),
+  }).index("by_device", ["deviceId"]),
 
   // #66 optional parent-desk PIN. Per signed-in user, not per device.
   // hash is PBKDF2-SHA256 (salt + iterations). Never store the PIN.

@@ -152,6 +152,39 @@ test("decodeFrames walks a concatenated META / REPLY_DELTA / AUDIO / END stream"
   });
 });
 
+test("META includes rtt: 1 only when the admin response timer is on", () => {
+  const on = encodeMetaFrame({ brt: 70, vol: 80, rtt: true });
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(on).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 70,
+    vol: 80,
+    rtt: 1,
+  });
+
+  const numeric = encodeMetaFrame({ rtt: 1 });
+  assert.equal(
+    (JSON.parse(utf8String(decodeFrames(numeric).frames[0]!.payload)) as {
+      rtt?: number;
+    }).rtt,
+    1,
+  );
+
+  const off = encodeMetaFrame({ brt: 70, vol: 80, rtt: false });
+  assert.deepEqual(JSON.parse(utf8String(decodeFrames(off).frames[0]!.payload)), {
+    ...STREAM_META,
+    brt: 70,
+    vol: 80,
+  });
+  assert.equal(
+    (
+      JSON.parse(utf8String(decodeFrames(encodeMetaFrame()).frames[0]!.payload)) as {
+        rtt?: number;
+      }
+    ).rtt,
+    undefined,
+  );
+});
+
 test("META includes clamped brt/vol from already-loaded settings", () => {
   const custom = encodeMetaFrame({ brt: 40, vol: 20 });
   const { frames } = decodeFrames(custom);

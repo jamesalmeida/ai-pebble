@@ -58,6 +58,7 @@ export const create = mutation({
       autoPauseOnFlag: false,
       brightness: BRT_DEFAULT,
       volume: VOL_DEFAULT,
+      responseTimer: false,
     });
     return { deviceId, token };
   },

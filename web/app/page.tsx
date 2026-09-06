@@ -47,6 +47,7 @@ type SettingsDraft = {
   quietHoursTimeZone: string;
   brightness: number;
   volume: number;
+  responseTimer: boolean;
 };
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -588,6 +589,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       quietHoursTimeZone: settings.quietHoursTimeZone ?? "",
       brightness: clampBrightness(settings.brightness),
       volume: clampVolume(settings.volume),
+      responseTimer: settings.responseTimer === true,
     };
   }, [draft, settings]);
 
@@ -605,7 +607,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       draft.quietHoursEnd !== (settings.quietHoursEnd ?? "") ||
       draft.quietHoursTimeZone !== (settings.quietHoursTimeZone ?? "") ||
       draft.brightness !== clampBrightness(settings.brightness) ||
-      draft.volume !== clampVolume(settings.volume)
+      draft.volume !== clampVolume(settings.volume) ||
+      draft.responseTimer !== (settings.responseTimer === true)
     );
   }, [draft, settings]);
 
@@ -850,6 +853,25 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             </div>
           ) : null}
         </div>
+        <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.responseTimer}
+            onChange={(e) =>
+              edit({ ...form, responseTimer: e.target.checked })
+            }
+          />
+          <span>
+            Admin: response timer (debug)
+            <span className="mt-0.5 block text-xs text-zinc-500">
+              Off by default. When on, the next talk ships META{" "}
+              <span className="font-mono text-zinc-400">rtt: 1</span> so the
+              puck can show time-to-first-audio, and Convex stores latency
+              samples. Off never logs. Not a parent feature.
+            </span>
+          </span>
+        </label>
         <label className="mt-4 block text-sm text-zinc-400">
           System prompt
           <textarea
@@ -899,6 +921,9 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       />
 
       <MemoriesSection deviceId={deviceId} />
+      {settings.responseTimer === true ? (
+        <LatencySection deviceId={deviceId} />
+      ) : null}
     </div>
   );
 }
@@ -1416,6 +1441,78 @@ function addMemoryHint(reason: string | null): string {
     return "Couldn’t add that — try a shorter everyday fact.";
   }
   return "Couldn’t add that — try again.";
+}
+
+function formatLatencyMs(ms: number | undefined): string | null {
+  if (ms === undefined) return null;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  return `${ms} ms`;
+}
+
+function latencyMarks(
+  row: {
+    tFirstAudioMs?: number;
+    tMetaMs?: number;
+    tFirstDeltaMs?: number;
+    tRecordMs?: number;
+  },
+): string {
+  const parts: string[] = [];
+  const first = formatLatencyMs(row.tFirstAudioMs);
+  if (first) parts.push(`first audio ${first}`);
+  const meta = formatLatencyMs(row.tMetaMs);
+  if (meta) parts.push(`META ${meta}`);
+  const delta = formatLatencyMs(row.tFirstDeltaMs);
+  if (delta) parts.push(`first delta ${delta}`);
+  const rec = formatLatencyMs(row.tRecordMs);
+  if (rec) parts.push(`record ${rec}`);
+  return parts.join(" · ") || "no marks";
+}
+
+function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
+  const samples = useQuery(api.latency.listRecent, { deviceId });
+
+  return (
+    <section className="rounded-3xl border border-dashed border-zinc-700 p-5 lg:col-span-2">
+      <div>
+        <h2 className="text-lg font-medium">Latency log (admin)</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          Debug samples for this pebble.{" "}
+          <span className="text-zinc-400">Device</span> is on-puck time
+          (piggybacked on the next talk).{" "}
+          <span className="text-zinc-400">Server</span> is Convex request start
+          → first AUDIO frame scheduled. Off the audio path — no poll.
+        </p>
+      </div>
+      {samples === undefined ? (
+        <p className="mt-4 text-sm text-zinc-500">Loading latency samples…</p>
+      ) : samples.length === 0 ? (
+        <p className="mt-4 text-sm text-zinc-500">
+          No samples yet. Hold-to-talk once with the timer on.
+        </p>
+      ) : (
+        <ul className="mt-4 flex flex-col gap-2">
+          {samples.map((row) => (
+            <li
+              key={row._id}
+              className="rounded-2xl bg-zinc-950/40 px-3 py-2 text-sm text-zinc-300"
+            >
+              <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+                {row.source === "device" ? "Device" : "Server"}
+                {row.firmwareVersion !== undefined
+                  ? ` · fw ${row.firmwareVersion}`
+                  : ""}{" "}
+                · {new Date(row.createdAt).toLocaleString()}
+              </p>
+              <p className="mt-0.5 font-mono text-xs text-zinc-200">
+                {latencyMarks(row)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {

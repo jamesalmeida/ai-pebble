@@ -22,6 +22,7 @@ const settingsDoc = v.object({
   quietHoursTimeZone: v.optional(v.string()),
   brightness: v.optional(v.number()),
   volume: v.optional(v.number()),
+  responseTimer: v.optional(v.boolean()),
 });
 
 export const getForDevice = query({
@@ -54,6 +55,7 @@ export const update = mutation({
     quietHoursTimeZone: v.optional(v.string()),
     brightness: v.optional(v.number()),
     volume: v.optional(v.number()),
+    responseTimer: v.optional(v.boolean()),
   },
   returns: v.object({
     childName: v.string(),
@@ -114,6 +116,7 @@ export const update = mutation({
       quietHoursTimeZone: quietHours.quietHoursTimeZone,
       brightness,
       volume,
+      responseTimer: args.responseTimer ?? existing.responseTimer ?? false,
     });
     return { childName, assistantName, brightness, volume };
   },

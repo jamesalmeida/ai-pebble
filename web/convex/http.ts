@@ -32,6 +32,11 @@ import {
   wantsPebbleStream,
   type UtterPumpState,
 } from "./utterStream";
+import {
+  deviceLatencyReportHasMarks,
+  parseDeviceLatencyHeaders,
+  type DeviceLatencyReport,
+} from "./latencyLib";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -107,6 +112,10 @@ http.route({
 
     const mute = wantsPebbleMute(request.headers);
     const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
+    const responseTimer = found.settings.responseTimer === true;
+    const deviceLatency = responseTimer
+      ? parseDeviceLatencyHeaders(request.headers)
+      : {};
     const utter = {
       wav,
       deviceId: found.device._id,
@@ -121,6 +130,8 @@ http.route({
       brightness: found.settings.brightness,
       volume: found.settings.volume,
       firmwareVersion: firmwareVersion ?? undefined,
+      responseTimer,
+      deviceLatency,
     };
     // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
     if (wantsPebbleStream(request.headers)) {
@@ -170,6 +181,8 @@ type UtterArgs = {
   brightness?: number;
   volume?: number;
   firmwareVersion?: number;
+  responseTimer: boolean;
+  deviceLatency: DeviceLatencyReport;
 };
 
 async function pumpUtterFrames(
@@ -246,12 +259,70 @@ async function pumpUtterFrames(
   }
 }
 
+function scheduleLatencySample(
+  ctx: ActionCtx,
+  args: {
+    deviceId: Id<"devices">;
+    source: "device" | "server";
+    firmwareVersion?: number;
+  } & DeviceLatencyReport,
+): void {
+  const payload: {
+    deviceId: Id<"devices">;
+    source: "device" | "server";
+    firmwareVersion?: number;
+    tFirstAudioMs?: number;
+    tMetaMs?: number;
+    tFirstDeltaMs?: number;
+    tRecordMs?: number;
+  } = {
+    deviceId: args.deviceId,
+    source: args.source,
+  };
+  if (args.tFirstAudioMs !== undefined) payload.tFirstAudioMs = args.tFirstAudioMs;
+  if (args.tMetaMs !== undefined) payload.tMetaMs = args.tMetaMs;
+  if (args.tFirstDeltaMs !== undefined) payload.tFirstDeltaMs = args.tFirstDeltaMs;
+  if (args.tRecordMs !== undefined) payload.tRecordMs = args.tRecordMs;
+  if (args.firmwareVersion !== undefined) {
+    payload.firmwareVersion = args.firmwareVersion;
+  }
+  void ctx.scheduler
+    .runAfter(0, internal.latency.recordSample, payload)
+    .catch((err) => {
+      console.error("latency record failed", err);
+    });
+}
+
+function attachLatencyTap(
+  ctx: ActionCtx,
+  args: UtterArgs,
+  requestStartedAt: number,
+  onFrame: (type: number, payload: Uint8Array) => Promise<void>,
+  tMetaMs?: number,
+): (type: number, payload: Uint8Array) => Promise<void> {
+  if (!args.responseTimer) return onFrame;
+  let loggedServer = false;
+  return async (type, payload) => {
+    await onFrame(type, payload);
+    if (loggedServer || type !== FRAME.AUDIO) return;
+    loggedServer = true;
+    scheduleLatencySample(ctx, {
+      deviceId: args.deviceId,
+      source: "server",
+      tFirstAudioMs: Date.now() - requestStartedAt,
+      tMetaMs,
+      firmwareVersion: args.firmwareVersion,
+    });
+  };
+}
+
 async function streamUtter(
   ctx: ActionCtx,
   args: UtterArgs,
 ): Promise<Response> {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
+  const requestStartedAt = Date.now();
 
   void (async () => {
     try {
@@ -259,11 +330,34 @@ async function streamUtter(
         encodeMetaFrame({
           brt: args.brightness,
           vol: args.volume,
+          rtt: args.responseTimer,
         }),
       );
-      await pumpUtterFrames(ctx, args, async (type, payload) => {
-        await writer.write(encodeFrame(type, payload));
-      });
+      const tMetaMs = Date.now() - requestStartedAt;
+      if (
+        args.responseTimer &&
+        deviceLatencyReportHasMarks(args.deviceLatency)
+      ) {
+        scheduleLatencySample(ctx, {
+          deviceId: args.deviceId,
+          source: "device",
+          firmwareVersion: args.firmwareVersion,
+          ...args.deviceLatency,
+        });
+      }
+      await pumpUtterFrames(
+        ctx,
+        args,
+        attachLatencyTap(
+          ctx,
+          args,
+          requestStartedAt,
+          async (type, payload) => {
+            await writer.write(encodeFrame(type, payload));
+          },
+          tMetaMs,
+        ),
+      );
     } catch (err) {
       console.error("utter stream pump failed", err);
       try {
@@ -300,10 +394,23 @@ async function wavFallbackUtter(
   args: UtterArgs,
 ): Promise<Response> {
   const collected: Array<{ type: number; payload: Uint8Array }> = [];
-  try {
-    await pumpUtterFrames(ctx, args, async (type, payload) => {
-      collected.push({ type, payload });
+  const requestStartedAt = Date.now();
+  if (args.responseTimer && deviceLatencyReportHasMarks(args.deviceLatency)) {
+    scheduleLatencySample(ctx, {
+      deviceId: args.deviceId,
+      source: "device",
+      firmwareVersion: args.firmwareVersion,
+      ...args.deviceLatency,
     });
+  }
+  try {
+    await pumpUtterFrames(
+      ctx,
+      args,
+      attachLatencyTap(ctx, args, requestStartedAt, async (type, payload) => {
+        collected.push({ type, payload });
+      }),
+    );
   } catch (err) {
     console.error("utter wav fallback failed", err);
     return new Response(
