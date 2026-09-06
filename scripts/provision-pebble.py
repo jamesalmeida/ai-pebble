@@ -60,6 +60,11 @@ def main() -> int:
     parser.add_argument("--password")
     parser.add_argument("--token")
     parser.add_argument(
+        "--wifi-only",
+        action="store_true",
+        help="add/update a network; keep the token already on the pebble",
+    )
+    parser.add_argument(
         "--site",
         default="https://industrious-peacock-158.convex.site",
     )
@@ -70,16 +75,33 @@ def main() -> int:
         return 1
 
     ssid = args.ssid or input("Wi-Fi name: ").strip()
-    password = args.password or input("Wi-Fi password: ").strip()
-    token = args.token or input("Paste pb_ token: ").strip()
-    if not ssid or not password or not token:
-        print("ssid, password, and token are required", file=sys.stderr)
+    password = args.password if args.password is not None else input("Wi-Fi password: ")
+    password = password.strip() if password is not None else ""
+    wifi_only = args.wifi_only
+    token = args.token
+    if not wifi_only and token is None:
+        raw = input("Device token (blank if already on the pebble): ").strip()
+        if raw:
+            token = raw
+        else:
+            wifi_only = True
+    if not ssid:
+        print("ssid is required", file=sys.stderr)
         return 1
-    if "\t" in ssid or "\t" in password or "\t" in token:
-        print("values cannot contain tabs", file=sys.stderr)
+    if not wifi_only and not token:
+        print("token required unless already provisioned (blank token = wifi-only)", file=sys.stderr)
         return 1
+    for value in (ssid, password, token or ""):
+        if "\t" in value:
+            print("values cannot contain tabs", file=sys.stderr)
+            return 1
 
-    line = f"P\t{ssid}\t{password}\t{token}\t{args.site}\n"
+    if wifi_only:
+        line = f"W\t{ssid}\t{password}\n"
+        print("adding Wi-Fi only (keeps other networks + token)")
+    else:
+        line = f"P\t{ssid}\t{password}\t{token}\t{args.site}\n"
+        print("saving identity + adding this Wi-Fi (keeps other networks)")
     ser = open_serial(args.port)
     try:
         ser.write(line.encode("utf-8"))

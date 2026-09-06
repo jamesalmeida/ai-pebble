@@ -20,7 +20,7 @@ You never paste onto the round screen. The laptop sends Wi-Fi + token over USB.
 
 # 3. Pebble shows "usb" on a blank NVS. On the laptop:
 python3 ../scripts/provision-pebble.py
-# Wi-Fi name, password, and the pb_ token from the parent page
+# Wi-Fi name, password, and pb_ token (blank token = add this network only)
 ```
 
 USB-Serial/JTAG on this board is picky. Full gotchas: repo-root `AGENTS.md`.

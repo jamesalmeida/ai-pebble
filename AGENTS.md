@@ -90,13 +90,18 @@ platform = https://github.com/pioarduino/platform-espressif32/releases/download/
 - Faces: idle = slow breathing bead ring; hold = expanding radar rings; thinking = three orbiting squares; talking = wrapped transcript/reply (`X-Transcript` / `X-Reply`). After playback the last reply stays. BOOT tap from reply → idle; tap from idle restores that reply; hold from either records. Even `fillRect`s only. Animation on **core 0**; HTTP/I2S on core 1. **Do not touch `gfx` from both cores at once.** `HTTPClient` must `collectHeaders` **before** POST or custom headers are dropped. Tap vs hold threshold is `TAP_MS` (280 ms) in `pebble/src/main.cpp`.
 - WAV is 16 kHz 16-bit mono. xAI TTS WAV sometimes has a bogus `data` size (`0x7FFFFFFF`); Convex `pcmFromWav` clamps to file length. Pebble-recorded WAVs are a normal 44-byte header.
 
-**Provisioning:** never paste onto the round screen. After a blank-NVS flash the pebble shows `usb`. From the laptop:
+**Provisioning:** never paste onto the round screen. After a blank-NVS flash the pebble shows `usb`.
 
 ```bash
 python3 scripts/provision-pebble.py
 ```
 
-Sends `P\tssid\tpassword\ttoken` over serial; stored in NVS. Optional compile-time `pebble/secrets.h` is **gitignored**. `secrets.example.h` is the public template. Convex site URL is `https://industrious-peacock-158.convex.site` (dev).
+
+- `P\tssid\tpassword\ttoken[\tsite]` — upsert this network (does **not** erase other SSIDs) and set identity.
+- `W\tssid\tpassword` — add/update Wi-Fi only (token already on device). Blank token prompt in the script sends this.
+- `WDEL\tssid` — drop one network.
+- Up to **16** networks in NVS (`ws0`/`wp0` …). Boot scans and joins the first saved SSID that is in range (MRU order). Old single `ssid`/`pass` keys migrate once.
+- Optional compile-time `pebble/secrets.h` is **gitignored**. `secrets.example.h` is the public template. Convex site URL is `https://industrious-peacock-158.convex.site` (dev).
 
 If the parent UI token is gone, it is hashed in Convex and cannot be recovered — **Add pebble** again.
 

@@ -31,7 +31,15 @@ I2SClass i2s;
 Preferences prefs;
 int16_t *pcm = nullptr;
 
-String gSsid, gPass, gToken, gSite;
+String gToken, gSite;
+
+static const int MAX_WIFI = 16;
+struct WifiNet {
+  String ssid;
+  String pass;
+};
+static WifiNet gWifi[MAX_WIFI];
+static int gWifiN = 0;
 
 enum class Face { Idle, Listening, Thinking, Talking, Error, Setup };
 
@@ -276,69 +284,177 @@ static bool looksReal(const String &s) {
   return true;
 }
 
+static String wifiKey(const char *prefix, int i) {
+  return String(prefix) + String(i);
+}
+
+static void persistWifi() {
+  prefs.putUChar("nWifi", (uint8_t)gWifiN);
+  for (int i = 0; i < MAX_WIFI; i++) {
+    const String sk = wifiKey("ws", i);
+    const String pk = wifiKey("wp", i);
+    if (i < gWifiN) {
+      prefs.putString(sk.c_str(), gWifi[i].ssid);
+      prefs.putString(pk.c_str(), gWifi[i].pass);
+    } else {
+      prefs.remove(sk.c_str());
+      prefs.remove(pk.c_str());
+    }
+  }
+}
+
+static void persistIdentity() {
+  prefs.putString("token", gToken);
+  prefs.putString("site", gSite);
+}
+
+static bool upsertWifi(const String &ssid, const String &pass) {
+  if (!looksReal(ssid)) return false;
+  int found = -1;
+  for (int i = 0; i < gWifiN; i++) {
+    if (gWifi[i].ssid == ssid) {
+      found = i;
+      break;
+    }
+  }
+  WifiNet net{ssid, pass};
+  if (found >= 0) {
+    for (int i = found; i > 0; i--) gWifi[i] = gWifi[i - 1];
+    gWifi[0] = net;
+  } else {
+    if (gWifiN < MAX_WIFI) gWifiN++;
+    for (int i = gWifiN - 1; i > 0; i--) gWifi[i] = gWifi[i - 1];
+    gWifi[0] = net;
+  }
+  persistWifi();
+  return true;
+}
+
+static bool removeWifi(const String &ssid) {
+  int found = -1;
+  for (int i = 0; i < gWifiN; i++) {
+    if (gWifi[i].ssid == ssid) {
+      found = i;
+      break;
+    }
+  }
+  if (found < 0) return false;
+  for (int i = found; i < gWifiN - 1; i++) gWifi[i] = gWifi[i + 1];
+  gWifiN--;
+  persistWifi();
+  return true;
+}
+
 void loadConfig() {
   prefs.begin("pebble", false);
-  gSsid = prefs.getString("ssid", "");
-  gPass = prefs.getString("pass", "");
   gToken = prefs.getString("token", "");
   gSite = prefs.getString("site", "");
-  if (!looksReal(gSsid)) gSsid = WIFI_SSID;
-  if (!looksReal(gPass)) gPass = WIFI_PASSWORD;
+  gWifiN = prefs.getUChar("nWifi", 0);
+  if (gWifiN > MAX_WIFI) gWifiN = MAX_WIFI;
+  for (int i = 0; i < gWifiN; i++) {
+    gWifi[i].ssid = prefs.getString(wifiKey("ws", i).c_str(), "");
+    gWifi[i].pass = prefs.getString(wifiKey("wp", i).c_str(), "");
+  }
+  int kept = 0;
+  for (int i = 0; i < gWifiN; i++) {
+    if (looksReal(gWifi[i].ssid)) gWifi[kept++] = gWifi[i];
+  }
+  gWifiN = kept;
+
+  // One-time migrate from the old single ssid/pass keys.
+  const String oldSsid = prefs.getString("ssid", "");
+  const String oldPass = prefs.getString("pass", "");
+  if (looksReal(oldSsid)) {
+    upsertWifi(oldSsid, oldPass);
+    prefs.remove("ssid");
+    prefs.remove("pass");
+  }
+
+  if (gWifiN == 0 && looksReal(String(WIFI_SSID))) {
+    upsertWifi(WIFI_SSID, WIFI_PASSWORD);
+  }
   if (!looksReal(gToken)) gToken = DEVICE_TOKEN;
   if (!looksReal(gSite)) gSite = CONVEX_SITE_URL;
 }
 
-bool saveConfig(const String &ssid, const String &pass, const String &token,
-                const String &site) {
-  if (!looksReal(ssid) || !looksReal(token)) return false;
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.putString("token", token);
-  if (looksReal(site)) prefs.putString("site", site);
-  return true;
-}
-
 bool configured() {
-  return looksReal(gSsid) && looksReal(gPass) && looksReal(gToken) &&
-         looksReal(gSite);
+  return gWifiN > 0 && looksReal(gToken) && looksReal(gSite);
 }
 
-// Laptop sends one line over USB:
-// P<TAB>ssid<TAB>password<TAB>token
-// optional 5th field: convex site URL
+static int splitTabs(const String &line, String *out, int maxn) {
+  int n = 0;
+  String rest = line;
+  while (n < maxn && rest.length()) {
+    int tab = rest.indexOf('\t');
+    if (tab < 0) {
+      out[n++] = rest;
+      break;
+    }
+    out[n++] = rest.substring(0, tab);
+    rest = rest.substring(tab + 1);
+  }
+  return n;
+}
+
+// USB lines (never echo passwords):
+//   P<TAB>ssid<TAB>password<TAB>token[TAB>site]  — upsert wifi + identity
+//   W<TAB>ssid<TAB>password                      — upsert wifi only
+//   WDEL<TAB>ssid                                — drop one network
 bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
+  if (line.startsWith("WDEL\t") || line.startsWith("WDEL ")) {
+    String ssid = line.substring(5);
+    ssid.trim();
+    if (!removeWifi(ssid)) {
+      Serial.println("ERR unknown ssid");
+      return false;
+    }
+    Serial.printf("OK wifi n=%d\n", gWifiN);
+    return true;
+  }
+  if (line.startsWith("W\t") || line.startsWith("W ")) {
+    line.remove(0, 2);
+    String parts[2];
+    int n = splitTabs(line, parts, 2);
+    if (n < 1 || !looksReal(gToken)) {
+      Serial.println("ERR need W<tab>ssid<tab>password (token already on device)");
+      return false;
+    }
+    if (!upsertWifi(parts[0], n >= 2 ? parts[1] : "")) {
+      Serial.println("ERR bad ssid");
+      return false;
+    }
+    Serial.printf("OK wifi n=%d\n", gWifiN);
+    return true;
+  }
   if (!line.startsWith("P\t") && !line.startsWith("P ")) return false;
   line.remove(0, 2);
   String parts[4];
-  int n = 0;
-  while (n < 4 && line.length()) {
-    int tab = line.indexOf('\t');
-    if (tab < 0) {
-      parts[n++] = line;
-      break;
-    }
-    parts[n++] = line.substring(0, tab);
-    line = line.substring(tab + 1);
-  }
+  int n = splitTabs(line, parts, 4);
   if (n < 3) {
     Serial.println("ERR need P<tab>ssid<tab>password<tab>token");
     return false;
   }
-  String site = n >= 4 && parts[3].length() ? parts[3] : String(CONVEX_SITE_URL);
-  if (!saveConfig(parts[0], parts[1], parts[2], site)) {
-    Serial.println("ERR bad values");
+  if (!looksReal(parts[2])) {
+    Serial.println("ERR bad token");
     return false;
   }
-  Serial.println("OK saved");
+  gToken = parts[2];
+  if (n >= 4 && looksReal(parts[3])) gSite = parts[3];
+  persistIdentity();
+  if (!upsertWifi(parts[0], parts[1])) {
+    Serial.println("ERR bad ssid");
+    return false;
+  }
+  Serial.printf("OK saved n=%d\n", gWifiN);
   return true;
 }
 
 void waitForUsbProvision() {
   show(Face::Setup, "usb");
-  Serial.println("READY send: P\\tSSID\\tPASSWORD\\tTOKEN");
+  Serial.println("READY P\\tSSID\\tPASSWORD\\tTOKEN  or  W\\tSSID\\tPASSWORD");
   while (true) {
     if (pollProvisionLine()) {
       delay(200);
@@ -346,6 +462,64 @@ void waitForUsbProvision() {
     }
     delay(20);
   }
+}
+
+static bool tryJoin(const String &ssid, const String &pass, uint32_t ms) {
+  WiFi.disconnect(false, false);
+  delay(50);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  const uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < ms) {
+    if (pollProvisionLine()) {
+      delay(200);
+      ESP.restart();
+    }
+    delay(200);
+  }
+  return WiFi.status() == WL_CONNECTED;
+}
+
+static bool ssidInScan(const String &ssid, int nscan) {
+  for (int i = 0; i < nscan; i++) {
+    if (ssid == WiFi.SSID(i)) return true;
+  }
+  return false;
+}
+
+static void showTrying(const String &ssid) {
+  char buf[12];
+  int n = ssid.length();
+  if (n > 10) n = 10;
+  memcpy(buf, ssid.c_str(), n);
+  buf[n] = 0;
+  show(Face::Idle, buf);
+}
+
+static bool connectWifi() {
+  show(Face::Idle, "wifi");
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  const int nscan = WiFi.scanNetworks(false, true);
+  bool tried = false;
+  for (int i = 0; i < gWifiN; i++) {
+    if (nscan > 0 && !ssidInScan(gWifi[i].ssid, nscan)) continue;
+    tried = true;
+    showTrying(gWifi[i].ssid);
+    if (tryJoin(gWifi[i].ssid, gWifi[i].pass, 10000)) {
+      if (i > 0) upsertWifi(gWifi[i].ssid, gWifi[i].pass);
+      WiFi.scanDelete();
+      return true;
+    }
+  }
+  if (!tried && gWifiN > 0) {
+    showTrying(gWifi[0].ssid);
+    if (tryJoin(gWifi[0].ssid, gWifi[0].pass, 12000)) {
+      WiFi.scanDelete();
+      return true;
+    }
+  }
+  WiFi.scanDelete();
+  return WiFi.status() == WL_CONNECTED;
 }
 
 void writeWavHeader(uint8_t *header, uint32_t dataBytes) {
@@ -489,18 +663,7 @@ void setup() {
     waitForUsbProvision();
   }
 
-  show(Face::Idle, "wifi");
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(gSsid.c_str(), gPass.c_str());
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    if (pollProvisionLine()) {
-      delay(200);
-      ESP.restart();
-    }
-    delay(200);
-  }
-  if (WiFi.status() != WL_CONNECTED) {
+  if (!connectWifi()) {
     show(Face::Error, "wifi?");
     waitForUsbProvision();
   }

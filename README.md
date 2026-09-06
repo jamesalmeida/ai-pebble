@@ -51,7 +51,7 @@ Parent app: **https://grok-pebble.vercel.app** (Vercel team **GSV**, project **g
 Create a parent account, add a pebble, copy the one-time `pb_…` token. Prefer USB provision over pasting onto the round screen:
 
 ```bash
-python3 scripts/provision-pebble.py
+python3 scripts/provision-pebble.py   # adds this SSID; keeps any already saved (up to 16)
 ```
 
 Optional compile-time copy: `pebble/secrets.h` (gitignored). Template: `pebble/secrets.example.h`.
