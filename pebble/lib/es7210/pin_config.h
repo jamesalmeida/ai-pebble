@@ -1,6 +1,8 @@
 #pragma once
 
+#ifndef XPOWERS_CHIP_AXP2101
 #define XPOWERS_CHIP_AXP2101
+#endif
 
 #define LCD_SDIO0 4
 #define LCD_SDIO1 5

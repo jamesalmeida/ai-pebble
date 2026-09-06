@@ -1,6 +1,8 @@
 #pragma once
 
+#ifndef XPOWERS_CHIP_AXP2101
 #define XPOWERS_CHIP_AXP2101
+#endif
 
 // AXP2101 sits on this I2C bus (SDA 15 / SCL 14). The 1.75C schematic
 // labels AXP_IRQ at the PMU (chip pin 38) but does not route it to a
