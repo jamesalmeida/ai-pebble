@@ -8,6 +8,7 @@ This is permanent product documentation, not a temporary mockup. James requested
 
 | Examples | Status |
 | --- | --- |
+| Interactive Startup / Idle / Listening / Thinking puck | New browser proposal for review; complete faster Thinking orb and linked core transitions; firmware remains 45 |
 | Settings home, Sound, Display, Sleep, Device | Implemented/published in firmware 41; appearance approved by James; detailed device checks not reported |
 | Startup A: Ignition | Firmware 42 appearance approved; slight spinning stutter reported; firmware 43 adjusts frame pacing, hardware result pending |
 | Firmware update progress / checking / restarting / interruption | Implemented/published in firmware 43; shared renderer, real progress and stages; device check pending |
@@ -16,14 +17,24 @@ This is permanent product documentation, not a temporary mockup. James requested
 | Talking center pulse | Implemented/published in firmware 45; guarded partial display path, hardware audio/latency/power checks pending |
 | Larger left-aligned reply | Future concept; firmware 44 keeps the working reply UI |
 
-The gallery uses sample values, not live device state. Settings, startup, update and idle/listening/thinking renderers are shared with firmware. The larger reply helper remains host-preview only; firmware 44 does not call it. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
+The gallery uses sample values, not live device state. The interactive puck is a browser motion prototype, separate from the firmware renderer. Settings, Ignition, update and Talking images use shared firmware code. Previous firmware orbital examples are preserved in the [pre-transition gallery](snapshots/2026-09-06-before-transitions/index.html). The larger reply helper remains host-preview only. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
+
+## Interactive transition review
+
+[Open the single puck](index.html#states) directly in a browser; no build, server or internet connection is required. Choose **Startup**, **Idle**, **Listening** or **Thinking**, or **Play full sequence**. The transition-pace slider adjusts the spring response (320–900 ms, default 560); settling time varies with the current motion. Thinking uses exactly the same closed ribbons as Idle at about 2.5× angular speed. Listening animates the same ribbons more actively with a decorative center signal.
+
+Each change gathers the artwork into a persistent luminous core, swaps the hidden geometry, then opens into the next state. Rotation continues through the handoff; rapid clicks retain the current position and velocity and follow the latest selection. Startup automatically hands over to Idle after an illustrative two seconds. This is a review sequence, not a proposed boot wait or a simulated network response.
+
+**Pause animations** freezes the gallery; state buttons then select still views immediately. Reduced-motion preferences start it paused. Playing the full sequence explicitly resumes motion. The canvas suspends animation when hidden or offscreen and resumes without a large time jump. Fonts are bundled in `assets/fonts/`, with their SIL Open Font License.
+
+`transition-model.js` contains the state/phase/spring model; `transitions.js` draws the canvas and connects the controls. Run `node --test docs/ui-preview/transition-model.test.js` from the repo root for hidden state swaps, rapid changes, startup handoff, paused selection and timing bounds. The preview was checked in Chrome using the local HTML file. Firmware implementation remains pending design review: transitions must follow real state changes without delaying microphone capture or first audio, preserve the guarded Talking path, and stop during sleep.
 
 ## Updating the gallery
 
 1. Edit the relevant drawing helpers in `pebble/include/ui_draw.h`, `ui_startup.h` or `ui_update.h`; keep concept code separate from functions called by firmware.
 2. Run `python3 scripts/preview-pebble-ui.py` from the repo root (C++17 and Pillow required). It updates the stills, GIFs and overview; it does not change the HTML or dated snapshots.
 3. Update `index.html` labels and this status table as features move from concept to candidate to hardware-validated release.
-4. Before a major visual revision, preserve the existing HTML and images together in a new dated `snapshots/` directory. Keep previous snapshots intact. The HTML must remain self-contained relative to that directory.
+4. Before a major visual revision, preserve the existing HTML, images, scripts and required local assets together in a new dated `snapshots/` directory. Keep previous snapshots intact. The HTML must remain self-contained relative to that directory. The current browser proposal is edited directly in its two JavaScript files; the image generator does not regenerate it.
 5. Commit the gallery, renderer, affected firmware and agent/user documentation together as appropriate. Do not remove examples after their features ship.
 
 `snapshots/2026-09-06` preserves the first reviewed design. Font source, license and regeneration notes are in [`pebble/assets/fonts`](../../pebble/assets/fonts/README.md). Host checks and build commands are in [`pebble/README.md`](../../pebble/README.md).
@@ -43,6 +54,8 @@ James selected Ignition and removed “pebble” because it is only a working ti
 The firmware currently running draws its own installation screen: upgrading 42→43 still looks old; updates initiated by 43+ use this design. The previous gallery is preserved in `snapshots/2026-09-06-startup-fw42/`. Host renders do not measure transfer speed or panel appearance.
 
 ## Idle, listening and thinking
+
+The [interactive proposal](index.html#states) replaces the sweeping Thinking arcs with Idle's complete orb at a faster pace and adds transitions. This change is **not yet in firmware**. The notes below describe the released implementation retained in the [archived gallery](snapshots/2026-09-06-before-transitions/index.html).
 
 Firmware 44 uses the existing approved `ui::idle`, `ui::listening` and `ui::thinking` renderers. Idle has slow blue/cyan ribbons and Hold to talk; listening has more active ribbons with Listening / Release to send; thinking has sweeping arcs and Let's find out. No change to the larger-reply concept in this step.
 

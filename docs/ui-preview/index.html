@@ -3,11 +3,45 @@
 <title>Pebble · UI gallery</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#12161a;color:#e8efef;font:17px/1.5 system-ui,sans-serif}main{max-width:1200px;margin:auto;padding:36px 24px 70px}h1{font-size:32px;letter-spacing:-1px;margin-bottom:8px}p{color:#93a8af;max-width:760px}section{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin:32px 0}figure{margin:0;text-align:center}img{width:100%;max-width:360px;border-radius:50%;display:block;margin:auto}figcaption{padding:12px}button{border:1px solid #34484e;border-radius:28px;background:#1b292d;color:#9de3e3;padding:12px 20px;font:inherit;cursor:pointer}.static{display:none}body.paused .animated{display:none}body.paused .static{display:block}@media(max-width:720px){section{grid-template-columns:repeat(2,1fr)}}@media(max-width:440px){section{grid-template-columns:1fr}}
+
+@font-face{font-family:"Atkinson Preview";src:url("assets/fonts/AtkinsonHyperlegible-Regular.ttf") format("truetype");font-weight:400;font-display:swap}
+@font-face{font-family:"Atkinson Preview";src:url("assets/fonts/AtkinsonHyperlegible-Bold.ttf") format("truetype");font-weight:700;font-display:swap}
+.motion-review{margin:32px 0 64px;padding:30px;border:1px solid #293b41;border-radius:24px;background:#101719}
+.motion-review h2{margin:0 0 8px;font-size:26px;letter-spacing:-.6px}.motion-review .intro{margin-top:0}
+.review-grid{display:grid;grid-template-columns:minmax(240px,466px) minmax(240px,1fr);gap:40px;align-items:center}
+.puck-frame{margin:12px auto;max-width:390px;width:100%;border-radius:50%;padding:7px;background:linear-gradient(140deg,#66757a,#182226 35%,#26343a 75%,#708088);box-shadow:0 14px 36px #0008}
+#transition-puck{display:block;width:100%;height:auto;border-radius:50%;background:#000;aspect-ratio:1}
+.state-controls{border:0;padding:0;margin:0}.state-controls legend{font-size:14px;color:#92a3a8;margin-bottom:14px}
+.state-buttons{display:grid;grid-template-columns:1fr 1fr;gap:10px}.state-buttons button{border-radius:14px;padding:14px 16px;min-height:52px;text-align:left;background:#162227;color:#c5d6dc}.state-buttons button[aria-pressed="true"]{border-color:#77d7d7;background:#163d42;color:#d6ffff}
+button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offset:4px}.state-buttons button:hover{border-color:#77d7d7}
+#puck-status{min-height:3em;color:#bed0d5;font-size:15px;margin:16px 0 12px}
+.timing-control{display:block;color:#a5b9c0;font-size:14px;margin:12px 0 22px}.timing-control span{display:flex;justify-content:space-between;gap:16px}.timing-control input{width:100%;margin:14px 0 0;accent-color:#77d7d7;cursor:pointer}
+#puck-sequence{font-size:15px;border-radius:12px;min-height:44px;width:100%}.motion-review .note{font-size:14px;margin:26px 0 0;max-width:none;color:#7f979f}
+@media(max-width:760px){.review-grid{grid-template-columns:1fr;gap:20px}.motion-review{padding:22px 18px}.puck-frame{max-width:340px}.review-controls{max-width:390px;width:100%;margin:auto}}
 </style><main>
 <h1>Pebble UI gallery</h1>
 <p><a style="color:#9de3e3" href="snapshots/2026-09-06/index.html">Original design · September 6, 2026</a> · <a style="color:#9de3e3" href="README.md">Gallery maintenance notes</a></p>
-<p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. Ignition startup is implemented in firmware 42. Idle, listening and thinking are implemented in firmware 44; the guarded Talking pulse is added in45. The other startup directions and larger-reply example remain concepts. Examples use shared rendering code; real panel appearance and touch still need device checks.</p>
+<p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. Ignition startup is implemented in firmware 42. Idle, listening and thinking are implemented in firmware 44; the guarded Talking pulse is added in 45. The other startup directions and larger-reply example remain concepts. The interactive puck below explores the next motion design in the browser. Settings, Ignition, update and Talking examples use shared firmware rendering code; real panel appearance and touch still need device checks.</p>
 <button id="motion" aria-pressed="false">Pause animations</button>
+<div class="motion-review" id="states">
+<h2>One orb, connected states</h2>
+<p class="intro">Try a state. The light gathers into one core, then opens into the next. Thinking keeps the complete idle orb and moves faster.</p>
+<div class="review-grid">
+<div class="puck-frame"><canvas id="transition-puck" width="466" height="466" role="img" aria-label="Interactive round display showing startup, idle, listening and thinking transitions">Animated state preview. Use the state buttons to choose a screen.</canvas></div>
+<div class="review-controls">
+<fieldset class="state-controls"><legend>Choose a state</legend><div class="state-buttons">
+<button type="button" data-puck-state="startup" aria-pressed="false">↻ Startup</button>
+<button type="button" data-puck-state="idle" aria-pressed="true">Idle</button>
+<button type="button" data-puck-state="listening" aria-pressed="false">Listening</button>
+<button type="button" data-puck-state="thinking" aria-pressed="false">Thinking</button>
+</div></fieldset>
+<p id="puck-status" aria-live="polite">Idle · slow, complete orbit</p>
+<label class="timing-control" for="puck-duration"><span>Transition pace <output id="puck-duration-value">560 ms</output></span><input id="puck-duration" type="range" min="320" max="900" step="20" value="560"></label>
+<button id="puck-sequence" type="button">Play full sequence</button>
+</div></div>
+<p class="note">Motion proposal · not installed on the device. Startup hands over to Idle after an illustrative two seconds. Pause freezes the preview; state buttons still work with reduced motion. Firmware remains 45. Future device transitions must follow real state changes without delaying recording or audio.</p>
+</div>
+
 <h2 id="startup">Startup · Ignition selected</h2>
 <p>Three power-on directions on true black. Each clip shows an illustrative startup → ready transition. Firmware 42 follows real setup completion, then returns to idle (the new orbital idle in firmware 44). It never holds boot open to finish the effect.</p>
 <section aria-label="Startup concept comparison">
@@ -31,12 +65,6 @@
 <section aria-label="Talking state"><figure><img class="animated" src="talking.gif" alt="A small cyan voice pulse moves inside still orbital artwork, with Speaking below"><img class="static" src="talking-14.png" alt="Speaking state with a central voice pulse"><figcaption>Speaking · small center pulse</figcaption></figure></section>
 <p>The outer artwork stays still. Firmware updates only a 48×48 center patch, at up to eight frames per second, after audio has started and roughly 250 ms of PCM is queued. It pauses motion when audio reserve is low, and disables further motion for the turn if a panel transfer exceeds 6 ms. Speaking replaces the previous label once conditions allow it. Very short or sparsely buffered answers may remain still. The pulse is decorative, not a measured voice level.</p>
 <p>The existing audio worker and startup buffer are unchanged. This bounded partial-display path replaces full-screen animation during live speech; actual latency, audio clarity and power still need device checks. The preview assumes sufficient audio reserve and uses a sample frozen outer frame. <a style="color:#9de3e3" href="snapshots/2026-09-06-states-fw44/index.html">Gallery before the talking-state addition</a>.</p>
-<h2 id="states">Idle, listening, thinking · firmware 44</h2><section aria-label="Animated states">
-<figure><img class="animated" src="idle.gif" alt="Slowly rotating luminous blue and cyan ribbons"><img class="static" src="idle-14.png" alt="Idle orb"><figcaption>Idle · slow orbital motion</figcaption></figure>
-<figure><img class="animated" src="listening.gif" alt="More active ribbons around a moving signal"><img class="static" src="listening-14.png" alt="Listening orb"><figcaption>Listening · active signal</figcaption></figure>
-<figure><img class="animated" src="thinking.gif" alt="Three luminous arcs sweeping around the center"><img class="static" src="thinking-14.png" alt="Thinking orb"><figcaption>Thinking · sweeping arcs</figcaption></figure>
-</section>
-<p>These shared renderers are enabled in firmware 44 while awake. Idle targets a slower 80 ms frame interval; listening and thinking target 40 ms, with rendering inside each budget. Unfinished frames can be abandoned on state changes. During live unmuted playback, full-screen drawing freezes; firmware 45 may animate only the small Talking patch when audio reserve allows. Sleep stays dark with Wi-Fi off. The listening signal is decorative, not a microphone level meter. Actual frame rate, audio latency and battery endurance need device checks.</p>
 <h2>Settings · firmware 41</h2><section aria-label="Settings and reply">
 <figure><img src="settings-0.png" alt="Four circular settings choices: Sound, Display, Sleep, Device"><figcaption>Settings home</figcaption></figure>
 <figure><img src="settings-1.png" alt="Large volume minus and plus controls, with mute below"><figcaption>Sound</figcaption></figure>
@@ -45,10 +73,13 @@
 <figure><img src="settings-3.png" alt="Sleep duration with minus and plus buttons"><figcaption>Sleep</figcaption></figure>
 <figure><img src="settings-4.png" alt="Wi-Fi name and firmware button"><figcaption>Device</figcaption></figure>
 </section>
-<p>Settings implemented and published in firmware 41; appearance approved by James; detailed device checks not yet reported. The orbital examples stay here for future tweaks; the larger reply remains a concept. Sample settings are illustrative, not device readings. Typeface: Atkinson Hyperlegible, under the SIL Open Font License.</p>
+<p>Settings implemented and published in firmware 41; appearance approved by James; detailed device checks not yet reported. Earlier orbital examples remain in the <a style="color:#9de3e3" href="snapshots/2026-09-06-before-transitions/index.html">pre-transition gallery</a>; the larger reply remains a concept. Sample settings are illustrative, not device readings. Typeface: Atkinson Hyperlegible, under the SIL Open Font License.</p>
 </main><script>
 const button=document.getElementById('motion');
-function pause(value){document.body.classList.toggle('paused',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'Play animations':'Pause animations'}
+function pause(value){document.body.classList.toggle('paused',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'Play animations':'Pause animations';window.dispatchEvent(new CustomEvent('gallery-motion',{detail:{paused:value}}))}
+window.setGalleryPaused=pause;
 button.onclick=()=>pause(!document.body.classList.contains('paused'));
-pause(matchMedia('(prefers-reduced-motion: reduce)').matches);
-</script></html>
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+pause(reducedMotion.matches);
+reducedMotion.addEventListener('change',event=>pause(event.matches));
+</script><script src="transition-model.js"></script><script src="transitions.js"></script></html>
