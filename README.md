@@ -12,6 +12,20 @@ Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that fil
 
 **Latency** and **battery life** are both top priorities (small cell). A slow pebble will not get used; a dead one will not either. Short-PWR standby must not leave the glass or Wi-Fi hot. Parent desk / Convex must not invent chatty device polling that keeps the puck awake. Details: `AGENTS.md` **Latency** and **Battery life**.
 
+## Measure live audio delivery
+
+[September 6 investigation results](docs/audio-investigation-2026-09-06.md): three laptop responses began delivering audio in 1.97–3.03 s, with 0–47 ms of modeled supply starvation. These do not establish real puck playback quality; fw 39 hardware testing remains pending.
+
+`scripts/probe-utter-stream.py` sends one supplied **16 kHz mono PCM16 WAV** to the configured backend using `pebble/secrets.h`. It creates a diagnostic History thread. It reports request-to-first-audio-frame time and estimates whether an ideal player starting at the firmware's 3200-byte watermark would run out of audio. It does not change the pebble, firmware version, or sleep behavior. A clean laptop trace does not prove clean ESP32 playback; compare it with fw 39's serial `utter stream` and `utter timing` lines.
+
+```sh
+python3 scripts/probe-utter-stream.py /tmp/question.wav --trace-out /tmp/utter-trace.json
+python3 scripts/probe-utter-stream.py --analyze /tmp/utter-trace.json
+python3 -m unittest discover -s scripts/tests -v
+```
+
+Captures must use new paths outside the repository. Traces contain timing and byte counts, not transcripts or credentials. Add `--audio-out /tmp/utter-response.wav` to save a private response for listening. On a Mac whose Python lacks its default CA bundle, prefix the probe command with `SSL_CERT_FILE=/etc/ssl/cert.pem`; certificate verification stays enabled. Each invocation makes one real request; this is not a device heartbeat. `model_empty_*` estimates delivery starvation without ESP scheduling or DMA, and `hindsight_extra_start_ms` is an observation about that trace, not a proposed startup delay.
+
 ## Stack
 
 | Piece | Choice | Why |
