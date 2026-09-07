@@ -1,5 +1,14 @@
 # grok-pebble
 
+**Firmware 40 — diagnostics without USB:** open **BOOT+PWR → fw** to see the last failed request and the latest audible playback's buffer counters. The error details survive a successful retry and sleep, but clear on restart. Open the pane again after an update check to restore the diagnostic view. This is a diagnostic release, not a network/stutter fix; fw 39's audio worker, startup buffer, cancellation, and Wi-Fi-off sleep are unchanged.
+
+- `last fail`: `wifi`, `config`, `tls` (DNS/TCP/TLS setup), `upload`, `headers`, `http`, or `body-error`.
+- `wifi`, `tls A/B` (first/second attempt), `send`, `head`, and `total`: elapsed milliseconds; **−1** means that stage wasn't attempted. `HTTP 0` means no status was parsed.
+- `last play wait`: longest observed empty software-queue wait before more audio arrived. `q`: queue high-water bytes. `zero`: I2S writes returning zero. These are the **latest playback's** counters, which may be a different attempt from `last fail`; they are not measured speaker/DMA underruns.
+
+After a `net?`, read the `last fail` line and its timing rows. After a first-word pause, read the two `last play`/`q` rows. No extra HTTP, persistent settings, or idle polling is added.
+
+
 **Latest fw 39 test:** earlier short/story replies were clean and the story started fast, but a later retry paused after its first word. Intermittent `net?` failures also remain. The new USB cable exposes the puck, but serial output is silent; restore and verify logging before more test questions. Keep 39 installed while investigating.
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
@@ -58,7 +67,7 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 
 ## After cloning / new machine
 
-**Resuming audio debugging:** firmware **39** is committed (`3c67f0a`) and already published to the existing dev OTA channel. James confirmed **39** is installed and the latest live reply had **no stutter**. Previously, 38 stuttered live while Replay was perfect and BOOT cancel worked. **Repeated/post-sleep testing of 39 remains pending.** Start with the [current agent handoff](AGENTS.md#handoff-2026-09-06) for the tested/rejected builds and next checks; [firmware notes](pebble/README.md) contain architecture and test commands. Pull `main` before continuing. Local `/tmp` tool environments and OTA backups do not follow a Git clone; the private configuration requirements below still apply.
+**Resuming audio debugging:** firmware **40** is built and published to the existing dev OTA channel. It adds retained diagnostics under **BOOT+PWR → fw** and preserves fw 39's audio/sleep implementation. Last confirmed installed/tested version is **39**: several fast, clean replies, intermittent `net?`, and one first-word pause. **40 installation/on-glass checks remain pending.** Start with the [current agent handoff](AGENTS.md#handoff-2026-09-06); [firmware notes](pebble/README.md) contain diagnostic labels and test commands. Local `/tmp` tool environments and private OTA backups do not follow a clone.
 
 A **git clone is not enough**. Two files never ship in the repo. Without them, Convex push / firmware publish / OTA fail, and a real pebble builds with placeholder Wi-Fi and token (pink `usb` face, broken join). Copy them from another trusted machine or from Convex env — **do not invent secrets and do not commit them**.
 

@@ -560,6 +560,22 @@ enum class FwUi : uint8_t {
 static FwUi gFwUi = FwUi::Idle;
 static long gFwRemote = 0;
 
+// fw 40: retained RAM-only diagnostics, read on the firmware settings pane.
+// A successful retry must not erase the failure James is trying to inspect.
+// Stage strings are static literals; no allocation, NVS, or network work.
+struct RequestFailure {
+  const char *stage = nullptr;
+  int wifi = -1, tls1 = -1, tls2 = -1, upload = -1, headers = -1;
+  int http = 0;
+  uint32_t total = 0;
+};
+static RequestFailure gLastRequestFailure;
+struct PlaybackDiagnostic {
+  bool valid = false;
+  uint32_t wait = 0, high = 0, zero = 0;
+};
+static PlaybackDiagnostic gLastPlaybackDiagnostic;
+
 static void showLastReply();
 static void goIdle();
 static void resetSettingsTouch();
@@ -1313,6 +1329,31 @@ static void drawFwPane() {
       break;
   }
   if (st) drawCentered(st, sy, 2, stc);
+
+  if (gFwUi == FwUi::Idle) {
+    // Owner/debug details only. Never paint these during an utter, and leave
+    // the OTA status and Yes/No confirmation layout untouched.
+    const auto &d = gLastRequestFailure;
+    char line[64];
+    const uint16_t ink = gfx->color565(160, 190, 220);
+    snprintf(line, sizeof(line), "last fail: %s", d.stage ? d.stage : "none");
+    drawCentered(line, 284, 2, ink);
+    if (d.stage) {
+      snprintf(line, sizeof(line), "wifi %d tls %d/%d", d.wifi, d.tls1, d.tls2);
+      drawCentered(line, 308, 2, ink);
+      snprintf(line, sizeof(line), "send %d head %d", d.upload, d.headers);
+      drawCentered(line, 332, 2, ink);
+      snprintf(line, sizeof(line), "HTTP %d total %lu ms", d.http, (unsigned long)d.total);
+      drawCentered(line, 356, 2, ink);
+    }
+    const auto &p = gLastPlaybackDiagnostic;
+    if (p.valid) {
+      snprintf(line, sizeof(line), "last play wait %lu ms", (unsigned long)p.wait);
+      drawCentered(line, 388, 2, ink);
+      snprintf(line, sizeof(line), "q %lu zero %lu", (unsigned long)p.high, (unsigned long)p.zero);
+      drawCentered(line, 410, 2, ink);
+    }
+  }
 
   if (gFwUi == FwUi::Newer) {
     fillEvenDisc(kFwNoCx, kFwYesCy, kFwYesR, gfx->color565(16, 36, 70));
@@ -4315,6 +4356,11 @@ static UtterStatus readUtterStream(UtterBody *b) {
       freePendPcm();
     }
     endTurnAudio();
+    // Read worker-owned counters only after join; keep prior audible playback
+    // if this attempt failed before writing PCM. No extra I2S-path work.
+    if (written) {
+      gLastPlaybackDiagnostic = {true, s.maxEmptyWaitMs, highWater, s.zeroWrites};
+    }
     Serial.printf("utter stream pcm %lu/%lu first_frame_ms %lu frame_gap_max_ms %lu queue_high %lu backpressure_ms %lu queue_wait_max_ms %lu i2s_zero %lu\n",
                   (unsigned long)written, (unsigned long)receivedPcm,
                   (unsigned long)firstFrameMs, (unsigned long)maxFrameGapMs,
@@ -4432,16 +4478,21 @@ static bool waitWifiReady(uint32_t ms) {
   return ok;
 }
 
-// Deferred serial-only stage timings. No credentials, transcript, or new HTTP.
+// Deferred serial + settings diagnostics. No credentials, transcript, or HTTP.
 // -1 means a stage was not attempted; 'stage' identifies where a failure left us.
 struct UtterTimings {
   const uint32_t started = millis();
   int wifi = -1, tls1 = -1, tls2 = -1, upload = -1, headers = -1;
+  int http = 0;
   const char *stage = "start";
   ~UtterTimings() {
+    const uint32_t total = millis() - started;
+    if (!gCancelUtter && strcmp(stage, "ok") != 0 && strcmp(stage, "canceled") != 0) {
+      gLastRequestFailure = {stage, wifi, tls1, tls2, upload, headers, http, total};
+    }
     Serial.printf("utter timing stage=%s wifi_ms=%d tls1_ms=%d tls2_ms=%d upload_ms=%d headers_ms=%d total_ms=%lu\n",
                   stage, wifi, tls1, tls2, upload, headers,
-                  (unsigned long)(millis() - started));
+                  (unsigned long)total);
   }
 };
 
@@ -4464,6 +4515,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
   }
 
+  timing.stage = "config";
   const String host = utterHost();
   if (!host.length()) return UtterStatus::Fail;
 
@@ -4568,7 +4620,9 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     const int sp = hdrs.indexOf(' ');
     if (sp > 0) code = hdrs.substring(sp + 1).toInt();
   }
+  timing.http = code;
   if (code != 200) {
+    timing.stage = "http";
     Serial.printf("utter HTTP %d\n", code);
     utterTeardown();
     if (gCancelUtter) return UtterStatus::Canceled;

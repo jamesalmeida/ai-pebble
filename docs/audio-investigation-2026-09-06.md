@@ -5,8 +5,8 @@ laptop requests found mild intermittent delivery starvation, but did not
 reproduce the severe device behavior. Firmware 39 is already published and
 now has its first clean hardware result: James confirmed 39 is installed and
 reported no stutter on his latest live retry. This supports the audio-worker
-approach but does not yet establish repeatability or response speed. No new firmware or backend deployment
-was made for this investigation.
+approach but does not yet establish repeatability or response speed. The initial probes made no firmware/backend changes; the subsequent fw 40
+diagnostic release is described below.
 
 ## USB follow-up
 
@@ -142,3 +142,25 @@ python3 -m unittest discover -s scripts/tests -v
 
 Private local captures: `/tmp/pebble-stream-probe-1.json` through `-3.json`;
 run 1 audio is `/tmp/pebble-stream-probe-1.wav`. These files do not follow a clone.
+
+## Firmware 40: inspect retained diagnostics on the puck
+
+James confirmed the normal screen and buttons after the USB tests. Since both
+application and ROM reads remained silent, fw 40 exposes the existing stage
+measurements on the initial **BOOT+PWR → fw** pane. A successful retry keeps the
+last failure intact; sleep preserves it in RAM, restart clears it. Cancel is
+not stored as a failure. The latest playback's queue wait/high-water/zero-write
+counters are copied after its worker joins, separately from the retained error.
+No new sampling, HTTP, NVS, or live drawing is introduced. Firmware 39's audio
+worker, startup threshold, cancellation/TLS behavior, request timeouts, Replay,
+and sleep behavior are preserved. This release collects evidence; it does not
+claim to fix the request failures or first-word pause.
+
+Fw 40 built successfully and was published to dev `industrious-peacock-158`.
+Manifest HMAC and exact downloaded/local bytes were verified: 1,260,928 bytes,
+SHA256 `d5dde2bfcf897c327bd8d52ebcfba6fedce73843dfeaabbd5f3be546537f0d41`.
+TLS control-flow tests and ASan/UBSan ring-buffer tests passed. Source comparison
+confirmed the audio worker, cancellation, Replay, Wi-Fi readiness/sleep, TLS,
+and ring implementations unchanged. Round-screen text bounds were checked;
+actual on-glass inspection and installation remain pending. The signed previous
+fw 39 image is backed up privately in `/tmp/grok-pebble-ota-40/`.
