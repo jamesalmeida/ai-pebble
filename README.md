@@ -2,6 +2,8 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
+**Firmware 45 — talking pulse (published for device testing):** a small cyan pulse and Speaking label appear during live replies when audio has started and the buffer has spare data. [Talking example](docs/ui-preview/index.html#talking). The outer artwork stays still; motion pauses when audio reserve is low. No extra startup buffering, full-screen live redraw or PCM-worker graphics. This approach limits display work, but audio quality, response speed and battery impact still need device checks against 44.
+
 **Firmware 44 — idle, listening and thinking (published):** the [orbital designs from the gallery](docs/ui-preview/index.html#states) now run on the device: slow cyan/blue ribbons on idle, active motion while listening, and sweeping arcs while thinking. Idle refreshes less often to limit awake work; unfinished frames stop on state changes. Live unmuted playback still freezes the display, and cold Wi-Fi-off sleep is preserved. The debug timer sits above the artwork. Actual smoothness, audio latency and battery life still need device checks; the larger reply design remains for later.
 
 **Firmware 43 — update screen (published):** the OTA 0–100% screen now matches Settings: black background, smooth text and a cyan progress ring, with matching Checking, Restarting and interruption states. [See all update examples](docs/ui-preview/index.html#update) in the permanent gallery. Startup frame pacing also accounts for drawing time to remove an avoidable delay; device smoothness is still to be checked. Installation of 43 from 42 uses the old screen; the new screen is used by 43 for subsequent updates.

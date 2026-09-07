@@ -6,6 +6,8 @@
 #include "ui_draw.h"
 #include "ui_startup.h"
 #include "ui_update.h"
+#include "ui_talking.h"
+#include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include <math.h>
@@ -256,7 +258,7 @@ static void stopRttClock();
 static void pollLatencyReport();
 static void applyMetaTid(const String &json, bool rttOn);
 
-enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup };
+enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup, Talking };
 static volatile OrbMode gOrb = OrbMode::Off;
 static TaskHandle_t gOrbTask = nullptr;
 
@@ -290,13 +292,17 @@ static void drawStartupFrame(uint32_t ms) {
   present();
 }
 
+static void drawTalkingFrame(uint32_t ms);
+
 static void orbTask(void *) {
   const uint32_t t0 = millis();
   while (gOrb != OrbMode::Off) {
     const uint32_t frameStart = millis();
     const uint32_t dt = frameStart - t0;
     const OrbMode mode = gOrb;
-    if (mode == OrbMode::Startup) {
+    if (mode == OrbMode::Talking) {
+      drawTalkingFrame(dt);
+    } else if (mode == OrbMode::Startup) {
       drawStartupFrame(dt);
     } else if (mode == OrbMode::Listening) {
       drawListeningFrame(dt);
@@ -308,7 +314,7 @@ static void orbTask(void *) {
     // Slow idle motion needs fewer updates. Active states keep a 40 ms budget,
     // with rendering included and no catch-up bursts after a slow frame.
     // A canceled frame yields once, then picks up the latest mode immediately.
-    const uint32_t budgetMs = mode == OrbMode::Idle ? 80 : 40;
+    const uint32_t budgetMs = mode == OrbMode::Talking ? 125 : mode == OrbMode::Idle ? 80 : 40;
     const uint32_t elapsed = millis() - frameStart;
     const uint32_t pauseMs = gOrb != mode ? 1 : (elapsed < budgetMs ? budgetMs - elapsed : 1);
     const TickType_t ticks = pdMS_TO_TICKS(pauseMs);
@@ -3907,14 +3913,18 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
 }
 
 // fw 39: loop owns TLS/framing/Replay storage; one worker owns live I2S.
-// No live UI worker or touch polling. The unmuted screen stays frozen.
+// fw45: existing orb task may send small internal-RAM Talking patches after
+// first audio with spare queued PCM. Full canvas/karaoke and touch stay frozen.
 // Join before freeing memory, committing Replay, or returning to sleep.
 static const uint32_t kStreamQueueBytes = 64 * 1024;
 // Installed Arduino I2S defaults: 6 descriptors * 240 samples / 16 kHz =
 // 90 ms. Allow that DMA tail to finish before releasing playback ownership.
 static const uint32_t kStreamDmaTailMs = 100;
 
+static uint32_t gTalkNextId = 0;
+
 struct StreamSession {
+  const uint32_t viewId = ++gTalkNextId;
   const bool muted;
   uint8_t *const storage;
   PcmRing<kStreamQueueBytes> queue;
@@ -3947,6 +3957,80 @@ struct StreamSession {
     free(storage);
   }
 };
+
+// Never touches the PSRAM canvas. Single core0 owner; ordinary .bss stays in
+// internal DRAM. Native rotation keeps panel MADCTL unchanged (always0).
+static uint16_t gTalkingPixels[64 * 64];
+static SessionView<StreamSession> gTalkingView;
+static std::atomic<uint32_t> gTalkingSeenId{0};
+static bool gTalkingCaption = false, gTalkingDisabled = false;
+static std::atomic<uint32_t> gTalkingFrames{0}, gTalkingMaxUs{0};
+
+struct TalkingSnapshot { uint32_t id=0; bool ready=false; };
+static TalkingSnapshot talkingSnapshot() {
+  TalkingSnapshot snap;
+  gTalkingView.read([&](const StreamSession &s) {
+    snap.id=s.viewId;
+    snap.ready=pebble_talking::allowed(s.pcmWritten.load(),s.queue.observedAvailable(),
+        s.muted || s.abort.load() || s.failed.load() || s.audioDone.load());
+  });
+  return snap; // no session reference escapes the reader lease
+}
+
+static bool talkingReady(uint32_t id) {
+  if (gOrb != OrbMode::Talking || gCancelUtter || gStopPlay) return false;
+  const auto snap=talkingSnapshot();
+  return snap.id==id && snap.ready;
+}
+
+static bool presentTalkingPatch(pebble_talking::Patch &patch,uint32_t id) {
+  if (!talkingReady(id)) return false;
+  const uint32_t started=micros();
+  // Mutable bitmap overload uses the driver's bulk transfer path, not one
+  // SPI transaction per pixel. Every region/origin/extent is even.
+  panel->draw16bitRGBBitmap(patch.nx,patch.ny,patch.pixels,patch.nw,patch.nh);
+  const uint32_t us=micros()-started;
+  if (us>gTalkingMaxUs.load()) gTalkingMaxUs.store(us);
+  if (us>6000) gTalkingDisabled=true; // fail closed for the rest of this turn
+  return !gTalkingDisabled;
+}
+
+static void drawTalkingFrame(uint32_t ms) {
+  const auto snap=talkingSnapshot();
+  if (!snap.id) return;
+  if (snap.id!=gTalkingSeenId) {
+    gTalkingSeenId=snap.id;
+    gTalkingCaption=false;
+    gTalkingDisabled=false;
+    gTalkingFrames=0;
+    gTalkingMaxUs=0;
+  }
+  if (!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return;
+  if (!gTalkingCaption) {
+    // Erase either prior state's footer and write Speaking. At most four
+    // 8KiB strips, once per turn, rechecking audio reserve before each.
+    for (int row=0;row<64;row+=pebble_talking::stripHeight) {
+      pebble_talking::Patch patch(gTalkingPixels,pebble_talking::captionX,
+          pebble_talking::captionY+row,pebble_talking::captionWidth,
+          pebble_talking::stripHeight,gRot);
+      patch.fillScreen(ui::black);
+      pebble_talking::caption(patch);
+      if (!presentTalkingPatch(patch,snap.id)) return;
+    }
+    gTalkingCaption=true;
+  }
+  pebble_talking::Patch patch(gTalkingPixels,pebble_talking::coreX,
+      pebble_talking::coreY,pebble_talking::coreSize,pebble_talking::coreSize,gRot);
+  pebble_talking::core(patch,ms);
+  if (presentTalkingPatch(patch,snap.id)) gTalkingFrames.fetch_add(1);
+}
+
+static void detachTalkingView() {
+  gTalkingView.clear();
+  // Wait only for a tiny atomic snapshot, never for a display transfer. This
+  // runs after audio join; no retained StreamSession pointer can outlive it.
+  while (gTalkingView.busy()) delay(1);
+}
 
 static void streamPcmTask(void *arg) {
   auto &s = *(StreamSession *)arg;
@@ -4031,11 +4115,15 @@ static UtterStatus readUtterStream(UtterBody *b) {
   gTurnLive = true;
   gStopPlay = false;
   gAudioPlaying = !s.muted;
-  if (!s.muted) gOrb = OrbMode::Off;
+  if (!s.muted) {
+    gTalkingView.publish(&s);
+    gOrb = OrbMode::Talking;
+  }
   b->audioFailed = &s.failed;
 
   auto finish = [&](UtterStatus result) {
     s.join(result != UtterStatus::Ok);
+    if (!s.muted) detachTalkingView();
     b->audioFailed = nullptr;
     if (gCancelUtter) result = UtterStatus::Canceled;
     else if (s.failed.load()) result = UtterStatus::Fail;
@@ -4354,9 +4442,16 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   if (stream) {
     Serial.println("utter stream");
     gHoldStreamDisplay = !gMute;
-    if (gHoldStreamDisplay) gOrb = OrbMode::Off;
+    if (gHoldStreamDisplay) gOrb = OrbMode::Talking;
+    const uint32_t talkIdBefore = gTalkNextId;
     st = readUtterStream(&body);
-    if (gHoldStreamDisplay) stopOrb();
+    if (gHoldStreamDisplay) {
+      stopOrb();
+      const bool seen = gTalkNextId != talkIdBefore && gTalkingSeenId.load() == gTalkNextId;
+      Serial.printf("talk frames %lu patch_max_us %lu\n",
+          (unsigned long)(seen ? gTalkingFrames.load() : 0),
+          (unsigned long)(seen ? gTalkingMaxUs.load() : 0));
+    }
     gHoldStreamDisplay = false;
   } else {
     Serial.println("utter wav");

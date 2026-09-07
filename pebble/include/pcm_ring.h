@@ -54,6 +54,16 @@ public:
     return std::min(size_t(w - r), size_t(Capacity));
   }
 
+  // Third-party display observer: read written FIRST, then consumed. Concurrent
+  // consumption may overtake this older write mark: that means zero reserve,
+  // never a wrapped value misread as a full queue. Existing SPSC paths unchanged.
+  size_t observedAvailable() const {
+    const uint32_t w = written_.load(std::memory_order_acquire);
+    const uint32_t r = read_.load(std::memory_order_acquire);
+    const uint32_t n = w - r;
+    return n <= Capacity ? size_t(n) : 0;
+  }
+
   // Producer only, after its final write. Consumer must re-check available
   // AFTER observing finish, rather than trusting an earlier empty read.
   void finish() { finished_.store(true, std::memory_order_release); }

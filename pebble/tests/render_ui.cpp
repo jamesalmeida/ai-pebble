@@ -5,6 +5,7 @@
 #include <vector>
 #include "ui_draw.h"
 #include "ui_update.h"
+#include "ui_talking.h"
 #include "ui_startup_concepts.h"
 struct Canvas {
   std::vector<uint16_t> pixels = std::vector<uint16_t>(466*466);
@@ -34,6 +35,10 @@ int main(int argc,char **argv) {
     ui::idle(c,frame*80); c.save(dir+"/idle-"+std::to_string(frame)+".ppm");
     ui::listening(c,frame*80); c.save(dir+"/listening-"+std::to_string(frame)+".ppm");
     ui::thinking(c,frame*80); c.save(dir+"/thinking-"+std::to_string(frame)+".ppm");
+    ui::thinking(c,1120); // The previously displayed artwork stays still.
+    pebble_talking::caption(c);
+    pebble_talking::core(c,frame*125);
+    c.save(dir+"/talking-"+std::to_string(frame)+".ppm");
     const bool ready=frame*80>=1280; // Demonstration only, not a boot deadline.
     startup_concepts::ignition(c,frame*80,ready); c.save(dir+"/startup-ignition-"+std::to_string(frame)+".ppm");
     startup_concepts::halo(c,frame*80,ready); c.save(dir+"/startup-halo-"+std::to_string(frame)+".ppm");

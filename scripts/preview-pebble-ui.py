@@ -34,6 +34,7 @@ def main():
         update_panels = ("0", "42", "100", "checking", "restarting", "failed")
         for stage in update_panels:
             Image.open(temp / f"update-{stage}.ppm").save(OUT / f"update-{stage}.png")
+        Image.open(temp / "talking-14.ppm").save(OUT / "talking-14.png")
         startup_sheet = Image.new("RGB", (1518, 550), (18, 22, 26))
         startup_draw = ImageDraw.Draw(startup_sheet)
         for i, concept in enumerate(("ignition", "halo", "constellation")):
@@ -45,9 +46,9 @@ def main():
                     startup_sheet.paste(image, (x, 50))
                     startup_draw.text((x+233, 12), f"{chr(65+i)} · {concept.upper()}", fill=(157,177,185), font=font, anchor="mt")
         startup_sheet.save(OUT / "startup-overview.png")
-        for state in ("idle", "listening", "thinking", "startup-ignition", "startup-halo", "startup-constellation"):
+        for state in ("idle", "listening", "thinking", "talking", "startup-ignition", "startup-halo", "startup-constellation"):
             frames = [Image.open(temp / f"{state}-{i}.ppm").resize((360, 360), Image.Resampling.LANCZOS) for i in range(60)]
-            frames[0].save(OUT / f"{state}.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
+            frames[0].save(OUT / f"{state}.gif", save_all=True, append_images=frames[1:], duration=125 if state=="talking" else 80, loop=0)
     print(f"Preview: {OUT / 'index.html'}")
 
 

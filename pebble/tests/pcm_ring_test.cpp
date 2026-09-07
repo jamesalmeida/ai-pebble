@@ -12,10 +12,13 @@ static void wrapAndBackpressure() {
   const uint8_t a[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
   PcmRing<8> q(storage);
   assert(q.read(out, sizeof(out)) == 0);
+  assert(q.observedAvailable() == 0);
   assert(!q.drained()); // temporary starvation is not END
   assert(q.write(a, sizeof(a)) == 8);
+  assert(q.observedAvailable() == 8);
   assert(q.write(a + 8, 4) == 0); // full: do not overwrite unread samples
   assert(q.read(out, 6) == 6);
+  assert(q.observedAvailable() == 2);
   assert(q.write(a + 8, 4) == 4); // wraps the allocation boundary
   q.finish();
   assert(q.finished() && !q.drained());
@@ -65,8 +68,15 @@ static void concurrentStream() {
       if ((heard & 4095) < 512) std::this_thread::yield();
     }
   });
+  std::atomic<bool> stopObserver{false};
+  std::thread observer([&] {
+    while (!stopObserver.load()) assert(q.observedAvailable() <= 65536);
+  });
   producer.join();
   consumer.join();
+  stopObserver=true;
+  observer.join();
+  assert(q.observedAvailable() == 0);
   assert(heard == total);
   assert(output == input); // no dropped, duplicated, reordered, or stale PCM
 }
