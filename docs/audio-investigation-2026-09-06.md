@@ -164,3 +164,13 @@ confirmed the audio worker, cancellation, Replay, Wi-Fi readiness/sleep, TLS,
 and ring implementations unchanged. Round-screen text bounds were checked;
 actual on-glass inspection and installation remain pending. The signed previous
 fw 39 image is backed up privately in `/tmp/grok-pebble-ota-40/`.
+
+## Latest follow-up after fw 40 release
+
+James reports three questions with no issues. This is encouraging repeated
+success, but fw 40 only added diagnostics, so it does not establish a causal
+fix. The reply followed the fw40 installation instructions; the version was
+not independently read over USB or explicitly repeated in this feedback.
+No failure-stage readings were provided. Keep 40 unchanged and check behavior
+after sleep and on a longer story. Battery endurance and longer-term
+reliability remain unmeasured.

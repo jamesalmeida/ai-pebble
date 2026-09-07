@@ -1,5 +1,7 @@
 # grok-pebble
 
+**Latest follow-up:** James reports three questions with no issues after the fw 40 release. Keep this build unchanged while checking post-sleep and longer replies; the underlying cause remains unconfirmed.
+
 **Firmware 40 — diagnostics without USB:** open **BOOT+PWR → fw** to see the last failed request and the latest audible playback's buffer counters. The error details survive a successful retry and sleep, but clear on restart. Open the pane again after an update check to restore the diagnostic view. This is a diagnostic release, not a network/stutter fix; fw 39's audio worker, startup buffer, cancellation, and Wi-Fi-off sleep are unchanged.
 
 - `last fail`: `wifi`, `config`, `tls` (DNS/TCP/TLS setup), `upload`, `headers`, `http`, or `body-error`.
