@@ -45,7 +45,7 @@ template<class Canvas> void ignition(Canvas &c,uint32_t ms,bool ready) {
   const int r=4+arrival*24/1024+(ready?ui::sine(phase)/512:0);
   glow(c,232,206,r,ui::accent);
   ui::disc(c,226,200,8+arrival/160,ui::ink);
-  caption(c,ready);
+  ui::center(c,ready?"Hold to talk":"Starting up",352,ui::label,ui::muted);
 }
 // B: a single ring assembles around the wordmark. No fake percent/progress bar.
 template<class Canvas> void halo(Canvas &c,uint32_t ms,bool ready) {

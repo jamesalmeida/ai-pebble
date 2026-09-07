@@ -9,7 +9,7 @@ This is permanent product documentation, not a temporary mockup. James requested
 | Examples | Status |
 | --- | --- |
 | Settings home, Sound, Display, Sleep, Device | Implemented/published in firmware 41; appearance approved by James; detailed device checks not reported |
-| Startup A: Ignition / B: Halo / C: Constellation | Gallery-only power-on → ready concepts; awaiting review; no firmware change |
+| Startup A: Ignition / B: Halo / C: Constellation | Ignition preferred by James, revised without the working wordmark; alternatives retained; gallery-only |
 | Idle, listening, thinking orbital animations | Future concepts; not enabled in firmware 41 |
 | Larger left-aligned reply | Future concept; firmware 41 keeps the working reply UI |
 
@@ -30,3 +30,5 @@ The gallery uses sample values, not live device state. The settings renderer is 
 [Compare the three startup concepts](index.html#startup). The current firmware displays “wifi” and then the attempted network name in `connectWifi()` before audio/touch initialization and the existing boot OTA check. These examples explore replacing that visual sequence, not changing connection behavior. The gallery models readiness after 1.28 seconds solely to show the transition; actual readiness must come from device state, with no minimum splash duration or fake progress. Connection failures must not display Ready.
 
 Startup drawing code is isolated in `pebble/tests/ui_startup_concepts.h`, included only by the host renderer. The generator preserves existing screenshots and dated snapshots, adding three GIFs, startup/ready stills and `startup-overview.png`. Firmware stays 41 until James reviews a direction.
+
+**Latest revision:** James prefers Ignition and requested removal of “pebble” because it is only a working title. Ignition now shows the core and Starting up / Hold to talk only. [Original startup examples](snapshots/2026-09-06-startup-v1/index.html) remain archived; firmware is still 41.
