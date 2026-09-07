@@ -1,5 +1,7 @@
 # grok-pebble
 
+**Latest fw 39 test:** a short reply worked perfectly and a story retry started fast without stuttering. Two attempts returned `net?`, including the first after wake. Playback is encouraging; connection reliability remains under investigation. Keep 39 installed while collecting the failed-turn serial timing.
+
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
 **Firmware 39 — live audio feeding:** network reception now continues while a dedicated task feeds the speaker from a 64 KiB buffer. Playback still starts at ~100 ms buffered; it does not wait for that buffer to fill. The screen stays frozen until the full answer is ready, and there is no live display worker. This targets the remaining live stutter in fw 38 (Replay was perfect; BOOT cancel worked well). The working cancel fixes and battery-saving sleep are preserved. Install: **BOOT+PWR → fw → Check for updates → Yes**. Compare several live answers with Replay, including after sleep, and test BOOT cancel. James confirmed firmware 39 is installed and his latest live reply had no stutter. Repeated testing, including after sleep, remains pending.

@@ -8,6 +8,40 @@ reported no stutter on his latest live retry. This supports the audio-worker
 approach but does not yet establish repeatability or response speed. No new firmware or backend deployment
 was made for this investigation.
 
+## Subsequent hardware sequence
+
+James confirmed this four-question sequence on installed fw 39:
+
+| Attempt | Result |
+| --- | --- |
+| First question after waking | Quick red `net?` |
+| Second, short question | Worked perfectly |
+| Third, story question | `net?` |
+| Fourth, story retry | Fast start, no stuttering |
+
+Successful live playback now has encouraging repeated feedback. Intermittent
+request failures remain unresolved. Another sleep was not reported before the
+third attempt, so the evidence does not support treating every failure as
+post-wake Wi-Fi association. The question's story content does not establish
+that response length caused a transport failure.
+
+`net?` is the shared fallback for Wi-Fi readiness, DNS/TCP/TLS setup, upload,
+HTTP status (except 413/502), and body-read failures. Firmware 39 already emits
+`utter timing stage=wifi|tls|upload|headers|body-error|ok` with stage durations.
+Capture those lines and adjacent `wifi ready`, `utter HTTP`, or TLS errors
+from a failed attempt and its successful retry. No USB device port is currently
+available on the Mac; a USB connection has been requested.
+
+The code audit found a candidate worth checking against the failure stage:
+`setIoTimeout(400)` sets the TLS send stall budget, and a timed-out write closes
+the connection in [Arduino 3.3.11's secure client](https://github.com/espressif/arduino-esp32/blob/3.3.11/libraries/NetworkClientSecure/src/NetworkClientSecure.cpp#L208)
+using the [TLS send loop](https://github.com/espressif/arduino-esp32/blob/3.3.11/libraries/NetworkClientSecure/src/ssl_client.cpp#L397).
+This could explain a quick **upload-stage** failure; it is not a diagnosis
+without a failed-turn log. Preserve cancel responsiveness when addressing any
+confirmed timeout. Do not retry a potentially accepted HTTP request without
+handling duplicate-turn risk. Keep the smooth audio worker and cold sleep
+unchanged while narrowing the failure.
+
 ## Evidence
 
 The existing hardware reports are: fw 36 briefly sounded much better; fw 37
