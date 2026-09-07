@@ -84,26 +84,28 @@
     ctx.restore();
     const arrival = smooth(model.age / 1.2);
     const coreRadius = 6 + (model.current === "startup" ? 22 * arrival : 1) * reveal;
-    glow(233, 233, coreRadius + 20, 0.42);
+    glow(233, 233, coreRadius + 20, 0.42 * (1 - model.activity * 0.65));
+    ctx.save(); ctx.globalAlpha = 1 - model.activity;
     disc(233, 233, coreRadius, accent); disc(232, 232, Math.max(3, coreRadius * 0.42), ink);
+    ctx.restore();
     if (model.activity > 0.001) {
       ctx.save(); ctx.globalAlpha = reveal * model.activity;
       ctx.translate(233, 233); ctx.scale(model.scale, model.scale);
-      // Active inner ribbons fade in/out without changing the outer orbit.
-      // Decorative listening/talking activity, not measured audio amplitude.
-      for (let band = 0; band < 3; band++) {
-        const phase = model.time * 2.4 + band * Math.PI / 3;
+      // A compact voice-like waveform field, decorative rather than a meter.
+      // The outer orbit is untouched; only these traces fade between states.
+      for (let trace = 0; trace < 3; trace++) {
+        const phase = model.time * 5 + trace * 1.4;
         ctx.beginPath();
-        for (let i = 0; i < 96; i++) {
-          const a = i * Math.PI * 2 / 96;
-          const r = 28 + Math.sin(a * 3 + phase * 1.7) * 7;
-          const x = Math.cos(a) * r, y = Math.sin(a) * r * 0.55;
-          const px = x * Math.cos(phase) - y * Math.sin(phase);
-          const py = x * Math.sin(phase) + y * Math.cos(phase);
-          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        for (let i = 0; i <= 112; i++) {
+          const u = i / 112, x = (u - 0.5) * 112;
+          const envelope = Math.pow(Math.sin(u * Math.PI), 1.4);
+          const energy = 0.7 + 0.3 * Math.sin(model.time * 2.3 + trace);
+          const y = Math.sin(u * Math.PI * 6 - phase) * envelope * (trace === 1 ? 25 : 19) * energy;
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
-        ctx.closePath(); ctx.strokeStyle = band === 1 ? ink : accent;
-        ctx.lineWidth = 2; ctx.stroke();
+        ctx.strokeStyle = trace === 1 ? ink : trace === 0 ? accent : "#779cf5";
+        ctx.lineWidth = trace === 1 ? 2.5 : 1.8;
+        ctx.lineCap = "round"; ctx.stroke();
       }
       ctx.restore();
     }
@@ -118,7 +120,7 @@
     ctx.font = '18px "Atkinson Preview", sans-serif'; ctx.fillText("Release to send", 233, 426);
     ctx.restore(); ctx.restore();
     controls.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.puckState === model.target)));
-    const descriptions = { startup: "Startup → Idle automatically", idle: "Idle · slow, complete orbit", listening: "Listening · slower orbit, active center ribbons", thinking: "Thinking · faster orbit, quiet center", talking: "Talking · slower orbit, center ribbons return" };
+    const descriptions = { startup: "Startup → Idle automatically", idle: "Idle · slow, complete orbit", listening: "Listening · slower orbit, active center waveforms", thinking: "Thinking · faster orbit, quiet center", talking: "Talking · slower orbit, center waveforms return" };
     const text = model.stage === "rest" ? descriptions[model.current] : `Transitioning to ${model.target}`;
     if (text !== lastStatus) { status.textContent = text; lastStatus = text; }
   }
