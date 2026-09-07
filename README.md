@@ -1,6 +1,6 @@
 # grok-pebble
 
-**Latest fw 39 test:** a short reply worked perfectly and a story retry started fast without stuttering. Two attempts returned `net?`, including the first after wake. Playback is encouraging; connection reliability remains under investigation. Keep 39 installed while collecting the failed-turn serial timing.
+**Latest fw 39 test:** earlier short/story replies were clean and the story started fast, but a later retry paused after its first word. Intermittent `net?` failures also remain. The new USB cable exposes the puck, but serial output is silent; restore and verify logging before more test questions. Keep 39 installed while investigating.
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 

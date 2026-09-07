@@ -8,6 +8,22 @@ reported no stutter on his latest live retry. This supports the audio-worker
 approach but does not yet establish repeatability or response speed. No new firmware or backend deployment
 was made for this investigation.
 
+## USB follow-up
+
+A new direct USB cable exposed the correct puck as `/dev/cu.usbmodem2101`
+(VID:PID 303a:1001, serial matching the repository hardware record). The user
+set idle to 15 minutes for capture. Unfortunately, the reader received zero
+bytes: neither VER nor two test questions produced logs. DTR/RTS false,
+DTR true with RTS false, and one normal USB reset attempt did not restore
+output. The reset itself was not confirmed from device logs.
+
+The user reported the first question failed with `net?`; the retry answered
+but paused after its first word before continuing normally. This means fw 39
+is **not consistently gap-free**, despite earlier clean short/story results.
+Neither that pause nor the network error has a measured device-side cause yet.
+A full PWR off/on has been requested; verify a boot/VER line before asking for
+more test questions. No firmware or backend changes were made.
+
 ## Subsequent hardware sequence
 
 James confirmed this four-question sequence on installed fw 39:
