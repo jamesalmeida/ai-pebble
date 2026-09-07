@@ -174,3 +174,11 @@ not independently read over USB or explicitly repeated in this feedback.
 No failure-stage readings were provided. Keep 40 unchanged and check behavior
 after sleep and on a longer story. Battery endurance and longer-term
 reliability remain unmeasured.
+
+James subsequently confirmed that the requested post-sleep question and longer
+story also worked without problems. These checks now have positive user
+feedback. Keep fw 40 as the working baseline; do not add speculative fixes.
+Battery endurance and longer-term reliability are still unmeasured. The last
+reported idle setting was 15 minutes for testing; returning to the normal
+5-minute preset was suggested for everyday use, but no setting change has been
+confirmed or performed by the agent.
