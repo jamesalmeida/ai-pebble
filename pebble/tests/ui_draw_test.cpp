@@ -1,0 +1,79 @@
+#include <algorithm>
+#include <cassert>
+#include <iostream>
+#include <vector>
+#include "ui_draw.h"
+namespace ui=pebble_ui;
+static int checkpoints=0;
+static bool stopDuringFrame() { return ++checkpoints<5; }
+struct Canvas {
+  std::vector<uint16_t> pixels=std::vector<uint16_t>(466*466);
+  void fillScreen(uint16_t c) { std::fill(pixels.begin(),pixels.end(),c); }
+  void drawFastHLine(int x,int y,int w,uint16_t c) {
+    assert(w>=0);
+    for(int i=x;i<x+w;++i) {
+      assert(i>=0 && i<466 && y>=0 && y<466);
+      pixels[y*466+i]=c;
+    }
+  }
+  void fillRect(int x,int y,int w,int h,uint16_t c) {
+    assert(!(x&1) && !(y&1) && !(w&1) && !(h&1));
+    for(int row=y;row<y+h;++row) drawFastHLine(x,row,w,c);
+  }
+  void roundSafe() const {
+    for(int y=0;y<466;++y) for(int x=0;x<466;++x)
+      if(pixels[y*466+x]) assert((x-233)*(x-233)+(y-233)*(y-233)<=233*233);
+  }
+};
+int main() {
+  // Navigation areas and adjustments must not overlap with Back or one another.
+  for(int y=0;y<466;++y) for(int x=0;x<466;++x) {
+    const bool back=ui::hit(x,y,ui::backX,ui::backY,ui::backR+6);
+    if(back) assert(ui::homeTarget(x,y)==-1 && ui::stepTarget(x,y,212)==0 && !ui::valueTarget(x,y));
+    if(ui::stepTarget(x,y,212)) assert(!ui::valueTarget(x,y));
+  }
+  assert(ui::homeTarget(154,174)==0 && ui::homeTarget(310,174)==1);
+  assert(ui::homeTarget(154,312)==2 && ui::homeTarget(310,312)==3);
+  assert(ui::homeTarget(232,242)==-1);
+  assert(ui::stepTarget(128,212,212)==-1 && ui::stepTarget(336,212,212)==1);
+  assert(ui::stepTarget(232,212,212)==0);
+  assert(ui::stepTarget(128,242,242)==-1 && ui::stepTarget(336,242,242)==1);
+  assert(ui::valueTarget(232,344));
+
+  Canvas c;
+  // A new utter can stop geometry work early; no unfinished frame is presented.
+  assert(!ui::idle(c,100,stopDuringFrame));
+  checkpoints=0;assert(!ui::listening(c,100,stopDuringFrame));
+  checkpoints=0;assert(!ui::thinking(c,100,stopDuringFrame));
+  for(unsigned ms=0;ms<10000;ms+=40) {
+    ui::idle(c,ms); c.roundSafe();
+    ui::listening(c,ms); c.roundSafe();
+    ui::thinking(c,ms); c.roundSafe();
+  }
+  // Long SSIDs, charging label, Auto, and every stepped value stay on the glass.
+  for(const char *level:{"0%","10%","100%"}) for(const char *idle:{"off","30s","1m","2m","5m","10m","15m"}) {
+    const ui::SettingsValues v{level,level,idle,"auto","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW","41",true,true,true,true,true,true,true};
+    for(auto page:{ui::SettingsPage::Home,ui::SettingsPage::Sound,ui::SettingsPage::Display,ui::SettingsPage::Sleep,ui::SettingsPage::Device}) {
+      ui::settings(c,page,v);ui::batteryHeader(c,100,true,"100% chg");c.roundSafe();
+    }
+  }
+  for(int transport=0;transport<=2;++transport) {
+    c.fillScreen(0);
+    for(int line=0;line<ui::replyVisible;++line)
+      ui::text(c,"A clear, readable answer.",ui::replyLeft,ui::replyTop+line*ui::replyLineH,ui::body);
+    ui::replyChrome(c,true,true,transport);c.roundSafe();
+  }
+  // Unsupported Unicode is one glyph; incomplete UTF-8 never reads past NUL.
+  assert(ui::width("\xF0\x9F\x98\x80")==ui::width("?"));
+  assert(ui::width("\xE2")==ui::width("?"));
+  assert(ui::width("\xF0\x9F")==ui::width("?"));
+  const char *s="caf\xC3\xA9";
+  assert(ui::width(s)>0);
+  for(const char *sample:{s,"\xE2","\xF0\x9F","\x80","\xC0\xAF","\xED\xA0\x80","\xF4\x90\x80\x80"}) {
+    c.fillScreen(0);ui::text(c,sample,180,200);c.roundSafe();
+  }
+  c.fillScreen(0);
+  ui::fit(c,"\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9",80,180,40);
+  c.roundSafe();
+  std::cout << "UI: round bounds, animation frames, text, UTF-8 and touch targets passed\n";
+}

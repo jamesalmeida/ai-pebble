@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Render actual firmware UI helpers on the host. Requires C++17 and Pillow."""
+from pathlib import Path
+import subprocess
+import tempfile
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "docs/ui-preview"
+
+
+def main():
+    OUT.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pebble-ui-") as temp:
+        temp = Path(temp)
+        binary = temp / "render"
+        subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+                        f"-I{ROOT / 'pebble/include'}", str(ROOT / "pebble/tests/render_ui.cpp"),
+                        "-o", str(binary)], check=True)
+        subprocess.run([str(binary), str(temp)], check=True)
+        panels = [("IDLE · CONCEPT", "idle-14"), ("LISTENING · CONCEPT", "listening-14"), ("THINKING · CONCEPT", "thinking-14"),
+                  ("SETTINGS HOME", "settings-0"), ("SOUND", "settings-1"), ("REPLY · CONCEPT", "reply"),
+                  ("DISPLAY", "settings-2"), ("SLEEP", "settings-3"), ("DEVICE", "settings-4")]
+        sheet = Image.new("RGB", (1518, 1630), (18, 22, 26))
+        draw = ImageDraw.Draw(sheet)
+        font = ImageFont.truetype(str(ROOT / "pebble/assets/fonts/AtkinsonHyperlegible-Regular.ttf"), 26)
+        for i, (name, filename) in enumerate(panels):
+            image = Image.open(temp / f"{filename}.ppm")
+            x, y = 20 + i % 3 * 502, 50 + i // 3 * 540
+            sheet.paste(image, (x, y))
+            draw.text((x+233, y-38), name, fill=(157, 177, 185), font=font, anchor="mt")
+            image.save(OUT / f"{filename}.png")
+        sheet.save(OUT / "overview.png")
+        for state in ("idle", "listening", "thinking"):
+            frames = [Image.open(temp / f"{state}-{i}.ppm").resize((360, 360), Image.Resampling.LANCZOS) for i in range(60)]
+            frames[0].save(OUT / f"{state}.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    print(f"Preview: {OUT / 'index.html'}")
+
+
+if __name__ == "__main__":
+    main()

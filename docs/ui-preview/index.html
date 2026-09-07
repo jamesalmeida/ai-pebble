@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pebble · UI gallery</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#12161a;color:#e8efef;font:17px/1.5 system-ui,sans-serif}main{max-width:1200px;margin:auto;padding:36px 24px 70px}h1{font-size:32px;letter-spacing:-1px;margin-bottom:8px}p{color:#93a8af;max-width:760px}section{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin:32px 0}figure{margin:0;text-align:center}img{width:100%;max-width:360px;border-radius:50%;display:block;margin:auto}figcaption{padding:12px}button{border:1px solid #34484e;border-radius:28px;background:#1b292d;color:#9de3e3;padding:12px 20px;font:inherit;cursor:pointer}.static{display:none}body.paused .animated{display:none}body.paused .static{display:block}@media(max-width:720px){section{grid-template-columns:repeat(2,1fr)}}@media(max-width:440px){section{grid-template-columns:1fr}}
+</style><main>
+<h1>Pebble UI gallery</h1>
+<p><a style="color:#9de3e3" href="snapshots/2026-09-06/index.html">Original design · September 6, 2026</a> · <a style="color:#9de3e3" href="README.md">Gallery maintenance notes</a></p>
+<p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. The animations and larger reply below are future concepts. Examples use shared rendering code; real panel appearance and touch still need device checks.</p>
+<button id="motion" aria-pressed="false">Pause animations</button>
+<h2>Future animation concepts</h2><section aria-label="Animated states">
+<figure><img class="animated" src="idle.gif" alt="Slowly rotating luminous blue and cyan ribbons"><img class="static" src="idle-14.png" alt="Idle orb"><figcaption>Idle · slow orbital motion</figcaption></figure>
+<figure><img class="animated" src="listening.gif" alt="More active ribbons around a moving signal"><img class="static" src="listening-14.png" alt="Listening orb"><figcaption>Listening · active signal</figcaption></figure>
+<figure><img class="animated" src="thinking.gif" alt="Three luminous arcs sweeping around the center"><img class="static" src="thinking-14.png" alt="Thinking orb"><figcaption>Thinking · sweeping arcs</figcaption></figure>
+</section>
+<p>These animations are not enabled in firmware 41. Any later integration must preserve the live-audio display freeze and cold sleep. The listening signal is decorative, not a microphone level meter.</p>
+<h2>Settings · firmware 41</h2><section aria-label="Settings and reply">
+<figure><img src="settings-0.png" alt="Four circular settings choices: Sound, Display, Sleep, Device"><figcaption>Settings home</figcaption></figure>
+<figure><img src="settings-1.png" alt="Large volume minus and plus controls, with mute below"><figcaption>Sound</figcaption></figure>
+<figure><img src="reply.png" alt="Larger left-aligned reply with a separate Replay button"><figcaption>Reply · future concept</figcaption></figure>
+<figure><img src="settings-2.png" alt="Brightness controls and rotation"><figcaption>Display</figcaption></figure>
+<figure><img src="settings-3.png" alt="Sleep duration with minus and plus buttons"><figcaption>Sleep</figcaption></figure>
+<figure><img src="settings-4.png" alt="Wi-Fi name and firmware button"><figcaption>Device</figcaption></figure>
+</section>
+<p>Settings candidate for firmware 41; animation and reply concepts retained for future tweaks. Sample settings are illustrative, not device readings. Typeface: Atkinson Hyperlegible, under the SIL Open Font License.</p>
+</main><script>
+const button=document.getElementById('motion');
+function pause(value){document.body.classList.toggle('paused',value);button.setAttribute('aria-pressed',String(value));button.textContent=value?'Play animations':'Pause animations'}
+button.onclick=()=>pause(!document.body.classList.contains('paused'));
+pause(matchMedia('(prefers-reduced-motion: reduce)').matches);
+</script></html>

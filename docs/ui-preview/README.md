@@ -1,0 +1,25 @@
+# Pebble UI gallery
+
+[Open the living gallery](index.html) · [Original September 6 design](snapshots/2026-09-06/index.html)
+
+This is permanent product documentation, not a temporary mockup. James requested that the examples remain in the repository after implementation so they can guide future tweaks and other UI work.
+
+## Status
+
+| Examples | Status |
+| --- | --- |
+| Settings home, Sound, Display, Sleep, Device | First implementation: firmware 41 |
+| Idle, listening, thinking orbital animations | Future concepts; not enabled in firmware 41 |
+| Larger left-aligned reply | Future concept; firmware 41 keeps the working reply UI |
+
+The gallery uses sample values, not live device state. The settings renderer is shared with firmware. Animation and reply helpers are compiled by the host renderer for previews; firmware 41 does not call them. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
+
+## Updating the gallery
+
+1. Edit the relevant drawing helpers in `pebble/include/ui_draw.h`; keep concept code separate from functions called by firmware.
+2. Run `python3 scripts/preview-pebble-ui.py` from the repo root (C++17 and Pillow required). It updates the stills, GIFs and overview; it does not change the HTML or dated snapshots.
+3. Update `index.html` labels and this status table as features move from concept to candidate to hardware-validated release.
+4. Before a major visual revision, preserve the existing HTML and images together in a new dated `snapshots/` directory. Keep previous snapshots intact. The HTML must remain self-contained relative to that directory.
+5. Commit the gallery, renderer, affected firmware and agent/user documentation together as appropriate. Do not remove examples after their features ship.
+
+`snapshots/2026-09-06` preserves the first reviewed design. Font source, license and regeneration notes are in [`pebble/assets/fonts`](../../pebble/assets/fonts/README.md). Host checks and build commands are in [`pebble/README.md`](../../pebble/README.md).
