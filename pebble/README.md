@@ -1,14 +1,16 @@
 # Pebble firmware
 
-**fw 37 stream playback:** HTTP/framing and Replay accumulation run on the loop task; a PCM task feeds I2S from a 64 KiB PSRAM queue while a core-0 UI task restores karaoke, scrolling, and Stop. The queue starts playback at 3200 bytes (~100 ms), not at capacity. END drains queued audio and its DMA tail before committing the reply; Stop drops queued playback while preserving the incoming reply for Replay; BOOT cancel / ERROR preserve the previous reply. Workers join before idle, sleep, Replay, or the next recording. Wi-Fi-off sleep and existing connection timeouts stay unchanged. Latency still reports PTT release → first successful I2S write. Serial-only `utter timing` and `utter stream` summaries report stage durations, frame gaps, queue pressure/wait, and zero I2S writes after playback; queue waits are not measurements of audible underruns. No new HTTP traffic or commands.
+**fw 38 recovery override:** unmuted framed playback uses the fw 36 single-task HTTP/I2S path. The thinking screen freezes during that stream; full reply text and Replay appear after END. Incoming text accumulates without panel drawing. No live karaoke, scrolling, or visible Stop button during unmuted streaming; use BOOT cancel. Mute/live text, local Replay, WAV fallback, 3200-byte (~100 ms) prebuffer, and Wi-Fi-off light sleep retain fw 36 behavior. fw 37's separate audio/UI workers and 64 KiB queue were removed after hardware testing regressed severely.
 
-Install via **BOOT+PWR → fw → Check for updates → Yes**. Test post-wake speech, an already-awake question, live text, Replay, Stop, BOOT cancel, and mute. fw 36's frozen-screen test was much faster and nearly as clean as Replay; fw 37 hardware results are pending. One post-wake `net?` recovered on retry in fw 36 and remains open.
+**Cancel/network:** `UtterTls` retains Arduino 3.3.11 socket/TLS setup but advances the TLS handshake on the HTTP owner with cancel checks between WANT_READ/WANT_WRITE attempts (8 s handshake budget). HTTP is sent only after TLS succeeds. Actual TCP connect timeout is 2 s (`setConnectionTimeout`); post-connect TLS write timeout is 400 ms, including the internal `sslclient->socket_timeout`. `Stream::setTimeout` alone did not change those separate values (default 30 s). The watcher knows whether capture already saw BOOT released, so an early new press is not discarded as the old recording hold. Watcher creation failure refuses the send. The watcher only sets a flag; the HTTP owner alone tears down TLS. **DNS remains a blocking library lookup**, and TCP connect can still take up to 2 s before cancel is honored. Serial-only `utter timing` logs retain Wi-Fi, combined DNS/TCP/TLS attempts, upload, headers, and total duration; no new requests or idle work.
 
-The standalone queue test covers full-buffer backpressure, wrap, short/empty END, and concurrent byte integrity (8 MiB) under AddressSanitizer/UndefinedBehaviorSanitizer:
+Install via **BOOT+PWR → fw → Check for updates → Yes**. Test post-wake speech, an already-awake question, Replay, BOOT cancel both before and during audio, mute, and sleep. fw 36 was much faster and nearly as clean as Replay; fw 37 regressed with severe stutter and some ~10 s starts. fw 38 hardware results are pending.
+
+Host tests exercise the actual TLS control flow with a fake network boundary: cancel before/during connect or handshake, read/write retry, finite timeout, fatal/verification failures, a successful next attempt, and the separate I/O timeout fields. They do not test real mbedTLS, DNS, GPIO, or audio.
 
 ```sh
-g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -Ipebble/include pebble/tests/pcm_ring_test.cpp -o /tmp/pcm-ring-test
-/tmp/pcm-ring-test
+g++ -std=c++17 -Wall -Wextra -Werror -Ipebble/tests/fakes -Ipebble/include pebble/tests/utter_tls_test.cpp -o /tmp/utter-tls-test
+/tmp/utter-tls-test
 ```
 
 Run from the repository root. Firmware build: `cd pebble` then `/tmp/piovenv/bin/pio run -e esp32s3_175c -j 2`.
