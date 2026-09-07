@@ -42,6 +42,8 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 
 ## After cloning / new machine
 
+**Resuming audio debugging:** firmware **39** is committed (`3c67f0a`) and already published to the existing dev OTA channel. The last reported device test was **38**: live audio stuttered, Replay was perfect, and BOOT cancel worked well. **39 still needs a listening test.** Start with the [current agent handoff](AGENTS.md#handoff-2026-09-06) for the tested/rejected builds and next checks; [firmware notes](pebble/README.md) contain architecture and test commands. Pull `main` before continuing. Local `/tmp` tool environments and OTA backups do not follow a Git clone; the private configuration requirements below still apply.
+
 A **git clone is not enough**. Two files never ship in the repo. Without them, Convex push / firmware publish / OTA fail, and a real pebble builds with placeholder Wi-Fi and token (pink `usb` face, broken join). Copy them from another trusted machine or from Convex env — **do not invent secrets and do not commit them**.
 
 Flash, OTA, and USB-JTAG details: **`AGENTS.md`**.
