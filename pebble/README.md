@@ -1,6 +1,17 @@
 # Pebble firmware
 
-**fw 36 diagnostic override:** unmuted framed replies freeze the thinking screen and its visible timer until the stream returns, then show full reply text and Replay. No initial reply blit, live karaoke, or touch-triggered reply redraws during that stream; use BOOT to cancel (the Stop button is not drawn). Mute/live text, local Replay, sleep, 100 ms prebuffer, and connection policy stay unchanged. Install via BOOT+PWR → fw → Check for updates → Yes; compare post-wake speech, an already-awake question, and Replay. Latency still reports release → first I2S to the desk when enabled, even though the glass timer freezes. Hardware results are pending.
+**fw 37 stream playback:** HTTP/framing and Replay accumulation run on the loop task; a PCM task feeds I2S from a 64 KiB PSRAM queue while a core-0 UI task restores karaoke, scrolling, and Stop. The queue starts playback at 3200 bytes (~100 ms), not at capacity. END drains queued audio and its DMA tail before committing the reply; Stop drops queued playback while preserving the incoming reply for Replay; BOOT cancel / ERROR preserve the previous reply. Workers join before idle, sleep, Replay, or the next recording. Wi-Fi-off sleep and existing connection timeouts stay unchanged. Latency still reports PTT release → first successful I2S write. Serial-only `utter timing` and `utter stream` summaries report stage durations, frame gaps, queue pressure/wait, and zero I2S writes after playback; queue waits are not measurements of audible underruns. No new HTTP traffic or commands.
+
+Install via **BOOT+PWR → fw → Check for updates → Yes**. Test post-wake speech, an already-awake question, live text, Replay, Stop, BOOT cancel, and mute. fw 36's frozen-screen test was much faster and nearly as clean as Replay; fw 37 hardware results are pending. One post-wake `net?` recovered on retry in fw 36 and remains open.
+
+The standalone queue test covers full-buffer backpressure, wrap, short/empty END, and concurrent byte integrity (8 MiB) under AddressSanitizer/UndefinedBehaviorSanitizer:
+
+```sh
+g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -Ipebble/include pebble/tests/pcm_ring_test.cpp -o /tmp/pcm-ring-test
+/tmp/pcm-ring-test
+```
+
+Run from the repository root. Firmware build: `cd pebble` then `/tmp/piovenv/bin/pio run -e esp32s3_175c -j 2`.
 
 Arduino / PlatformIO firmware for the Waveshare **ESP32-S3-Touch-AMOLED-1.75C**.
 
