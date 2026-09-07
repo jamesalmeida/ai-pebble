@@ -2,6 +2,8 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
+**Firmware 43 — update screen (published):** the OTA 0–100% screen now matches Settings: black background, smooth text and a cyan progress ring, with matching Checking, Restarting and interruption states. [See all update examples](docs/ui-preview/index.html#update) in the permanent gallery. Startup frame pacing also accounts for drawing time to remove an avoidable delay; device smoothness is still to be checked. Installation of 43 from 42 uses the old screen; the new screen is used by 43 for subsequent updates.
+
 **Firmware 42 — Ignition startup (published):** cyan sparks gather into a luminous core on true black, with no working-title wordmark. It runs during cold power-on setup and hands over to the existing idle screen as soon as setup finishes; no minimum splash wait or startup sound. Light-sleep wake still restores the previous face. [Permanent startup gallery](docs/ui-preview/index.html#startup) retains the alternatives and illustrative ready treatment for future tweaks. Build/download verification and device status are in `AGENTS.md`.
 
 **Firmware 41 — settings first (published):** true-black settings, smooth readable text, four focused categories, large controls, and a separate back arrow. [Animated preview](docs/ui-preview/index.html) · [Screen overview](docs/ui-preview/overview.png). The gallery is permanent repository documentation, with a [dated snapshot](docs/ui-preview/snapshots/2026-09-06/index.html) for future comparisons. Settings and Ignition startup are implemented; the idle/listening/thinking and reply examples are future concepts. These are host renders, not hardware captures.

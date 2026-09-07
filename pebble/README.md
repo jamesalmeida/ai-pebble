@@ -1,5 +1,9 @@
 # Pebble firmware
 
+**Firmware 43 — OTA progress styling / startup pacing (published and signed-download verified):** shared `ui_update.h` renders black/cyan progress, Checking, Restarting and Interrupted. Percent comes from bytes written; Ready is shown only after hash verification and `Update.end(true)` succeed. Repaint at changed percentages, at most every 100 ms except initial/final/stage changes; no new task/network activity. Existing OTA signature/hash/abort/slot/timeouts and battery safeguards are preserved. Firmware 43 is required to draw the new screen, so installation from 42 still looks old. [Permanent update examples](../docs/ui-preview/index.html#update).
+
+James approved 42 startup appearance with a little stutter in the spinning portion. Startup now budgets drawing inside 40 ms instead of waiting 40 ms after every frame, with at least one scheduler tick of yielding and no catch-up loop. Other orb-mode cadence and audio/sleep paths are unchanged. Actual improvement and current draw need hardware checks.
+
 **Firmware 42 — approved Ignition cold startup (published and signed-download verified):** shared `ui_startup.h` draws the wordmark-free cyan core during Wi-Fi/audio/touch/boot-OTA setup, using the existing orb task. Real setup completion ends Starting up and restores the original idle animation. No timed readiness, minimum splash hold, chime, additional network request or persistent setting. Wi-Fi/audio failures stop the animation before error/provisioning screens; OTA progress takes over as before. Serial ROT preserves startup while setup is running. A task-allocation failure leaves the initial static frame. Short-PWR sleep/wake never replays startup. Audio, connection budgets, settings and cold Wi-Fi-off sleep are preserved.
 
 Install via **BOOT+PWR → Device → Firmware → Check for updates → Yes** (from 40 or older, use the `fw` row). Check cold power-on/reboot, startup → idle, one question, and sleep/wake on hardware; host previews cannot establish real frame rate or power draw. The gallery's Hold to talk ending is illustrative; firmware returns to its existing idle face.
@@ -26,7 +30,7 @@ c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebbl
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-ui-test
 ```
 
-The host test checks round-screen bounds across 750 animation frames, Ignition startup at short/long/maximum timestamps with readiness independent of elapsed time, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, and interruptible animation. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.
+The host test checks round-screen bounds across 750 animation frames, Ignition startup at short/long/maximum timestamps with readiness independent of elapsed time, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, interruptible animation, and every OTA percentage/stage including input clamps and 100%-writing versus verified Ready. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.
 
 The historical implementation notes below describe the preserved audio baseline. Current settings behavior above takes precedence over old row references; the fw 39 unmuted display freeze still takes precedence over historical karaoke descriptions.
 

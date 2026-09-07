@@ -15,13 +15,24 @@
 <figure><img class="animated" src="startup-halo.gif" alt="A blue and cyan halo forms around the pebble wordmark, then displays Ready"><img class="static" src="startup-halo-10.png" alt="Halo startup concept with a partial luminous ring around pebble"><figcaption><strong>B · Halo</strong><br>One luminous ring and a wordmark.<br>The cleanest, most restrained option.</figcaption></figure>
 <figure><img class="animated" src="startup-constellation.gif" alt="A small network of connected lights assembles and softly shimmers"><img class="static" src="startup-constellation-10.png" alt="Constellation startup concept with seven connected points"><figcaption><strong>C · Constellation</strong><br>A connected field of light.<br>A more geometric AI identity.</figcaption></figure>
 </section>
-<p>Firmware 42 uses Ignition with the working wordmark removed during cold startup. Its Hold to talk ending is a gallery illustration; firmware hands over to the existing idle animation when setup finishes. Halo and Constellation remain concepts. No startup chime or light-sleep wake splash. Hardware appearance is pending verification. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-v1/index.html">Original startup concepts</a>.</p>
+<p>Firmware 42 uses Ignition with the working wordmark removed during cold startup. Its Hold to talk ending is a gallery illustration; firmware hands over to the existing idle animation when setup finishes. Halo and Constellation remain concepts. No startup chime or light-sleep wake splash. James approved startup appearance on firmware 42 and reported a little stutter in the spinning part. Firmware 43 adjusts startup frame pacing; physical smoothness remains to be checked. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-v1/index.html">Original startup concepts</a>.</p>
+<h2 id="update">Firmware update · firmware 43</h2>
+<p>A quiet cyan progress ring on true black, using the same smooth type as Settings. Percent follows bytes written. Checking and Restarting reflect actual update stages; 100% received is not yet a completed update. No decorative progress or continuous animation.</p>
+<section aria-label="Firmware update states">
+<figure><img src="update-0.png" alt="Updating, empty circular progress track and 0 percent"><figcaption>Starting · 0%</figcaption></figure>
+<figure><img src="update-42.png" alt="Updating, cyan progress arc and 42 percent"><figcaption>Installing · 42%</figcaption></figure>
+<figure><img src="update-100.png" alt="Updating, full cyan ring and 100 percent, still Installing"><figcaption>Transfer complete · 100%</figcaption></figure>
+<figure><img src="update-checking.png" alt="Updating at 100 percent with Checking status"><figcaption>Checking the update</figcaption></figure>
+<figure><img src="update-restarting.png" alt="Ready at 100 percent with Restarting status"><figcaption>Verified · restarting</figcaption></figure>
+<figure><img src="update-failed.png" alt="Update paused at 42 percent with an amber ring and Please try again"><figcaption>Interrupted · retry available afterward</figcaption></figure>
+</section>
+<p>These are real renderer outputs with example values. Firmware 43 draws this screen when it installs a later update; installing 43 from 42 still uses the old progress screen. Firmware continues to verify the signed manifest and downloaded image before switching slots. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-fw42/index.html">Gallery before the update-screen addition</a>.</p>
 <h2>Future animation concepts</h2><section aria-label="Animated states">
 <figure><img class="animated" src="idle.gif" alt="Slowly rotating luminous blue and cyan ribbons"><img class="static" src="idle-14.png" alt="Idle orb"><figcaption>Idle · slow orbital motion</figcaption></figure>
 <figure><img class="animated" src="listening.gif" alt="More active ribbons around a moving signal"><img class="static" src="listening-14.png" alt="Listening orb"><figcaption>Listening · active signal</figcaption></figure>
 <figure><img class="animated" src="thinking.gif" alt="Three luminous arcs sweeping around the center"><img class="static" src="thinking-14.png" alt="Thinking orb"><figcaption>Thinking · sweeping arcs</figcaption></figure>
 </section>
-<p>These animations are not enabled in firmware 41. Any later integration must preserve the live-audio display freeze and cold sleep. The listening signal is decorative, not a microphone level meter.</p>
+<p>These animations are not enabled in firmware 43. Any later integration must preserve the live-audio display freeze and cold sleep. The listening signal is decorative, not a microphone level meter.</p>
 <h2>Settings · firmware 41</h2><section aria-label="Settings and reply">
 <figure><img src="settings-0.png" alt="Four circular settings choices: Sound, Display, Sleep, Device"><figcaption>Settings home</figcaption></figure>
 <figure><img src="settings-1.png" alt="Large volume minus and plus controls, with mute below"><figcaption>Sound</figcaption></figure>

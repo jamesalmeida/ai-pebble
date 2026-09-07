@@ -31,6 +31,9 @@ def main():
             draw.text((x+233, y-38), name, fill=(157, 177, 185), font=font, anchor="mt")
             image.save(OUT / f"{filename}.png")
         sheet.save(OUT / "overview.png")
+        update_panels = ("0", "42", "100", "checking", "restarting", "failed")
+        for stage in update_panels:
+            Image.open(temp / f"update-{stage}.ppm").save(OUT / f"update-{stage}.png")
         startup_sheet = Image.new("RGB", (1518, 550), (18, 22, 26))
         startup_draw = ImageDraw.Draw(startup_sheet)
         for i, concept in enumerate(("ignition", "halo", "constellation")):

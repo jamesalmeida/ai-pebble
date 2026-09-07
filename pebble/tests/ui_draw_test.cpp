@@ -4,6 +4,7 @@
 #include <vector>
 #include "ui_draw.h"
 #include "ui_startup.h"
+#include "ui_update.h"
 namespace ui=pebble_ui;
 static int checkpoints=0;
 static bool stopDuringFrame() { return ++checkpoints<5; }
@@ -63,6 +64,18 @@ int main() {
     assert(!std::equal(c.pixels.begin()+340*466,c.pixels.end(),
                        startupPixels.begin()+340*466));
   }
+  // All OTA percentages and stages must fit the round panel; out-of-range
+  // input clamps, and Writing at 100 must remain distinct from verified Ready.
+  for(auto stage:{pebble_update::Stage::Writing,pebble_update::Stage::Checking,
+                 pebble_update::Stage::Restarting,pebble_update::Stage::Failed}) {
+    for(int pct=-1;pct<=101;++pct) { pebble_update::draw(c,pct,stage); c.roundSafe(); }
+    pebble_update::draw(c,0,stage); const auto zero=c.pixels;
+    pebble_update::draw(c,-1,stage); assert(zero==c.pixels);
+    pebble_update::draw(c,100,stage); const auto full=c.pixels;
+    pebble_update::draw(c,101,stage); assert(full==c.pixels);
+  }
+  pebble_update::draw(c,100,pebble_update::Stage::Writing); const auto writing=c.pixels;
+  pebble_update::draw(c,100,pebble_update::Stage::Restarting); assert(writing!=c.pixels);
   // Long SSIDs, charging label, Auto, and every stepped value stay on the glass.
   for(const char *level:{"0%","10%","100%"}) for(const char *idle:{"off","30s","1m","2m","5m","10m","15m"}) {
     const ui::SettingsValues v{level,level,idle,"auto","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW","41",true,true,true,true,true,true,true};

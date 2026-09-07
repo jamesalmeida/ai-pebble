@@ -5,6 +5,7 @@
 #include "pcm_ring.h"
 #include "ui_draw.h"
 #include "ui_startup.h"
+#include "ui_update.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include <math.h>
@@ -328,8 +329,10 @@ static TaskHandle_t gOrbTask = nullptr;
 static void orbTask(void *) {
   const uint32_t t0 = millis();
   while (gOrb != OrbMode::Off) {
-    const uint32_t dt = millis() - t0;
-    if (gOrb == OrbMode::Startup) {
+    const uint32_t frameStart = millis();
+    const uint32_t dt = frameStart - t0;
+    const bool startup = (gOrb == OrbMode::Startup);
+    if (startup) {
       drawStartupFrame(dt);
     } else if (gOrb == OrbMode::Listening) {
       drawListeningFrame(dt);
@@ -338,7 +341,12 @@ static void orbTask(void *) {
     } else {
       drawIdleFrame(dt);
     }
-    vTaskDelay(pdMS_TO_TICKS(40));
+    // Cold startup only: rendering belongs inside the 40 ms budget. Always
+    // yield at least one tick on a slow frame; never burst to catch up.
+    const uint32_t elapsed = millis() - frameStart;
+    const uint32_t pauseMs = startup ? (elapsed < 40 ? 40 - elapsed : 1) : 40;
+    const TickType_t ticks = pdMS_TO_TICKS(pauseMs);
+    vTaskDelay(ticks ? ticks : 1);
   }
   gOrbTask = nullptr;
   vTaskDelete(nullptr);
@@ -2747,44 +2755,39 @@ static bool jsonQuoted(const String &j, const char *key, String *out) {
 }
 
 static int gOtaLastPct = -1;
+static uint32_t gOtaPaintAt = 0;
+static pebble_update::Stage gOtaStage = pebble_update::Stage::Writing;
 
 static void drawOtaChrome() {
   stopOrb();
   applyBright();
-  gfx->fillScreen(gfx->color565(0, 8, 28));
-  gfx->setTextColor(RGB565_WHITE);
-  gfx->setTextSize(3);
-  const char *title = "update";
-  int16_t x1, y1;
-  uint16_t tw, th;
-  gfx->getTextBounds(title, 0, 0, &x1, &y1, &tw, &th);
-  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 160);
-  gfx->print(title);
-  fillEven(80, 292, 306, 24, gfx->color565(20, 40, 70));
-  gOtaLastPct = -1;
+  gOtaLastPct = 0;
+  gOtaStage = pebble_update::Stage::Writing;
+  pebble_update::draw(*gfx, 0, gOtaStage);
   present();
+  gOtaPaintAt = millis();
+  Serial.println("OTA 0%");
 }
 
 static void drawOtaPct(int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
   if (pct == gOtaLastPct) return;
+  // Transfer work first. No more than 10 progress repaints/s; final percent
+  // and real stage transitions bypass the limit. No new timer/task/poll.
+  if (pct < 100 && millis() - gOtaPaintAt < 100) return;
   gOtaLastPct = pct;
-  const int16_t maxW = 302;
-  int16_t w = (int16_t)((maxW * (int32_t)pct) / 100) & ~1;
-  if (w >= 2) fillEven(82, 294, w, 20, gfx->color565(80, 200, 255));
-  fillEven(180, 328, 106, 36, gfx->color565(0, 8, 28));
-  char buf[8];
-  snprintf(buf, sizeof(buf), "%d%%", pct);
-  gfx->setTextSize(3);
-  gfx->setTextColor(RGB565_WHITE);
-  int16_t x1, y1;
-  uint16_t tw, th;
-  gfx->getTextBounds(buf, 0, 0, &x1, &y1, &tw, &th);
-  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 332);
-  gfx->print(buf);
+  pebble_update::draw(*gfx, pct, gOtaStage);
   present();
+  gOtaPaintAt = millis();
   if (pct % 10 == 0) Serial.printf("OTA %d%%\n", pct);
+}
+
+static void drawOtaStage(pebble_update::Stage stage) {
+  gOtaStage = stage;
+  pebble_update::draw(*gfx, gOtaLastPct < 0 ? 0 : gOtaLastPct, stage);
+  present();
+  gOtaPaintAt = millis();
 }
 
 static bool hmacKeyOk() {
@@ -3044,7 +3047,7 @@ static bool runOtaWork(bool force) {
   String binUrl = gSite + "/v1/firmware.bin?v=" + String(man.version) +
                   "&h=" + man.sha.substring(0, 8);
   if (!binHttp.begin(binClient, binUrl)) {
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
@@ -3054,7 +3057,7 @@ static bool runOtaWork(bool force) {
   if (code != 200) {
     Serial.printf("ERR ota bin HTTP %d\n", code);
     binHttp.end();
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
@@ -3063,7 +3066,7 @@ static bool runOtaWork(bool force) {
   if (hinted > 0 && hinted != (int)man.size) {
     Serial.printf("ERR ota size %d != %ld\n", hinted, man.size);
     binHttp.end();
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
@@ -3071,7 +3074,7 @@ static bool runOtaWork(bool force) {
   if (!Update.begin((size_t)man.size, U_FLASH)) {
     Serial.printf("ERR ota begin %s\n", Update.errorString());
     binHttp.end();
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
@@ -3086,7 +3089,7 @@ static bool runOtaWork(bool force) {
     binHttp.end();
     Update.abort();
     Serial.println("ERR ota mem");
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
@@ -3125,6 +3128,7 @@ static bool runOtaWork(bool force) {
   free(buf);
   binHttp.end();
 
+  if (ok && gotBytes == (size_t)man.size) drawOtaStage(pebble_update::Stage::Checking);
   uint8_t digest[32];
   mbedtls_sha256_finish(&shaCtx, digest);
   mbedtls_sha256_free(&shaCtx);
@@ -3133,19 +3137,19 @@ static bool runOtaWork(bool force) {
   if (!ok || gotBytes != (size_t)man.size || !hexEq(digestHex, man.sha)) {
     Serial.printf("ERR ota hash got=%s\n", digestHex.c_str());
     Update.abort();
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
 
   if (!Update.end(true)) {
     Serial.printf("ERR ota end %s\n", Update.errorString());
-    show(Face::Error, "update?");
+    drawOtaStage(pebble_update::Stage::Failed);
     delay(1500);
     return false;
   }
 
-  drawOtaPct(100);
+  drawOtaStage(pebble_update::Stage::Restarting);
   Serial.println("OK ota reboot");
   delay(400);
   ESP.restart();

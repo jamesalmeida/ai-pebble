@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "ui_draw.h"
+#include "ui_update.h"
 #include "ui_startup_concepts.h"
 struct Canvas {
   std::vector<uint16_t> pixels = std::vector<uint16_t>(466*466);
@@ -38,6 +39,13 @@ int main(int argc,char **argv) {
     startup_concepts::halo(c,frame*80,ready); c.save(dir+"/startup-halo-"+std::to_string(frame)+".ppm");
     startup_concepts::constellation(c,frame*80,ready); c.save(dir+"/startup-constellation-"+std::to_string(frame)+".ppm");
   }
+  for (int pct : {0, 42, 100}) {
+    pebble_update::draw(c,pct,pebble_update::Stage::Writing);
+    c.save(dir+"/update-"+std::to_string(pct)+".ppm");
+  }
+  pebble_update::draw(c,100,pebble_update::Stage::Checking); c.save(dir+"/update-checking.ppm");
+  pebble_update::draw(c,100,pebble_update::Stage::Restarting); c.save(dir+"/update-restarting.ppm");
+  pebble_update::draw(c,42,pebble_update::Stage::Failed); c.save(dir+"/update-failed.ppm");
   const ui::SettingsValues values{"80%","70%","5m","90°","Home network","41",
     false,true,true,true,true,true,true};
   int index=0;
