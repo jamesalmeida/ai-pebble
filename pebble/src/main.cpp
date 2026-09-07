@@ -4,6 +4,7 @@
 #include <new>
 #include "pcm_ring.h"
 #include "ui_draw.h"
+#include "ui_startup.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include <math.h>
@@ -271,7 +272,7 @@ static void beadRing(int16_t cx, int16_t cy, int16_t r, int n, int16_t s,
   }
 }
 
-enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking };
+enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup };
 
 static void drawIdleFrame(uint32_t ms) {
   const float t = ms * 0.001f;
@@ -315,6 +316,12 @@ static void drawThinkingFrame(uint32_t ms) {
   present();
 }
 
+// Boot only; real setup completion decides when this mode ends.
+static void drawStartupFrame(uint32_t ms) {
+  pebble_startup::ignition(*gfx, ms, false);
+  present();
+}
+
 static volatile OrbMode gOrb = OrbMode::Off;
 static TaskHandle_t gOrbTask = nullptr;
 
@@ -322,7 +329,9 @@ static void orbTask(void *) {
   const uint32_t t0 = millis();
   while (gOrb != OrbMode::Off) {
     const uint32_t dt = millis() - t0;
-    if (gOrb == OrbMode::Listening) {
+    if (gOrb == OrbMode::Startup) {
+      drawStartupFrame(dt);
+    } else if (gOrb == OrbMode::Listening) {
       drawListeningFrame(dt);
     } else if (gOrb == OrbMode::Thinking) {
       drawThinkingFrame(dt);
@@ -1784,14 +1793,17 @@ static bool setRotPref(int n) {
   return true;
 }
 
-// Apply live gRot (0–3) and persist the preference. Serial ROT goes idle.
+// Apply live gRot (0–3) and persist the preference. Preserve cold startup;
+// otherwise Serial ROT goes idle.
 static void applyRot() {
+  const bool startup = (gOrb == OrbMode::Startup);
   stopOrb();
   gfx->setRotation(gRot);
   persistRotPref();
   if (rotIsAuto()) persistRotSnap();
   noteIdleActivity();
-  goIdle();
+  if (startup) startOrb(OrbMode::Startup);
+  else goIdle();
 }
 
 // Snap while staying on the current face (Auto). Stop the orb first —
@@ -3341,17 +3353,7 @@ static bool ssidInScan(const String &ssid, int nscan) {
   return false;
 }
 
-static void showTrying(const String &ssid) {
-  char buf[12];
-  int n = ssid.length();
-  if (n > 10) n = 10;
-  memcpy(buf, ssid.c_str(), n);
-  buf[n] = 0;
-  show(Face::Idle, buf);
-}
-
 static bool connectWifi() {
-  show(Face::Idle, "wifi");
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   const int nscan = WiFi.scanNetworks(false, true);
@@ -3359,7 +3361,6 @@ static bool connectWifi() {
   for (int i = 0; i < gWifiN; i++) {
     if (nscan > 0 && !ssidInScan(gWifi[i].ssid, nscan)) continue;
     tried = true;
-    showTrying(gWifi[i].ssid);
     if (tryJoin(gWifi[i].ssid, gWifi[i].pass, 10000)) {
       if (i > 0) upsertWifi(gWifi[i].ssid, gWifi[i].pass);
       WiFi.scanDelete();
@@ -3367,7 +3368,6 @@ static bool connectWifi() {
     }
   }
   if (!tried && gWifiN > 0) {
-    showTrying(gWifi[0].ssid);
     if (tryJoin(gWifi[0].ssid, gWifi[0].pass, 12000)) {
       WiFi.scanDelete();
       return true;
@@ -4440,12 +4440,18 @@ void setup() {
     waitForUsbProvision();
   }
 
+  // Paint once before task creation so allocation failure still leaves a useful
+  // static startup screen. Network/setup never waits for animation completion.
+  drawStartupFrame(0);
+  startOrb(OrbMode::Startup);
   if (!connectWifi()) {
+    stopOrb();
     show(Face::Error, "wifi?");
     waitForUsbProvision();
   }
 
   if (!initAudio()) {
+    stopOrb();
     show(Face::Error, "mic?");
     return;
   }
@@ -4454,6 +4460,7 @@ void setup() {
   applyBatFlags(gBat);
   gBatMs = millis();
   runOta(false);
+  stopOrb();
   noteIdleActivity();
   startOrb(OrbMode::Idle);
 }

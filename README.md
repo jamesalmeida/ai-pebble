@@ -2,9 +2,9 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-**Startup design preview:** compare [Ignition, Halo, and Constellation](docs/ui-preview/index.html#startup) in the permanent gallery before implementation. These are power-on → ready concepts only; firmware remains 41.
+**Firmware 42 — Ignition startup (published):** cyan sparks gather into a luminous core on true black, with no working-title wordmark. It runs during cold power-on setup and hands over to the existing idle screen as soon as setup finishes; no minimum splash wait or startup sound. Light-sleep wake still restores the previous face. [Permanent startup gallery](docs/ui-preview/index.html#startup) retains the alternatives and illustrative ready treatment for future tweaks. Build/download verification and device status are in `AGENTS.md`.
 
-**Firmware 41 — settings first (published):** true-black settings, smooth readable text, four focused categories, large controls, and a separate back arrow. [Animated preview](docs/ui-preview/index.html) · [Screen overview](docs/ui-preview/overview.png). The gallery is permanent repository documentation, with a [dated snapshot](docs/ui-preview/snapshots/2026-09-06/index.html) for future comparisons. Settings are the first implementation; the animation and reply examples are future concepts. These are host renders, not hardware captures.
+**Firmware 41 — settings first (published):** true-black settings, smooth readable text, four focused categories, large controls, and a separate back arrow. [Animated preview](docs/ui-preview/index.html) · [Screen overview](docs/ui-preview/overview.png). The gallery is permanent repository documentation, with a [dated snapshot](docs/ui-preview/snapshots/2026-09-06/index.html) for future comparisons. Settings and Ignition startup are implemented; the idle/listening/thinking and reply examples are future concepts. These are host renders, not hardware captures.
 
 Press **BOOT+PWR** for settings. The separate back arrow returns to settings home, then to the previous face. Empty space and swipes do not change settings.
 
@@ -17,7 +17,7 @@ Press **BOOT+PWR** for settings. The separate back arrow returns to settings hom
 
 Firmware 41 changes settings only. The working animations, reply display, response timer, audio, cancellation, network behavior and Wi-Fi-off light sleep are preserved. No new network calls, persistent settings or sleep polling. The larger reply and futuristic animations remain in the gallery for later iterations.
 
-**Install from firmware 40 or older:** **BOOT+PWR → fw → Check for updates → Yes**. Once on 41, the path is **BOOT+PWR → Device → Firmware → Check for updates**. Firmware 41 hardware validation is pending under [#102](https://github.com/jamesalmeida/grok-pebble/issues/102). The prior post-40 reports were three clean questions plus successful post-sleep and longer-story tests; this is the audio baseline, not proof of the earlier failure's cause.
+**Install from firmware 40 or older:** **BOOT+PWR → fw → Check for updates → Yes**. From 41 onward, the path is **BOOT+PWR → Device → Firmware → Check for updates**. Settings appearance is approved; detailed controls and firmware 42 startup hardware validation remain open under [#102](https://github.com/jamesalmeida/grok-pebble/issues/102). The prior post-40 reports were three clean questions plus successful post-sleep and longer-story tests; this is the audio baseline, not proof of the earlier failure's cause.
 
 **Diagnostics without USB:** **Device → Firmware** shows `last fail`, Wi-Fi/TLS/send/header/total timings and HTTP code. The retained failure survives successful retries and light sleep, but clears on restart. `last play wait`, `q` and `zero` describe the latest audible playback's software-buffer wait, high-water bytes and I2S write-0 count; they can belong to a different turn from the failure and are not physical DMA-underrun measurements. Reopen Firmware after checking for updates to return to diagnostics. See [firmware notes](pebble/README.md).
 

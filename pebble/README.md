@@ -1,5 +1,9 @@
 # Pebble firmware
 
+**Firmware 42 — approved Ignition cold startup (published and signed-download verified):** shared `ui_startup.h` draws the wordmark-free cyan core during Wi-Fi/audio/touch/boot-OTA setup, using the existing orb task. Real setup completion ends Starting up and restores the original idle animation. No timed readiness, minimum splash hold, chime, additional network request or persistent setting. Wi-Fi/audio failures stop the animation before error/provisioning screens; OTA progress takes over as before. Serial ROT preserves startup while setup is running. A task-allocation failure leaves the initial static frame. Short-PWR sleep/wake never replays startup. Audio, connection budgets, settings and cold Wi-Fi-off sleep are preserved.
+
+Install via **BOOT+PWR → Device → Firmware → Check for updates → Yes** (from 40 or older, use the `fw` row). Check cold power-on/reboot, startup → idle, one question, and sleep/wake on hardware; host previews cannot establish real frame rate or power draw. The gallery's Hold to talk ending is illustrative; firmware returns to its existing idle face.
+
 **Firmware 41 — settings first (published and signed-download verified):** [permanent UI gallery](../docs/ui-preview/index.html), with [dated snapshot](../docs/ui-preview/snapshots/2026-09-06/index.html). The gallery's settings use the same `ui_draw.h` as firmware. Its orbital animations and larger reply are **future concepts**, retained for later work. Firmware 41 preserves fw 40's original animation/reply/error/timer/charge rendering and audio/network/cancel/sleep paths.
 
 **BOOT+PWR → Sound / Display / Sleep / Device**. Sound has volume and mute; Display brightness and rotation; Sleep the existing idle presets; Device Wi-Fi and Firmware. A distinct back arrow returns one level. Settings ignore swipes/empty taps; reply swipes still scroll as before. Volume/brightness/sleep use separate −/+ targets; tap the value pill for mute/rotation/firmware. Settings battery updates still use the existing 2 Hz read and repaint only on changes, now on every category page. Serial commands and NVS keys/ranges are unchanged.
@@ -12,7 +16,7 @@ Settings use black backgrounds and pre-rasterized smooth type in the existing ca
 - `wifi`, `tls A/B`, `send`, `head`, `total`: milliseconds; **−1** means unattempted. `HTTP 0` means no parsed status.
 - `last play wait`: longest empty software-queue wait. `q`: high-water bytes. `zero`: I2S write-0 count. These may belong to a different turn than the retained failure and are not physical speaker/DMA underruns.
 
-From 40/older install via **BOOT+PWR → fw → Check for updates → Yes**. In 41, use **Device → Firmware**. Latest post-40 feedback: three clean questions plus post-sleep and longer-story success. Fw 41 hardware checks remain open in #102; root cause of the earlier intermittent `net?`/pause is still unconfirmed. USB produced no bytes on this Mac; no USB flash was done.
+From 40/older install via **BOOT+PWR → fw → Check for updates → Yes**. From 41 onward, use **Device → Firmware**. Latest post-40 feedback: three clean questions plus post-sleep and longer-story success. Fw 41 hardware checks remain open in #102; root cause of the earlier intermittent `net?`/pause is still unconfirmed. USB produced no bytes on this Mac; no USB flash was done.
 
 ## UI verification
 
@@ -22,7 +26,7 @@ c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebbl
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-ui-test
 ```
 
-The host test checks round-screen bounds across 750 animation frames, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, and interruptible animation. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.
+The host test checks round-screen bounds across 750 animation frames, Ignition startup at short/long/maximum timestamps with readiness independent of elapsed time, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, and interruptible animation. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.
 
 The historical implementation notes below describe the preserved audio baseline. Current settings behavior above takes precedence over old row references; the fw 39 unmuted display freeze still takes precedence over historical karaoke descriptions.
 

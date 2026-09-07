@@ -3,6 +3,7 @@
 #include <iostream>
 #include <vector>
 #include "ui_draw.h"
+#include "ui_startup.h"
 namespace ui=pebble_ui;
 static int checkpoints=0;
 static bool stopDuringFrame() { return ++checkpoints<5; }
@@ -49,6 +50,18 @@ int main() {
     ui::idle(c,ms); c.roundSafe();
     ui::listening(c,ms); c.roundSafe();
     ui::thinking(c,ms); c.roundSafe();
+  }
+  // Startup stays on the round glass, including a prolonged connection attempt.
+  // Time alone must never change Starting up to the gallery's ready caption.
+  pebble_startup::ignition(c,0,false);
+  const auto startupPixels=c.pixels;
+  for(uint32_t ms:{0u,40u,400u,800u,1200u,1280u,5000u,60000u,0xffffffffu}) {
+    pebble_startup::ignition(c,ms,false); c.roundSafe();
+    assert(std::equal(c.pixels.begin()+340*466,c.pixels.end(),
+                      startupPixels.begin()+340*466));
+    pebble_startup::ignition(c,ms,true); c.roundSafe();
+    assert(!std::equal(c.pixels.begin()+340*466,c.pixels.end(),
+                       startupPixels.begin()+340*466));
   }
   // Long SSIDs, charging label, Auto, and every stepped value stay on the glass.
   for(const char *level:{"0%","10%","100%"}) for(const char *idle:{"off","30s","1m","2m","5m","10m","15m"}) {
