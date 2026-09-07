@@ -8,7 +8,7 @@ This is permanent product documentation, not a temporary mockup. James requested
 
 | Examples | Status |
 | --- | --- |
-| Interactive Startup / Idle / Listening / Thinking / Talking puck | New browser proposal for review; continuous orbit with speed blends and fading inner waveforms; firmware remains 45 |
+| Interactive Startup / Idle / Listening / Thinking / Talking puck | Visual direction approved by James; continuous orbit with speed blends and fading inner waveforms; firmware implementation pending, published firmware remains 45 |
 | Settings home, Sound, Display, Sleep, Device | Implemented/published in firmware 41; appearance approved by James; detailed device checks not reported |
 | Startup A: Ignition | Firmware 42 appearance approved; slight spinning stutter reported; firmware 43 adjusts frame pacing, hardware result pending |
 | Firmware update progress / checking / restarting / interruption | Style published in firmware 43; new centered-ring shared renderer revision is unreleased; device check pending |
@@ -20,6 +20,8 @@ This is permanent product documentation, not a temporary mockup. James requested
 The gallery uses sample values, not live device state. The interactive puck is a browser motion prototype, separate from the firmware renderer. Settings, Ignition, update and Talking images use shared firmware code. Previous firmware orbital examples are preserved in the [pre-transition gallery](snapshots/2026-09-06-before-transitions/index.html). The larger reply helper remains host-preview only. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
 
 ## Interactive transition review
+
+James approved this centered continuous-orbit and inner-waveform direction on September 6, 2026. The gallery remains the reference for implementation and future tweaks; device performance is still to be validated.
 
 [Open the single puck](index.html#states) directly in a browser; no build, server or internet connection is required. Choose **Startup**, **Idle**, **Listening**, **Thinking** or **Talking**, or **Play full sequence**. The blend-pace slider adjusts the response (320–900 ms, default 560); settling time varies with the current motion. All four normal states share exactly the same closed outer orbit. Idle rotates slowly; Listening slows to about 65% of Idle speed and fades in active inner waveforms; Thinking speeds up to about 2.5× Idle and fades those inner waveforms out; Talking returns to Listening speed and brings the same inner waveforms back, with a Speaking label. These waveforms are decorative, not an audio-level meter.
 
