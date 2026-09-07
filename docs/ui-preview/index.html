@@ -25,21 +25,22 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 <button id="motion" aria-pressed="false">Pause animations</button>
 <div class="motion-review" id="states">
 <h2>One orb, connected states</h2>
-<p class="intro">Try a state. The light gathers into one core, then opens into the next. Thinking keeps the complete idle orb and moves faster.</p>
+<p class="intro">One continuous orbit. Listening slows it slightly and brings the center ribbons to life. Thinking speeds it up as the center fades; Talking slows it again and brings the ribbons back.</p>
 <div class="review-grid">
-<div class="puck-frame"><canvas id="transition-puck" width="466" height="466" role="img" aria-label="Interactive round display showing startup, idle, listening and thinking transitions">Animated state preview. Use the state buttons to choose a screen.</canvas></div>
+<div class="puck-frame"><canvas id="transition-puck" width="466" height="466" role="img" aria-label="Interactive round display showing startup, idle, listening, thinking and talking transitions">Animated state preview. Use the state buttons to choose a screen.</canvas></div>
 <div class="review-controls">
 <fieldset class="state-controls"><legend>Choose a state</legend><div class="state-buttons">
 <button type="button" data-puck-state="startup" aria-pressed="false">↻ Startup</button>
 <button type="button" data-puck-state="idle" aria-pressed="true">Idle</button>
 <button type="button" data-puck-state="listening" aria-pressed="false">Listening</button>
 <button type="button" data-puck-state="thinking" aria-pressed="false">Thinking</button>
+<button type="button" data-puck-state="talking" aria-pressed="false">Talking</button>
 </div></fieldset>
 <p id="puck-status" aria-live="polite">Idle · slow, complete orbit</p>
-<label class="timing-control" for="puck-duration"><span>Transition pace <output id="puck-duration-value">560 ms</output></span><input id="puck-duration" type="range" min="320" max="900" step="20" value="560"></label>
+<label class="timing-control" for="puck-duration"><span>Blend pace <output id="puck-duration-value">560 ms</output></span><input id="puck-duration" type="range" min="320" max="900" step="20" value="560"></label>
 <button id="puck-sequence" type="button">Play full sequence</button>
 </div></div>
-<p class="note">Motion proposal · not installed on the device. Startup hands over to Idle after an illustrative two seconds. Pause freezes the preview; state buttons still work with reduced motion. Firmware remains 45. Future device transitions must follow real state changes without delaying recording or audio.</p>
+<p class="note">Motion proposal · not installed on the device. Only Startup → Idle gathers into the core and expands. Startup readiness is illustrated after two seconds. Pause freezes the preview; state buttons still work with reduced motion. Firmware remains 45. Device transitions must not delay recording or audio; Talking motion must yield to playback. The ribbons are decorative, not measured voice levels.</p>
 </div>
 
 <h2 id="startup">Startup · Ignition selected</h2>
@@ -50,8 +51,8 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 <figure><img class="animated" src="startup-constellation.gif" alt="A small network of connected lights assembles and softly shimmers"><img class="static" src="startup-constellation-10.png" alt="Constellation startup concept with seven connected points"><figcaption><strong>C · Constellation</strong><br>A connected field of light.<br>A more geometric AI identity.</figcaption></figure>
 </section>
 <p>Firmware 42 uses Ignition with the working wordmark removed during cold startup. Its Hold to talk ending is a gallery illustration; firmware hands over to idle when setup finishes. Halo and Constellation remain concepts. No startup chime or light-sleep wake splash. James approved startup appearance on firmware 42 and reported a little stutter in the spinning part. Firmware 43 adjusts startup frame pacing; physical smoothness remains to be checked. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-v1/index.html">Original startup concepts</a>.</p>
-<h2 id="update">Firmware update · firmware 43</h2>
-<p>A quiet cyan progress ring on true black, using the same smooth type as Settings. Percent follows bytes written. Checking and Restarting reflect actual update stages; 100% received is not yet a completed update. No decorative progress or continuous animation.</p>
+<h2 id="update">Firmware update · centered revision</h2>
+<p>The progress ring is now centered on the display, with its supporting text moved lower. This centering revision is in the shared renderer and awaits the next firmware release. Percent follows bytes written. Checking and Restarting reflect actual update stages; 100% received is not yet a completed update. No decorative progress or continuous animation.</p>
 <section aria-label="Firmware update states">
 <figure><img src="update-0.png" alt="Updating, empty circular progress track and 0 percent"><figcaption>Starting · 0%</figcaption></figure>
 <figure><img src="update-42.png" alt="Updating, cyan progress arc and 42 percent"><figcaption>Installing · 42%</figcaption></figure>
@@ -60,7 +61,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 <figure><img src="update-restarting.png" alt="Ready at 100 percent with Restarting status"><figcaption>Verified · restarting</figcaption></figure>
 <figure><img src="update-failed.png" alt="Update paused at 42 percent with an amber ring and Please try again"><figcaption>Interrupted · retry available afterward</figcaption></figure>
 </section>
-<p>These are real renderer outputs with example values. Firmware 43 draws this screen when it installs a later update; installing 43 from 42 still uses the old progress screen. Firmware continues to verify the signed manifest and downloaded image before switching slots. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-fw42/index.html">Gallery before the update-screen addition</a>.</p>
+<p>These are shared renderer outputs with example values. Firmware 43 introduced this style; the centered layout shown here is not yet published. The firmware currently installed draws its own update screen, so a layout change appears when that newer firmware performs a subsequent update. Firmware continues to verify the signed manifest and downloaded image before switching slots. <a style="color:#9de3e3" href="snapshots/2026-09-06-startup-fw42/index.html">Gallery before the update-screen addition</a>.</p>
 <h2 id="talking">Talking · firmware 45</h2>
 <section aria-label="Talking state"><figure><img class="animated" src="talking.gif" alt="A small cyan voice pulse moves inside still orbital artwork, with Speaking below"><img class="static" src="talking-14.png" alt="Speaking state with a central voice pulse"><figcaption>Speaking · small center pulse</figcaption></figure></section>
 <p>The outer artwork stays still. Firmware updates only a 48×48 center patch, at up to eight frames per second, after audio has started and roughly 250 ms of PCM is queued. It pauses motion when audio reserve is low, and disables further motion for the turn if a panel transfer exceeds 6 ms. Speaking replaces the previous label once conditions allow it. Very short or sparsely buffered answers may remain still. The pulse is decorative, not a measured voice level.</p>

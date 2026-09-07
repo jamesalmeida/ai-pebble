@@ -8,10 +8,10 @@ This is permanent product documentation, not a temporary mockup. James requested
 
 | Examples | Status |
 | --- | --- |
-| Interactive Startup / Idle / Listening / Thinking puck | New browser proposal for review; complete faster Thinking orb and linked core transitions; firmware remains 45 |
+| Interactive Startup / Idle / Listening / Thinking / Talking puck | New browser proposal for review; continuous orbit with speed blends and fading inner ribbons; firmware remains 45 |
 | Settings home, Sound, Display, Sleep, Device | Implemented/published in firmware 41; appearance approved by James; detailed device checks not reported |
 | Startup A: Ignition | Firmware 42 appearance approved; slight spinning stutter reported; firmware 43 adjusts frame pacing, hardware result pending |
-| Firmware update progress / checking / restarting / interruption | Implemented/published in firmware 43; shared renderer, real progress and stages; device check pending |
+| Firmware update progress / checking / restarting / interruption | Style published in firmware 43; new centered-ring shared renderer revision is unreleased; device check pending |
 | Startup B: Halo / C: Constellation | Retained alternatives; gallery-only |
 | Idle, listening, thinking orbital animations | Implemented/published in firmware 44; hardware smoothness, latency and battery checks pending |
 | Talking center pulse | Implemented/published in firmware 45; guarded partial display path, hardware audio/latency/power checks pending |
@@ -21,13 +21,15 @@ The gallery uses sample values, not live device state. The interactive puck is a
 
 ## Interactive transition review
 
-[Open the single puck](index.html#states) directly in a browser; no build, server or internet connection is required. Choose **Startup**, **Idle**, **Listening** or **Thinking**, or **Play full sequence**. The transition-pace slider adjusts the spring response (320–900 ms, default 560); settling time varies with the current motion. Thinking uses exactly the same closed ribbons as Idle at about 2.5× angular speed. Listening animates the same ribbons more actively with a decorative center signal.
+[Open the single puck](index.html#states) directly in a browser; no build, server or internet connection is required. Choose **Startup**, **Idle**, **Listening**, **Thinking** or **Talking**, or **Play full sequence**. The blend-pace slider adjusts the response (320–900 ms, default 560); settling time varies with the current motion. All four normal states share exactly the same closed outer orbit. Idle rotates slowly; Listening slows to about 65% of Idle speed and fades in active inner ribbons; Thinking speeds up to about 2.5× Idle and fades those inner ribbons out; Talking returns to Listening speed and brings the same inner ribbons back, with a Speaking label. These ribbons are decorative, not an audio-level meter.
 
-Each change gathers the artwork into a persistent luminous core, swaps the hidden geometry, then opens into the next state. Rotation continues through the handoff; rapid clicks retain the current position and velocity and follow the latest selection. Startup automatically hands over to Idle after an illustrative two seconds. This is a review sequence, not a proposed boot wait or a simulated network response.
+Every animation is centered at the display’s geometric center (233,233 on the 466×466 canvas); captions sit below at y=392, with the Listening hint at y=426. Normal state changes never shrink or reset the outer orbit. Angular speed, center activity and captions blend from their current values; rapid clicks follow the latest selection without a phase jump. Only the Startup handoff gathers into a core, swaps hidden geometry and opens into the orbit. Clicking Startup explicitly replays boot. Startup automatically hands over to Idle after an illustrative two seconds. This is a review sequence, not a proposed boot wait or a simulated network response.
 
 **Pause animations** freezes the gallery; state buttons then select still views immediately. Reduced-motion preferences start it paused. Playing the full sequence explicitly resumes motion. The canvas suspends animation when hidden or offscreen and resumes without a large time jump. Fonts are bundled in `assets/fonts/`, with their SIL Open Font License.
 
-`transition-model.js` contains the state/phase/spring model; `transitions.js` draws the canvas and connects the controls. Run `node --test docs/ui-preview/transition-model.test.js` from the repo root for hidden state swaps, rapid changes, startup handoff, paused selection and timing bounds. The preview was checked in Chrome using the local HTML file. Firmware implementation remains pending design review: transitions must follow real state changes without delaying microphone capture or first audio, preserve the guarded Talking path, and stop during sleep.
+`transition-model.js` contains the state/phase/spring model; `transitions.js` draws the canvas and connects the controls. Run `node --test docs/ui-preview/transition-model.test.js` from the repo root for continuous full-size normal transitions, rapid changes, startup handoff/interruption, paused selection, timing bounds and Thinking → Talking → Idle. The preview was checked in Chrome using the local HTML file, including the centered Talking ribbons. Firmware implementation remains pending design review: transitions must follow real state changes without delaying microphone capture or first audio, preserve the guarded Talking path, and stop during sleep. The browser Talking proposal uses a moving outer orbit and inner ribbons; firmware 45 still uses a still outer frame and a guarded 48×48 pulse. Porting larger animation must not bypass the audio-reserve/transfer-time guard or increase first-audio buffering.
+
+The first shrink-between-every-state proposal is preserved in [core-transition snapshot](snapshots/2026-09-06-core-transitions/index.html), including its scripts and fonts. James requested shrink only for Startup → Idle; the live gallery follows the continuous-orbit revision.
 
 ## Updating the gallery
 
@@ -49,13 +51,13 @@ James selected Ignition and removed “pebble” because it is only a working ti
 
 ## Firmware update
 
-[Update examples](index.html#update) are maintained alongside startup/settings. `pebble/include/ui_update.h` is shared by firmware and host preview; examples include 0/42/100%, Checking, Restarting and Interrupted. Actual percentages follow bytes written, Checking precedes final validation, and Ready/Restarting is painted only after successful finalization. Repaints require a changed percentage and at least 100 ms since the previous paint; initial/final/stage changes bypass the throttle. No animation task or extra network activity.
+[Update examples](index.html#update) are maintained alongside startup/settings. The latest unreleased centering revision puts the ring at (233,233), its percentage/status 12px lower and footer 20px lower. Existing round-bounds checks pass across every percentage/stage; generated full-ring pixel bounds are symmetric about the display center. No OTA timing, progress or network behavior changes. Published firmware remains 45; this source-only correction joins the next bumped device build. `pebble/include/ui_update.h` is shared by firmware and host preview; examples include 0/42/100%, Checking, Restarting and Interrupted. Actual percentages follow bytes written, Checking precedes final validation, and Ready/Restarting is painted only after successful finalization. Repaints require a changed percentage and at least 100 ms since the previous paint; initial/final/stage changes bypass the throttle. No animation task or extra network activity.
 
 The firmware currently running draws its own installation screen: upgrading 42→43 still looks old; updates initiated by 43+ use this design. The previous gallery is preserved in `snapshots/2026-09-06-startup-fw42/`. Host renders do not measure transfer speed or panel appearance.
 
 ## Idle, listening and thinking
 
-The [interactive proposal](index.html#states) replaces the sweeping Thinking arcs with Idle's complete orb at a faster pace and adds transitions. This change is **not yet in firmware**. The notes below describe the released implementation retained in the [archived gallery](snapshots/2026-09-06-before-transitions/index.html).
+The [interactive proposal](index.html#states) replaces the sweeping Thinking arcs with the continuous Idle orbit at a faster pace, slows that same orbit for Listening/Talking and fades active inner ribbons in/out. This change is **not yet in firmware**. The notes below describe the released implementation retained in the [archived gallery](snapshots/2026-09-06-before-transitions/index.html).
 
 Firmware 44 uses the existing approved `ui::idle`, `ui::listening` and `ui::thinking` renderers. Idle has slow blue/cyan ribbons and Hold to talk; listening has more active ribbons with Listening / Release to send; thinking has sweeping arcs and Let's find out. No change to the larger-reply concept in this step.
 

@@ -24,10 +24,8 @@
     gradient.addColorStop(1, "rgba(3,9,15,0)");
     disc(x, y, radius, gradient);
   }
-  function ribbons(state) {
-    // Idle and Thinking have IDENTICAL closed geometry; only angular speed
-    // differs in the motion model. Listening varies the same ribbon shape.
-    const listening = state === "listening";
+  function ribbons() {
+    // Every normal state shares the SAME outer orbit. Speed blends continuously.
     const phase = model.phase;
     const breathe = Math.sin(model.time * 0.9) * 5;
     const paths = [];
@@ -37,7 +35,7 @@
       const path = new Path2D();
       for (let i = 0; i < 192; i++) {
         const angle = i * Math.PI * 2 / 192;
-        const radius = 98 + band * 8 + breathe + Math.sin(angle * 3 + phase * 2 + band) * (listening ? 14 : 5);
+        const radius = 98 + band * 8 + breathe + Math.sin(angle * 3 + phase * 2 + band) * 5;
         const x = Math.cos(angle) * radius;
         const y = Math.sin(angle) * radius * (0.635 + band * 0.069);
         const px = x * co - y * si, py = x * si + y * co;
@@ -79,35 +77,48 @@
     const reveal = smooth((model.scale - 0.15) / 0.7);
     // One luminous core survives every state handoff. Geometry and captions
     // are invisible when the current state swaps, so there is no hard cut.
-    glow(232, 212, 44 + 30 * reveal, 0.24 + 0.22 * (1 - reveal));
-    ctx.save(); ctx.translate(232, 212); ctx.scale(model.scale, model.scale);
+    glow(233, 233, 44 + 30 * reveal, 0.24 + 0.22 * (1 - reveal));
+    ctx.save(); ctx.translate(233, 233); ctx.scale(model.scale, model.scale);
     ctx.globalAlpha = reveal;
-    if (model.current === "startup") ignition(); else ribbons(model.current);
+    if (model.current === "startup") ignition(); else ribbons();
     ctx.restore();
     const arrival = smooth(model.age / 1.2);
     const coreRadius = 6 + (model.current === "startup" ? 22 * arrival : 1) * reveal;
-    glow(232, 212, coreRadius + 20, 0.42);
-    disc(232, 212, coreRadius, accent); disc(231, 211, Math.max(3, coreRadius * 0.42), ink);
-    if (model.current === "listening") {
-      ctx.save(); ctx.globalAlpha = reveal;
-      // The central signal grows out of the same core; decorative, not a meter.
-      for (let i = 0; i < 5; i++) {
-        const h = (12 + (Math.sin(model.phase * 3 + i * 0.85) + 1) * 13) * model.scale;
-        ctx.fillStyle = i === 2 ? ink : accent;
-        ctx.beginPath(); ctx.roundRect(211 + i * 9, 212 - h / 2, 6, Math.max(2, h), 3); ctx.fill();
+    glow(233, 233, coreRadius + 20, 0.42);
+    disc(233, 233, coreRadius, accent); disc(232, 232, Math.max(3, coreRadius * 0.42), ink);
+    if (model.activity > 0.001) {
+      ctx.save(); ctx.globalAlpha = reveal * model.activity;
+      ctx.translate(233, 233); ctx.scale(model.scale, model.scale);
+      // Active inner ribbons fade in/out without changing the outer orbit.
+      // Decorative listening/talking activity, not measured audio amplitude.
+      for (let band = 0; band < 3; band++) {
+        const phase = model.time * 2.4 + band * Math.PI / 3;
+        ctx.beginPath();
+        for (let i = 0; i < 96; i++) {
+          const a = i * Math.PI * 2 / 96;
+          const r = 28 + Math.sin(a * 3 + phase * 1.7) * 7;
+          const x = Math.cos(a) * r, y = Math.sin(a) * r * 0.55;
+          const px = x * Math.cos(phase) - y * Math.sin(phase);
+          const py = x * Math.sin(phase) + y * Math.cos(phase);
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath(); ctx.strokeStyle = band === 1 ? ink : accent;
+        ctx.lineWidth = 2; ctx.stroke();
       }
       ctx.restore();
     }
     ctx.save(); ctx.globalAlpha = reveal; ctx.textAlign = "center";
     ctx.fillStyle = muted; ctx.font = '22px "Atkinson Preview", sans-serif';
-    const label = { startup: "Starting up", idle: "Hold to talk", listening: "Listening", thinking: "Let's find out" };
-    ctx.fillText(label[model.current], 232, 371);
-    if (model.current === "listening") {
-      ctx.font = '18px "Atkinson Preview", sans-serif'; ctx.fillText("Release to send", 232, 405);
+    const label = { startup: "Starting up", idle: "Hold to talk", listening: "Listening", thinking: "Let's find out", talking: "Speaking" };
+    for (const state of PebbleMotion.states) {
+      ctx.globalAlpha = reveal * model.labels[state];
+      ctx.fillText(label[state], 233, 392);
     }
+    ctx.globalAlpha = reveal * model.labels.listening;
+    ctx.font = '18px "Atkinson Preview", sans-serif'; ctx.fillText("Release to send", 233, 426);
     ctx.restore(); ctx.restore();
     controls.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.puckState === model.target)));
-    const descriptions = { startup: "Startup → Idle automatically", idle: "Idle · slow, complete orbit", listening: "Listening · more active ribbons", thinking: "Thinking · the idle orb, moving faster" };
+    const descriptions = { startup: "Startup → Idle automatically", idle: "Idle · slow, complete orbit", listening: "Listening · slower orbit, active center ribbons", thinking: "Thinking · faster orbit, quiet center", talking: "Talking · slower orbit, center ribbons return" };
     const text = model.stage === "rest" ? descriptions[model.current] : `Transitioning to ${model.target}`;
     if (text !== lastStatus) { status.textContent = text; lastStatus = text; }
   }
@@ -140,7 +151,7 @@
     if (sequence) { stopSequence(); return; }
     if (paused) window.setGalleryPaused(false);
     model.request("startup");
-    sequence = { elapsed: 0, steps: [{ at: 4, state: "listening" }, { at: 6.5, state: "thinking" }, { at: 10, state: "idle" }] };
+    sequence = { elapsed: 0, steps: [{ at: 4, state: "listening" }, { at: 6.5, state: "thinking" }, { at: 9, state: "talking" }, { at: 12.5, state: "idle" }] };
     sequenceButton.textContent = "Stop sequence"; wake();
   });
   window.addEventListener("gallery-motion", event => {
