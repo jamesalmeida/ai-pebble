@@ -8,7 +8,7 @@ This is permanent product documentation, not a temporary mockup. James requested
 
 | Examples | Status |
 | --- | --- |
-| Settings home, Sound, Display, Sleep, Device | First implementation: firmware 41 |
+| Settings home, Sound, Display, Sleep, Device | Implemented and published in firmware 41; hardware check pending |
 | Idle, listening, thinking orbital animations | Future concepts; not enabled in firmware 41 |
 | Larger left-aligned reply | Future concept; firmware 41 keeps the working reply UI |
 

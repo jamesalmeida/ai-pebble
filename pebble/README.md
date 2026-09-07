@@ -1,15 +1,30 @@
 # Pebble firmware
 
-**Firmware 40 — diagnostics without USB:** open **BOOT+PWR → fw** to see the last failed request and the latest audible playback's buffer counters. The error details survive a successful retry and sleep, but clear on restart. Open the pane again after an update check to restore the diagnostic view. This is a diagnostic release, not a network/stutter fix; fw 39's audio worker, startup buffer, cancellation, and Wi-Fi-off sleep are unchanged.
+**Firmware 41 — settings first (published and signed-download verified):** [permanent UI gallery](../docs/ui-preview/index.html), with [dated snapshot](../docs/ui-preview/snapshots/2026-09-06/index.html). The gallery's settings use the same `ui_draw.h` as firmware. Its orbital animations and larger reply are **future concepts**, retained for later work. Firmware 41 preserves fw 40's original animation/reply/error/timer/charge rendering and audio/network/cancel/sleep paths.
 
-- `last fail`: `wifi`, `config`, `tls` (DNS/TCP/TLS setup), `upload`, `headers`, `http`, or `body-error`.
-- `wifi`, `tls A/B` (first/second attempt), `send`, `head`, and `total`: elapsed milliseconds; **−1** means that stage wasn't attempted. `HTTP 0` means no status was parsed.
-- `last play wait`: longest observed empty software-queue wait before more audio arrived. `q`: queue high-water bytes. `zero`: I2S writes returning zero. These are the **latest playback's** counters, which may be a different attempt from `last fail`; they are not measured speaker/DMA underruns.
+**BOOT+PWR → Sound / Display / Sleep / Device**. Sound has volume and mute; Display brightness and rotation; Sleep the existing idle presets; Device Wi-Fi and Firmware. A distinct back arrow returns one level. Settings ignore swipes/empty taps; reply swipes still scroll as before. Volume/brightness/sleep use separate −/+ targets; tap the value pill for mute/rotation/firmware. Settings battery updates still use the existing 2 Hz read and repaint only on changes, now on every category page. Serial commands and NVS keys/ranges are unchanged.
 
-After a `net?`, read the `last fail` line and its timing rows. After a first-word pause, read the two `last play`/`q` rows. No extra HTTP, persistent settings, or idle polling is added.
+Settings use black backgrounds and pre-rasterized smooth type in the existing canvas. No UI framework, new task, runtime font engine, HTTP request, or idle/sleep polling. Cold sleep and the active-turn path are untouched. Real panel appearance and touch behavior require hardware checks.
 
+**fw 40 diagnostics retained:** **BOOT+PWR → Device → Firmware** shows the latest non-canceled request failure and the latest audible playback counters. Failure details survive successful retries/light sleep; restart clears them. Reopen Firmware after an update check to restore diagnostics.
 
-**Latest fw 39 test:** earlier short/story replies were clean and the story started fast, but a later retry paused after its first word. Intermittent `net?` failures also remain. The new USB cable exposes the puck, but serial output is silent; restore and verify logging before more test questions. Keep 39 installed while investigating.
+- `last fail`: `wifi`, `config`, `tls` (DNS/TCP/TLS), `upload`, `headers`, `http`, or `body-error`.
+- `wifi`, `tls A/B`, `send`, `head`, `total`: milliseconds; **−1** means unattempted. `HTTP 0` means no parsed status.
+- `last play wait`: longest empty software-queue wait. `q`: high-water bytes. `zero`: I2S write-0 count. These may belong to a different turn than the retained failure and are not physical speaker/DMA underruns.
+
+From 40/older install via **BOOT+PWR → fw → Check for updates → Yes**. In 41, use **Device → Firmware**. Latest post-40 feedback: three clean questions plus post-sleep and longer-story success. Fw 41 hardware checks remain open in #102; root cause of the earlier intermittent `net?`/pause is still unconfirmed. USB produced no bytes on this Mac; no USB flash was done.
+
+## UI verification
+
+```sh
+python3 scripts/preview-pebble-ui.py
+c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/ui_draw_test.cpp -o /tmp/pebble-ui-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-ui-test
+```
+
+The host test checks round-screen bounds across 750 animation frames, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, and interruptible animation. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.
+
+The historical implementation notes below describe the preserved audio baseline. Current settings behavior above takes precedence over old row references; the fw 39 unmuted display freeze still takes precedence over historical karaoke descriptions.
 
 **fw 39 live audio feeding:** one PCM worker reads a bounded 64 KiB PSRAM ring while the main loop receives frames and saves Replay. It starts at the same 3200-byte (~100 ms) watermark, or END for a shorter answer. It only copies PCM and writes I2S: no display, touch/I2C, network, or serial work. The screen remains frozen for unmuted streams; no live UI worker. Mute text is drawn on the main task without an audio worker. END drains the ring and DMA tail before committing full reply/Replay; cancel/error abort and join before freeing memory, preserving the previous reply. No worker survives into idle/sleep. Local Replay/WAV and Wi-Fi-off light sleep remain unchanged. The exact first successful I2S timestamp is captured on the worker and applied after join for the existing release→first-audio latency report. Serial `utter stream` reports received/written bytes, frame gaps, queue high water/backpressure/empty wait, and I2S write-0 counts after playback; these are diagnostic timing observations, not measured audible underruns.
 

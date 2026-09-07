@@ -3,6 +3,8 @@
 #include <memory>
 #include <new>
 #include "pcm_ring.h"
+#include "ui_draw.h"
+namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include <math.h>
 #include <Preferences.h>
@@ -537,7 +539,7 @@ static String gSpeechBody;
 static bool gSpeechEyebrow = false;
 
 enum class Screen : uint8_t { Idle, Reply, Settings };
-enum class SetPane : uint8_t { Main, Fw };
+enum class SetPane : uint8_t { Main, Sound, Display, Sleep, Device, Fw };
 static Screen gScreen = Screen::Idle;
 static Screen gSettingsFrom = Screen::Idle;
 static SetPane gSetPane = SetPane::Main;
@@ -670,44 +672,9 @@ static void drawCenteredAt(const char *s, int16_t cx, int16_t y, uint8_t size,
   gfx->print(s);
 }
 
-static const int16_t kSetRowX = 70;
-static const int16_t kSetRowW = 326;
-// fw 29 — 64 px rows (~6 mm on the 1.75″ 466 glass) so a finger can
-// hit bright / vol / idle / mute without a miss. Title + bat + back
-// stay pinned; wifi…fw live in a swipe-scroll viewport (same dy
-// language as last-reply text).
-static const int16_t kSetRowH = 64;
-static const int16_t kSetRowGap = 4;
-static const int16_t kFwBackH = 36; // fw pane only — keep the pill clear
-static const int16_t kSetTitleY = 40;
-static const int16_t kSetBatY = 72;
-static const int16_t kSetBatH = 28;
-static const int16_t kSetBackY = 104;
-static const int16_t kSetListY0 = 172;
-static const int16_t kSetListY1 = 428;
-static const int16_t kSetListCount = 7; // wifi, rotate, mute, bright, vol, idle, fw
-// fw 28 — stepper cluster on bright / vol / idle. Value is centered
-// here with geometric chevrons on each side. Hit split is this X
-// (not the row midpoint): fw 26 drew `60m` on the far right, so a
-// mid-row split put the number entirely in the + half and idle
-// only went up. Whole row is still the target — generous pads,
-// not the glyph alone.
-static const int16_t kSetStepValCx = 284;
-static const int16_t kSetStepLeftCx = 220;
-static const int16_t kSetStepRightCx = 352;
-static int16_t gSetScroll = 0;
-static_assert((kSetTitleY & 1) == 0 && (kSetBatY & 1) == 0 &&
-                  (kSetBatH & 1) == 0 && (kSetBackY & 1) == 0 &&
-                  (kSetListY0 & 1) == 0 && (kSetListY1 & 1) == 0 &&
-                  (kSetRowH & 1) == 0 && (kSetRowGap & 1) == 0 &&
-                  (kSetStepValCx & 1) == 0 && (kSetStepLeftCx & 1) == 0 &&
-                  (kSetStepRightCx & 1) == 0,
-              "settings rows must be even");
-// Firmware detail pane (#47). Own back row — title + large version
-// would collide with kSetBackY. All even for CO5300.
+// Firmware detail pane keeps its OTA confirmation and retained diagnostics.
 static const int16_t kFwTitleY = 56;
 static const int16_t kFwVerY = 96;
-static const int16_t kFwBackY = 156;
 static const int16_t kFwPillX = 80;
 static const int16_t kFwPillY = 220;
 static const int16_t kFwPillW = 306;
@@ -723,8 +690,6 @@ static_assert((kFwPillX & 1) == 0 && (kFwPillY & 1) == 0 &&
 static_assert((kFwNoCx & 1) == 0 && (kFwYesCx & 1) == 0 &&
                   (kFwYesCy & 1) == 0 && (kFwYesR & 1) == 0,
               "fw Cancel/Yes discs must be even");
-static const int16_t kBatBodyX = 128;
-static const int16_t kBatBodyY = 76;
 static const int16_t kBatBodyW = 48;
 static const int16_t kBatBodyH = 20;
 static const int16_t kBatNubW = 4;
@@ -1021,125 +986,18 @@ static void drawBatteryIcon(int16_t x, int16_t y, int16_t scale,
 // Settings strip: label + icon + percent. Not a row — redraw this
 // alone when the snap changes so settings does not flash.
 static void drawBatteryMeter(const BatSnap &s) {
-  const uint16_t bg = gfx->color565(0, 8, 28);
-  const uint16_t outline = gfx->color565(140, 190, 255);
-  fillEven(kSetRowX, kSetBatY, kSetRowW, kSetBatH, bg);
+  char value[12];
+  batLabel(s, value, sizeof(value));
+  ui::batteryHeader(*gfx, s.pct, s.chg, value);
 
-  gfx->setTextSize(2);
-  gfx->setTextColor(RGB565_WHITE);
-  gfx->setCursor(86, (kSetBatY + 4) & ~1);
-  gfx->print("bat");
-
-  drawBatteryIcon(kBatBodyX, kBatBodyY, 1, s, bg, outline);
-
-  char right[12];
-  batLabel(s, right, sizeof(right));
-  gfx->setTextColor(outline);
-  int16_t x1, y1;
-  uint16_t tw, th;
-  gfx->getTextBounds(right, 0, 0, &x1, &y1, &tw, &th);
-  int16_t rx = (380 - (int16_t)tw) & ~1;
-  if (rx < 190) rx = 190;
-  gfx->setCursor(rx, (kSetBatY + 4) & ~1);
-  gfx->print(right);
 }
 
 static void presentSettingsBat(const BatSnap &s) {
-  if (gScreen != Screen::Settings || gSetPane != SetPane::Main) return;
+  if (gScreen != Screen::Settings || gSetPane == SetPane::Fw) return;
   if (batSame(s, gBat)) return;
   gBat = s;
   drawBatteryMeter(s);
   present();
-}
-
-static int16_t setRowTextY(int16_t y, int16_t h) {
-  return (y + ((h - 16) / 2)) & ~1;
-}
-
-static void drawSettingRowH(int16_t y, int16_t h, const char *left,
-                            const char *right) {
-  fillEven(kSetRowX, y, kSetRowW, h, gfx->color565(16, 36, 70));
-  gfx->setTextSize(2);
-  gfx->setTextColor(RGB565_WHITE);
-  gfx->setCursor(86, setRowTextY(y, h));
-  gfx->print(left);
-  if (right && right[0]) {
-    int16_t x1, y1;
-    uint16_t tw, th;
-    gfx->getTextBounds(right, 0, 0, &x1, &y1, &tw, &th);
-    int16_t rx = (380 - (int16_t)tw) & ~1;
-    if (rx < 220) rx = 220;
-    gfx->setTextColor(gfx->color565(140, 190, 255));
-    gfx->setCursor(rx, setRowTextY(y, h));
-    gfx->print(right);
-  }
-}
-
-static void drawSettingRow(int16_t y, const char *left, const char *right) {
-  drawSettingRowH(y, kSetRowH, left, right);
-}
-
-// Geometric ◀ / ▶ via even 2 px bands. No font glyph — fw 13's
-// C-arrow read broken. dir < 0 = left, dir > 0 = right.
-static void drawChevron(int16_t cx, int16_t cy, int dir, uint16_t color) {
-  const int16_t w = 12;
-  const int16_t h = 16;
-  cx &= ~1;
-  cy &= ~1;
-  const int16_t y0 = (cy - h / 2) & ~1;
-  const int16_t bands = h / 2;
-  const int16_t midBand = bands / 2;
-  for (int16_t dy = 0; dy < h; dy += 2) {
-    const int16_t band = dy / 2;
-    const int16_t fromEnd =
-        (band < midBand) ? (int16_t)(band + 1) : (int16_t)(bands - band);
-    int16_t span = (int16_t)((int32_t)w * fromEnd / midBand);
-    span &= ~1;
-    if (span < 2) span = 2;
-    const int16_t x0 =
-        dir > 0 ? (cx - w / 2) & ~1 : (cx + w / 2 - span) & ~1;
-    fillEven(x0, y0 + dy, span, 2, color);
-  }
-}
-
-// bright / vol / idle: label + ← value →. Chevrons dim at the clamp
-// so 15m / 100% / off do not look like they wrap.
-static void drawStepperRow(int16_t y, const char *left, const char *value,
-                           bool canDown, bool canUp) {
-  fillEven(kSetRowX, y, kSetRowW, kSetRowH, gfx->color565(16, 36, 70));
-  gfx->setTextSize(2);
-  gfx->setTextColor(RGB565_WHITE);
-  gfx->setCursor(86, setRowTextY(y, kSetRowH));
-  gfx->print(left);
-  const int16_t cy = (y + kSetRowH / 2) & ~1;
-  const uint16_t on = gfx->color565(140, 190, 255);
-  const uint16_t dim = gfx->color565(50, 70, 100);
-  drawChevron(kSetStepLeftCx, cy, -1, canDown ? on : dim);
-  drawChevron(kSetStepRightCx, cy, 1, canUp ? on : dim);
-  if (value && value[0]) {
-    drawCenteredAt(value, kSetStepValCx, setRowTextY(y, kSetRowH), 2, on);
-  }
-}
-
-static int16_t setRowStride() { return (int16_t)(kSetRowH + kSetRowGap); }
-
-static int16_t setListMaxScroll() {
-  const int16_t content = (int16_t)(kSetListCount * setRowStride());
-  const int16_t view = (int16_t)(kSetListY1 - kSetListY0);
-  int16_t max = (int16_t)(content - view);
-  if (max < 0) max = 0;
-  return max & ~1;
-}
-
-static void clampSetScroll() {
-  const int16_t max = setListMaxScroll();
-  if (gSetScroll < 0) gSetScroll = 0;
-  if (gSetScroll > max) gSetScroll = max;
-  gSetScroll &= ~1;
-}
-
-static int16_t setListRowY(int i) {
-  return (int16_t)(kSetListY0 + i * setRowStride() - gSetScroll);
 }
 
 static void idleLabel(char *out, size_t n) {
@@ -1160,72 +1018,30 @@ static bool idleCanUp() {
   return gIdleSec != kIdlePresets[kIdlePresetN - 1];
 }
 
-static int stepperDir(int16_t x) { return x < kSetStepValCx ? -1 : 1; }
-
-static void clipLabel(const String &in, char *out, size_t maxn) {
-  size_t n = in.length();
-  if (n >= maxn) n = maxn - 1;
-  memcpy(out, in.c_str(), n);
-  out[n] = 0;
-}
-
 static void paintSettingsMain(bool readBat) {
   applyBright();
-  const uint16_t bg = gfx->color565(0, 8, 28);
-  gfx->fillScreen(bg);
-
-  String ssid;
-  if (WiFi.status() == WL_CONNECTED) {
-    ssid = WiFi.SSID();
-  } else if (gWifiN > 0) {
-    ssid = gWifi[0].ssid;
-  } else {
-    ssid = "none";
-  }
-  char wifi[12];
-  clipLabel(ssid, wifi, sizeof(wifi));
-  char fw[8];
+  const String ssid = WiFi.status() == WL_CONNECTED ? WiFi.SSID()
+                      : gWifiN > 0 ? gWifi[0].ssid : "Not connected";
+  char fw[8], brt[8], vol[8], idle[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
-  char brt[8];
-  char vol[8];
-  char idle[8];
   snprintf(brt, sizeof(brt), "%d%%", (int)gBrt);
   snprintf(vol, sizeof(vol), "%d%%", (int)gVol);
   idleLabel(idle, sizeof(idle));
-
-  clampSetScroll();
-  const int16_t yWifi = setListRowY(0);
-  const int16_t yRot = setListRowY(1);
-  const int16_t yMute = setListRowY(2);
-  const int16_t yBrt = setListRowY(3);
-  const int16_t yVol = setListRowY(4);
-  const int16_t yIdle = setListRowY(5);
-  const int16_t yFw = setListRowY(6);
-  drawSettingRow(yWifi, "wifi", wifi);
-  drawSettingRow(yRot, "rotate", rotPrefLabel());
-  drawSettingRow(yMute, "mute", gMute ? "on" : "off");
-  drawStepperRow(yBrt, "bright", brt, gBrt > kBrtMin, gBrt < kBrtMax);
-  drawStepperRow(yVol, "vol", vol, gVol > 0, gVol < kVolMax);
-  drawStepperRow(yIdle, "idle", idle, idleCanDown(), idleCanUp());
-  drawSettingRow(yFw, "fw", fw); // tap → version + Check for updates (#47)
-
-  // Cover rows that scrolled under the pinned chrome / below the glass.
-  fillEven(0, 0, LCD_WIDTH, kSetListY0, bg);
-  fillEven(0, kSetListY1, LCD_WIDTH, LCD_HEIGHT - kSetListY1, bg);
-  drawCentered("settings", kSetTitleY, 3, RGB565_WHITE);
-  drawSettingRowH(kSetBackY, kSetRowH, "back", "tap");
+  const String rotation = rotIsAuto() ? String("Auto") : String(rotPrefLabel()) + "°";
+  const ui::SettingsValues values{vol, brt, gIdleSec ? idle : "Off", rotation.c_str(), ssid.c_str(), fw,
+    gMute, gVol > 0, gVol < kVolMax, gBrt > kBrtMin, gBrt < kBrtMax,
+    idleCanDown(), idleCanUp()};
+  const auto page = gSetPane == SetPane::Sound ? ui::SettingsPage::Sound
+    : gSetPane == SetPane::Display ? ui::SettingsPage::Display
+    : gSetPane == SetPane::Sleep ? ui::SettingsPage::Sleep
+    : gSetPane == SetPane::Device ? ui::SettingsPage::Device : ui::SettingsPage::Home;
+  ui::settings(*gfx, page, values);
   if (readBat) {
     gBat = readBattery();
     applyBatFlags(gBat);
     gBatMs = millis();
   }
   drawBatteryMeter(gBat);
-  if (gSetScroll > 0) {
-    fillEven(228, (kSetListY0 - 10) & ~1, 10, 6, gfx->color565(80, 140, 220));
-  }
-  if (gSetScroll < setListMaxScroll()) {
-    fillEven(228, kSetListY1, 10, 6, gfx->color565(80, 140, 220));
-  }
   present();
   gScreen = Screen::Settings;
 }
@@ -1236,7 +1052,6 @@ static void showSettings() {
     gSetPane = SetPane::Main;
     gFwUi = FwUi::Idle;
     gFwRemote = 0;
-    gSetScroll = 0;
   }
   resetSettingsTouch();
   stopOrb();
@@ -1265,23 +1080,23 @@ static void drawFwPane() {
   stopOrb();
   ensureAwake();
   applyBright();
-  gfx->fillScreen(gfx->color565(0, 8, 28));
-  drawCentered("firmware", kFwTitleY, 3, RGB565_WHITE);
+  gfx->fillScreen(ui::black);
+  ui::center(*gfx, "Firmware", kFwTitleY, ui::title, RGB565_WHITE);
   char ver[12];
   snprintf(ver, sizeof(ver), "%d", FW_VERSION);
-  drawCentered(ver, kFwVerY, 5, RGB565_WHITE);
-  drawSettingRowH(kFwBackY, kFwBackH, "back", "tap");
+  ui::center(*gfx, ver, kFwVerY, ui::title, RGB565_WHITE);
+  ui::backButton(*gfx);
 
   const bool showPill = (gFwUi != FwUi::Checking && gFwUi != FwUi::Newer);
   if (showPill) {
     fillEvenPill(kFwPillX, kFwPillY, kFwPillW, kFwPillH,
-                 gfx->color565(16, 36, 70));
-    drawCentered("Check for updates", (kFwPillY + 14) & ~1, 2,
-                 gfx->color565(180, 220, 255));
+                 ui::surface);
+    ui::center(*gfx, "Check for updates", (kFwPillY + 14) & ~1, ui::small,
+                 ui::accent);
   }
 
   const char *st = nullptr;
-  uint16_t stc = gfx->color565(140, 190, 255);
+  uint16_t stc = ui::muted;
   char newer[20];
   int16_t sy = kFwStatY;
   switch (gFwUi) {
@@ -1297,7 +1112,7 @@ static void drawFwPane() {
       break;
     case FwUi::Newer:
       snprintf(newer, sizeof(newer), "fw %ld", gFwRemote);
-      drawCentered(newer, kFwPillY, 3, RGB565_WHITE);
+      ui::center(*gfx, newer, kFwPillY, ui::title, RGB565_WHITE);
       st = "update?";
       sy = kFwPillY + 40;
       break;
@@ -1328,38 +1143,38 @@ static void drawFwPane() {
     default:
       break;
   }
-  if (st) drawCentered(st, sy, 2, stc);
+  if (st) ui::center(*gfx, st, sy, ui::small, stc);
 
   if (gFwUi == FwUi::Idle) {
     // Owner/debug details only. Never paint these during an utter, and leave
     // the OTA status and Yes/No confirmation layout untouched.
     const auto &d = gLastRequestFailure;
     char line[64];
-    const uint16_t ink = gfx->color565(160, 190, 220);
+    const uint16_t ink = ui::muted;
     snprintf(line, sizeof(line), "last fail: %s", d.stage ? d.stage : "none");
-    drawCentered(line, 284, 2, ink);
+    ui::center(*gfx, line, 284, ui::small, ink);
     if (d.stage) {
       snprintf(line, sizeof(line), "wifi %d tls %d/%d", d.wifi, d.tls1, d.tls2);
-      drawCentered(line, 308, 2, ink);
+      ui::center(*gfx, line, 308, ui::small, ink);
       snprintf(line, sizeof(line), "send %d head %d", d.upload, d.headers);
-      drawCentered(line, 332, 2, ink);
+      ui::center(*gfx, line, 332, ui::small, ink);
       snprintf(line, sizeof(line), "HTTP %d total %lu ms", d.http, (unsigned long)d.total);
-      drawCentered(line, 356, 2, ink);
+      ui::center(*gfx, line, 356, ui::small, ink);
     }
     const auto &p = gLastPlaybackDiagnostic;
     if (p.valid) {
       snprintf(line, sizeof(line), "last play wait %lu ms", (unsigned long)p.wait);
-      drawCentered(line, 388, 2, ink);
+      ui::center(*gfx, line, 388, ui::small, ink);
       snprintf(line, sizeof(line), "q %lu zero %lu", (unsigned long)p.high, (unsigned long)p.zero);
-      drawCentered(line, 410, 2, ink);
+      ui::center(*gfx, line, 410, ui::small, ink);
     }
   }
 
   if (gFwUi == FwUi::Newer) {
-    fillEvenDisc(kFwNoCx, kFwYesCy, kFwYesR, gfx->color565(16, 36, 70));
-    fillEvenDisc(kFwYesCx, kFwYesCy, kFwYesR, gfx->color565(20, 70, 50));
-    drawCenteredAt("no", kFwNoCx, kFwYesCy - 8, 2, RGB565_WHITE);
-    drawCenteredAt("yes", kFwYesCx, kFwYesCy - 8, 2, RGB565_WHITE);
+    fillEvenDisc(kFwNoCx, kFwYesCy, kFwYesR, ui::surface);
+    fillEvenDisc(kFwYesCx, kFwYesCy, kFwYesR, ui::surface);
+    ui::center(*gfx, "no", kFwYesCy - 12, ui::small, ui::ink, ui::surface, kFwNoCx);
+    ui::center(*gfx, "yes", kFwYesCy - 12, ui::small, ui::ink, ui::surface, kFwYesCx);
   }
 
   present();
@@ -1712,7 +1527,7 @@ static void pollAwakeBattery() {
   const BatSnap s = readBattery();
   const bool wasWarn = gBatWarn;
   applyBatFlags(s);
-  if (gScreen == Screen::Settings && gSetPane == SetPane::Main) {
+  if (gScreen == Screen::Settings && gSetPane != SetPane::Fw) {
     presentSettingsBat(s);
     gBat = s;
   } else {
@@ -1947,7 +1762,7 @@ static void bumpIdle(int dir) {
 }
 
 static void refreshSettingsIfOpen() {
-  if (gScreen == Screen::Settings && gSetPane == SetPane::Main) showSettings();
+  if (gScreen == Screen::Settings && gSetPane != SetPane::Fw) showSettings();
 }
 
 static void cycleRotPref() {
@@ -2139,24 +1954,10 @@ static void nativeToLogical(int16_t nx, int16_t ny, int16_t *lx, int16_t *ly) {
   }
 }
 
-static bool inSettingRowH(int16_t x, int16_t y, int16_t rowY, int16_t h) {
-  return x >= kSetRowX && x < kSetRowX + kSetRowW && y >= rowY &&
-         y < rowY + h;
-}
-
-static bool inSettingRow(int16_t x, int16_t y, int16_t rowY) {
-  return inSettingRowH(x, y, rowY, kSetRowH);
-}
-
-static bool inSetListRow(int16_t x, int16_t y, int index) {
-  if (y < kSetListY0 || y >= kSetListY1) return false;
-  return inSettingRow(x, y, setListRowY(index));
-}
-
 static void handleFwTap(int16_t x, int16_t y) {
   if (gFwUi == FwUi::Checking) return;
-  if (inSettingRowH(x, y, kFwBackY, kFwBackH)) {
-    gSetPane = SetPane::Main;
+  if (ui::hit(x, y, ui::backX, ui::backY, ui::backR+6)) {
+    gSetPane = SetPane::Device;
     gFwUi = FwUi::Idle;
     gFwRemote = 0;
     showSettings();
@@ -2181,70 +1982,49 @@ static void handleFwTap(int16_t x, int16_t y) {
     checkFwUpdate();
     return;
   }
-  gSetPane = SetPane::Main;
-  gFwUi = FwUi::Idle;
-  gFwRemote = 0;
-  showSettings();
 }
 
 static void handleSettingsTap(int16_t x, int16_t y) {
   noteIdleActivity();
-  if (gSetPane == SetPane::Fw) {
-    handleFwTap(x, y);
+  if (gSetPane == SetPane::Fw) { handleFwTap(x, y); return; }
+  if (ui::hit(x, y, ui::backX, ui::backY, ui::backR+6)) {
+    if (gSetPane == SetPane::Main) hideSettings();
+    else { gSetPane = SetPane::Main; showSettings(); }
     return;
   }
-  if (inSetListRow(x, y, 1)) {
-    cycleRotPref();
-    persistRotPref();
-    if (rotIsAuto()) persistRotSnap();
-    gfx->setRotation(gRot);
+  if (gSetPane == SetPane::Main) {
+    switch (ui::homeTarget(x, y)) {
+      case 0: gSetPane = SetPane::Sound; break;
+      case 1: gSetPane = SetPane::Display; break;
+      case 2: gSetPane = SetPane::Sleep; break;
+      case 3: gSetPane = SetPane::Device; break;
+      default: return;
+    }
     showSettings();
-    Serial.printf("OK rot %s tap\n", rotPrefLabel());
     return;
   }
-  if (inSetListRow(x, y, 2)) {
-    gMute = !gMute;
-    persistMute();
-    showSettings();
-    Serial.printf("OK mute %d tap\n", gMute ? 1 : 0);
-    return;
+  bool changed = false;
+  const int direction = ui::stepTarget(x, y, gSetPane == SetPane::Sleep ? 242 : 212);
+  if (gSetPane == SetPane::Sound) {
+    if (direction) { bumpVol(direction); changed = true; }
+    else if (ui::valueTarget(x, y)) {
+      gMute = !gMute; persistMute(); changed = true;
+    }
+  } else if (gSetPane == SetPane::Display) {
+    if (direction) { bumpBrt(direction); changed = true; }
+    else if (ui::valueTarget(x, y)) {
+      cycleRotPref(); persistRotPref();
+      if (rotIsAuto()) persistRotSnap();
+      gfx->setRotation(gRot);
+      changed = true;
+    }
+  } else if (gSetPane == SetPane::Sleep) {
+    if (direction) { bumpIdle(direction); changed = true; }
+  } else if (gSetPane == SetPane::Device && ui::valueTarget(x, y)) {
+    gSetPane = SetPane::Fw; gFwUi = FwUi::Idle; gFwRemote = 0;
+    changed = true;
   }
-  if (inSetListRow(x, y, 3)) {
-    bumpBrt(stepperDir(x));
-    showSettings();
-    Serial.printf("OK brt %d tap\n", (int)gBrt);
-    return;
-  }
-  if (inSetListRow(x, y, 4)) {
-    bumpVol(stepperDir(x));
-    showSettings();
-    Serial.printf("OK vol %d tap\n", (int)gVol);
-    return;
-  }
-  if (inSetListRow(x, y, 5)) {
-    bumpIdle(stepperDir(x));
-    showSettings();
-    char idle[8];
-    idleLabel(idle, sizeof(idle));
-    Serial.printf("OK idle %s tap\n", idle);
-    return;
-  }
-  if (inSetListRow(x, y, 6)) {
-    gSetPane = SetPane::Fw;
-    gFwUi = FwUi::Idle;
-    gFwRemote = 0;
-    showSettings();
-    Serial.println("fw pane");
-    return;
-  }
-  if (inSetListRow(x, y, 0)) {
-    return;
-  }
-  if (x >= kSetRowX && x < kSetRowX + kSetRowW && y >= kSetBatY &&
-      y < kSetBatY + kSetBatH) {
-    return;
-  }
-  hideSettings();
+  if (changed) showSettings();
 }
 
 static bool readRawTouch(int16_t *nx, int16_t *ny) {
@@ -2258,8 +2038,7 @@ static bool readRawTouch(int16_t *nx, int16_t *ny) {
 }
 
 static bool gSetFinger = false;
-static int16_t gSetFingerX = 0, gSetFingerY = 0, gSetLastY = 0;
-static int16_t gSetAcc = 0;
+static int16_t gSetFingerX = 0, gSetFingerY = 0;
 static bool gSetMoved = false;
 static uint8_t gSetGone = 0;
 static uint32_t gSetIgnoreUntil = 0;
@@ -2268,39 +2047,11 @@ static void resetSettingsTouch() {
   gSetFinger = false;
   gSetGone = 0;
   gSetMoved = false;
-  gSetAcc = 0;
   gSetIgnoreUntil = millis() + TAP_MS;
 }
 
 static void pollSettingsTouch() {
-  if (gScreen != Screen::Settings || !gTouchOk) return;
-  if (gSetPane == SetPane::Fw) {
-    // Fw pane is not the scrolling list — tap only.
-    if (millis() < gSetIgnoreUntil) return;
-    int16_t nx, ny, lx, ly;
-    const bool down = readRawTouch(&nx, &ny);
-    if (down) {
-      nativeToLogical(nx, ny, &lx, &ly);
-      gSetGone = 0;
-      noteIdleActivity();
-      if (!gSetFinger) {
-        gSetFinger = true;
-        gSetFingerX = lx;
-        gSetFingerY = ly;
-      }
-      return;
-    }
-    if (!gSetFinger) return;
-    if (++gSetGone < 2) return;
-    const int16_t tx = gSetFingerX, ty = gSetFingerY;
-    gSetFinger = false;
-    gSetGone = 0;
-    handleSettingsTap(tx, ty);
-    gSetIgnoreUntil = millis() + TAP_MS;
-    return;
-  }
-  if (millis() < gSetIgnoreUntil) return;
-
+  if (gScreen != Screen::Settings || !gTouchOk || millis() < gSetIgnoreUntil) return;
   int16_t nx, ny, lx, ly;
   const bool down = readRawTouch(&nx, &ny);
   if (down) {
@@ -2309,40 +2060,17 @@ static void pollSettingsTouch() {
     noteIdleActivity();
     if (!gSetFinger) {
       gSetFinger = true;
-      gSetFingerX = lx;
-      gSetFingerY = ly;
-      gSetLastY = ly;
+      gSetFingerX = lx; gSetFingerY = ly;
       gSetMoved = false;
-      gSetAcc = 0;
-    } else {
-      const int16_t dy = (int16_t)(gSetLastY - ly);
-      gSetLastY = ly;
-      if (abs((int)ly - (int)gSetFingerY) > 12 ||
-          abs((int)lx - (int)gSetFingerX) > 12) {
-        gSetMoved = true;
-      }
-      if (gSetMoved && gSetPane == SetPane::Main) {
-        gSetAcc = (int16_t)(gSetAcc + dy);
-        int steps = gSetAcc / 2;
-        if (steps) {
-          gSetAcc = (int16_t)(gSetAcc - steps * 2);
-          const int16_t before = gSetScroll;
-          gSetScroll = (int16_t)(gSetScroll + steps);
-          clampSetScroll();
-          if (gSetScroll != before) paintSettingsMain(false);
-        }
-      }
+    } else if (abs((int)lx-gSetFingerX) > 12 || abs((int)ly-gSetFingerY) > 12) {
+      gSetMoved = true;
     }
     return;
   }
-  if (!gSetFinger) return;
-  if (++gSetGone < 2) return;
+  if (!gSetFinger || ++gSetGone < 2) return;
   const bool moved = gSetMoved;
   const int16_t tx = gSetFingerX, ty = gSetFingerY;
-  gSetFinger = false;
-  gSetGone = 0;
-  gSetMoved = false;
-  gSetAcc = 0;
+  gSetFinger = false; gSetGone = 0; gSetMoved = false;
   gSetIgnoreUntil = millis() + TAP_MS;
   if (!moved) handleSettingsTap(tx, ty);
 }

@@ -1,21 +1,23 @@
 # grok-pebble
 
-**Latest follow-up:** James reports three clean questions, followed by successful post-sleep and longer-story tests after the fw 40 release. Keep 40 as the working baseline. Longer-term reliability and battery endurance remain to be measured; the earlier failure’s root cause is unconfirmed.
-
-**Firmware 40 — diagnostics without USB:** open **BOOT+PWR → fw** to see the last failed request and the latest audible playback's buffer counters. The error details survive a successful retry and sleep, but clear on restart. Open the pane again after an update check to restore the diagnostic view. This is a diagnostic release, not a network/stutter fix; fw 39's audio worker, startup buffer, cancellation, and Wi-Fi-off sleep are unchanged.
-
-- `last fail`: `wifi`, `config`, `tls` (DNS/TCP/TLS setup), `upload`, `headers`, `http`, or `body-error`.
-- `wifi`, `tls A/B` (first/second attempt), `send`, `head`, and `total`: elapsed milliseconds; **−1** means that stage wasn't attempted. `HTTP 0` means no status was parsed.
-- `last play wait`: longest observed empty software-queue wait before more audio arrived. `q`: queue high-water bytes. `zero`: I2S writes returning zero. These are the **latest playback's** counters, which may be a different attempt from `last fail`; they are not measured speaker/DMA underruns.
-
-After a `net?`, read the `last fail` line and its timing rows. After a first-word pause, read the two `last play`/`q` rows. No extra HTTP, persistent settings, or idle polling is added.
-
-
-**Latest fw 39 test:** earlier short/story replies were clean and the story started fast, but a later retry paused after its first word. Intermittent `net?` failures also remain. The new USB cable exposes the puck, but serial output is silent; restore and verify logging before more test questions. Keep 39 installed while investigating.
-
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
-**Firmware 39 — live audio feeding:** network reception now continues while a dedicated task feeds the speaker from a 64 KiB buffer. Playback still starts at ~100 ms buffered; it does not wait for that buffer to fill. The screen stays frozen until the full answer is ready, and there is no live display worker. This targets the remaining live stutter in fw 38 (Replay was perfect; BOOT cancel worked well). The working cancel fixes and battery-saving sleep are preserved. Install: **BOOT+PWR → fw → Check for updates → Yes**. Compare several live answers with Replay, including after sleep, and test BOOT cancel. James confirmed firmware 39 is installed and his latest live reply had no stutter. Repeated testing, including after sleep, remains pending.
+**Firmware 41 — settings first (published):** true-black settings, smooth readable text, four focused categories, large controls, and a separate back arrow. [Animated preview](docs/ui-preview/index.html) · [Screen overview](docs/ui-preview/overview.png). The gallery is permanent repository documentation, with a [dated snapshot](docs/ui-preview/snapshots/2026-09-06/index.html) for future comparisons. Settings are the first implementation; the animation and reply examples are future concepts. These are host renders, not hardware captures.
+
+Press **BOOT+PWR** for settings. The separate back arrow returns to settings home, then to the previous face. Empty space and swipes do not change settings.
+
+| Category | Controls |
+| --- | --- |
+| Sound | Volume −/+; tap Mute On/Off |
+| Display | Brightness −/+; tap Rotation to cycle 0°/90°/180°/270°/Auto |
+| Sleep | −/+ selects off, 30s, 1m, 2m, 5m, 10m, 15m |
+| Device | Wi-Fi name; tap Firmware for updates and retained diagnostics |
+
+Firmware 41 changes settings only. The working animations, reply display, response timer, audio, cancellation, network behavior and Wi-Fi-off light sleep are preserved. No new network calls, persistent settings or sleep polling. The larger reply and futuristic animations remain in the gallery for later iterations.
+
+**Install from firmware 40 or older:** **BOOT+PWR → fw → Check for updates → Yes**. Once on 41, the path is **BOOT+PWR → Device → Firmware → Check for updates**. Firmware 41 hardware validation is pending under [#102](https://github.com/jamesalmeida/grok-pebble/issues/102). The prior post-40 reports were three clean questions plus successful post-sleep and longer-story tests; this is the audio baseline, not proof of the earlier failure's cause.
+
+**Diagnostics without USB:** **Device → Firmware** shows `last fail`, Wi-Fi/TLS/send/header/total timings and HTTP code. The retained failure survives successful retries and light sleep, but clears on restart. `last play wait`, `q` and `zero` describe the latest audible playback's software-buffer wait, high-water bytes and I2S write-0 count; they can belong to a different turn from the failure and are not physical DMA-underrun measurements. Reopen Firmware after checking for updates to return to diagnostics. See [firmware notes](pebble/README.md).
 
 Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays on the round screen. Swipe up or down if the story is taller than the glass. The bottom control is a **round** button: **Stop** during local Replay and **Replay** (play triangle) when the last reply is sitting idle (played from the pebble, no extra network call). Hold so the text is upright — **BOOT/PWR should sit at the top** (firmware `rot=1`, 90° clockwise from the panel’s native picture), or set **Auto** in on-device settings so the puck snaps to the nearest of those four orientations. Tap BOOT to park on idle; tap again to bring that reply back (same thread). Hold from idle without restoring starts a **new** thread. During Thinking (after you let go), press BOOT again to cancel that send — no reply plays; hold again to retry. A canceled turn may still show in parent History if the server already finished. Short-tap **PWR** to sleep (fw 24 light-sleeps the MCU; tap PWR again or **short BOOT** to wake — **fw 32 / #96** does not wake on a glass tap). Press **BOOT+PWR** together for on-device settings (rotate, mute, **brightness**, **volume**, **idle** auto-sleep, **battery** percent, **firmware** check / OTA). After a few minutes awake with no touch or button (default **5 minutes**; presets **30s / 1m / 2m / 5m / 10m / 15m / off**) the puck takes the same short-PWR sleep. Long-hold PWR still powers off. Parents see History grouped by those threads — a short title when one exists, and always the time. iOS comes later against the same Convex backend.
 
@@ -27,7 +29,7 @@ Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that fil
 
 ## Measure live audio delivery
 
-[September 6 investigation results](docs/audio-investigation-2026-09-06.md): three laptop responses began delivering audio in 1.97–3.03 s, with 0–47 ms of modeled supply starvation. These do not establish real puck playback quality; fw 39 now has one clean live hardware report from James, with repeated/post-sleep checks pending.
+[September 6 investigation results](docs/audio-investigation-2026-09-06.md): three laptop responses began delivering audio in 1.97–3.03 s, with 0–47 ms of modeled supply starvation. These do not establish real puck playback quality. Later post-40 hardware feedback was clean; long-term reliability remains unmeasured.
 
 `scripts/probe-utter-stream.py` sends one supplied **16 kHz mono PCM16 WAV** to the configured backend using `pebble/secrets.h`. It creates a diagnostic History thread. It reports request-to-first-audio-frame time and estimates whether an ideal player starting at the firmware's 3200-byte watermark would run out of audio. It does not change the pebble, firmware version, or sleep behavior. A clean laptop trace does not prove clean ESP32 playback; compare it with fw 39's serial `utter stream` and `utter timing` lines.
 
@@ -69,7 +71,7 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 
 ## After cloning / new machine
 
-**Resuming audio debugging:** firmware **40** is built and published to the existing dev OTA channel. It adds retained diagnostics under **BOOT+PWR → fw** and preserves fw 39's audio/sleep implementation. Last confirmed installed/tested version is **39**: several fast, clean replies, intermittent `net?`, and one first-word pause. **40 installation/on-glass checks remain pending.** Start with the [current agent handoff](AGENTS.md#handoff-2026-09-06); [firmware notes](pebble/README.md) contain diagnostic labels and test commands. Local `/tmp` tool environments and private OTA backups do not follow a clone.
+**Resuming:** firmware **41** contains the settings refresh and fw 40 retained diagnostics, preserving the fw 39 audio/sleep implementation. Start with the [current agent handoff](AGENTS.md#handoff-2026-09-06) for publish status, device feedback, and private backup locations. [Firmware notes](pebble/README.md) contain test commands. Local `/tmp` tool environments and private OTA backups do not follow a clone.
 
 A **git clone is not enough**. Two files never ship in the repo. Without them, Convex push / firmware publish / OTA fail, and a real pebble builds with placeholder Wi-Fi and token (pink `usb` face, broken join). Copy them from another trusted machine or from Convex env — **do not invent secrets and do not commit them**.
 
