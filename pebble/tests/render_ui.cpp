@@ -44,6 +44,22 @@ int main(int argc,char **argv) {
     startup_concepts::halo(c,frame*80,ready); c.save(dir+"/startup-halo-"+std::to_string(frame)+".ppm");
     startup_concepts::constellation(c,frame*80,ready); c.save(dir+"/startup-constellation-"+std::to_string(frame)+".ppm");
   }
+  pebble_motion::Motion motion; motion.settle(pebble_motion::State::Startup);
+  for(int frame=0;frame<160;++frame) {
+    if(frame==20) motion.request(pebble_motion::State::Idle);
+    if(frame==48) motion.request(pebble_motion::State::Listening);
+    if(frame==78) motion.request(pebble_motion::State::Thinking);
+    if(frame==108) motion.request(pebble_motion::State::Talking);
+    if(frame==140) motion.request(pebble_motion::State::Idle);
+    motion.advance(80,frame<108 || frame>=140);
+    if(motion.state==pebble_motion::State::Startup)
+      pebble_startup::ignition(c,uint32_t(motion.age*1000),false,motion.scale,motion.reveal(),int(motion.phase));
+    else if(frame>=108 && frame<140) {
+      // Real device keeps the last outer frame; only the waveform/caption update.
+      pebble_talking::caption(c); pebble_talking::core(c,motion);
+    } else ui::orbital(c,motion);
+    c.save(dir+"/motion-"+std::to_string(frame)+".ppm");
+  }
   for (int pct : {0, 42, 100}) {
     pebble_update::draw(c,pct,pebble_update::Stage::Writing);
     c.save(dir+"/update-"+std::to_string(pct)+".ppm");

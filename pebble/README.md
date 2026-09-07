@@ -1,6 +1,6 @@
 # Pebble firmware
 
-**Unreleased UI centering correction:** the shared OTA renderer now centers its progress ring on the 466×466 display and moves the inner/status text and bottom caption lower. [Gallery examples](../docs/ui-preview/index.html#update) are regenerated; existing host UI checks pass. No firmware build or OTA publication in this design-review pass: published firmware remains45. Include this source change in the next bumped device build. The interactive orbital/Talking motion proposal is browser-only pending review and audio-safe implementation.
+**Firmware 46 — continuous centered orbits and waveforms:** persistent visual state blends Idle/Listening/Thinking speed and waveform/caption fades; only actual Startup completion contracts into the core. Main-loop capture/network work never waits for animation. Talking freezes the outer frame and updates an 88×44 waveform in two 88×22 strips, with the same first-I2S/8000-byte reserve policy and an added 6 ms limit for the whole update. Caption uses one 192×16 strip per tick. No new scratch allocation, worker, buffering, network or sleep work. Centered OTA ring included. [Permanent design and actual renderer examples](../docs/ui-preview/index.html#firmware-motion). Device smoothness, audio latency/clarity and power validation remain open; publish details in AGENTS.md.
 
 **Firmware 45 — guarded Talking patches (published and signed-download verified; device audio comparison pending):** existing core 0 orb task enters Talking at framed-stream headers but sends no patches until `pcmWritten>0` and conservative observed queue reserve is ≥8000 B (~250ms). It rechecks before every transfer. A 48×48 center pulse targets 8 fps, plus a one-time Speaking footer (four 256×16 strips). Direct mutable-bitmap panel blits use 8192 B internal-RAM scratch with native coordinates for rotations 0–3; no full `gfx->flush`, PSRAM-canvas reads, allocation, I2S, TLS, touch or brightness work in the talking renderer. Slow transfers over 6000 µs disable further motion for the turn. A transfer already in flight cannot be preempted. Short/low-buffer answers may stay still; this is deliberate audio priority, not a measured audio level animation.
 
@@ -46,6 +46,10 @@ From 40/older install via **BOOT+PWR → fw → Check for updates → Yes**. Fro
 python3 scripts/preview-pebble-ui.py
 c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/ui_draw_test.cpp -o /tmp/pebble-ui-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-ui-test
+c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/motion_test.cpp -o /tmp/pebble-motion-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-motion-test
+c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/talking_test.cpp -o /tmp/pebble-talking-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-talking-test
 ```
 
 The host test checks round-screen bounds across 750 animation frames, Ignition startup at short/long/maximum timestamps with readiness independent of elapsed time, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, interruptible animation, and every OTA percentage/stage including input clamps and 100%-writing versus verified Ready. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.

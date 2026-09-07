@@ -4,8 +4,9 @@
 
 namespace pebble_talking {
 namespace ui = pebble_ui;
-constexpr int coreX=208, coreY=188, coreSize=48;
-constexpr int captionX=104, captionY=344, captionWidth=256, stripHeight=16;
+constexpr int coreX=188, coreY=210, coreWidth=88, coreHeight=44, coreStripHeight=22;
+constexpr int captionX=136, captionY=372, captionWidth=192, stripHeight=16;
+static_assert(coreWidth*coreStripHeight<=4096 && captionWidth*stripHeight<=4096,"Patch must fit the existing 8KiB scratch");
 constexpr size_t reserveBytes=8000;
 inline bool allowed(uint32_t written,size_t queued,bool stopped) {
   return written>0 && queued>=reserveBytes && !stopped;
@@ -38,18 +39,17 @@ struct Patch {
   }
 };
 
-// Decorative pulse, not sampled audio; adds no analysis work to the PCM task.
+// Same waveform as Listening, with no audio analysis or PSRAM canvas work.
+template<class Canvas> void core(Canvas &c,const pebble_motion::Motion &m) {
+  ui::rect(c,coreX,coreY,coreWidth,coreHeight,ui::black);
+  ui::energyCore(c,m);
+}
 template<class Canvas> void core(Canvas &c,uint32_t ms) {
-  ui::rect(c,coreX,coreY,coreSize,coreSize,ui::rgb(3,9,15));
-  ui::disc(c,232,212,32,ui::rgb(5,16,23));
-  const int phase=(ms/18)%192;
-  for(int i=0;i<5;++i) {
-    const int h=(10+(ui::sine(phase+i*23)+1024)*22/2048)&~1;
-    ui::pill(c,212+i*8,212-h/2,6,h,i==2?ui::ink:ui::accent);
-  }
+  pebble_motion::Motion m; m.settle(pebble_motion::State::Talking);
+  m.seconds=(ms%1920000u)/1000.0f; core(c,m);
 }
 template<class Canvas> void caption(Canvas &c) {
   ui::rect(c,captionX,captionY,captionWidth,64,ui::black);
-  ui::center(c,"Speaking",350,ui::label,ui::muted);
+  ui::center(c,"Speaking",372,ui::label,ui::muted);
 }
 } // namespace pebble_talking

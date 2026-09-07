@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "ui_font_data.h"
+#include "ui_motion.h"
 
 // Stateless drawing into the existing canvas. Never call from the PCM worker.
 // Font coverage is precomputed in flash; horizontal runs draw into PSRAM only.
@@ -125,67 +126,94 @@ inline uint16_t orbitColor(int i,int phase) {
   const int t=(sine(i+phase)+1024)/2;
   return rgb(96+t*35/1024,125+t*99/1024,246-t*24/1024);
 }
-template<class Canvas> bool energy(Canvas &c,uint32_t ms,int mode,bool (*running)()=nullptr) {
-  const int phase=(ms/(mode==0?50:mode==1?22:16))%192;
-  const int breathe=sine((ms/35)%192);
-  // A dim core holds the composition together; almost all of the panel is off.
-  disc(c,232,212,54,rgb(3,9,15));
-  disc(c,232,212,32,rgb(5,16,23));
+inline uint16_t fade(uint16_t color,float opacity) {
+  const int a=int(std::max(0.0f,std::min(1.0f,opacity))*256);
+  return (((color>>11)*a/256)<<11) | ((((color>>5)&63)*a/256)<<5) | ((color&31)*a/256);
+}
+inline float sinfTable(float phase) {
+  phase=std::fmod(phase,192.0f); if(phase<0) phase+=192;
+  const int i=int(phase); const float t=phase-i;
+  return (sine(i)+(sine(i+1)-sine(i))*t)/1024.0f;
+}
+// Three flowing voice traces, confined to the central 88x44 patch. Both
+// Listening and Talking use exactly this helper; it never samples the audio.
+template<class Canvas> void voice(Canvas &c,float seconds,float activity,float scale=1) {
+  for(int trace=0;trace<3;++trace) {
+    const int phase=int(seconds*152.78875f)+trace*43;
+    const float energy=0.7f+0.3f*sine(int(seconds*70.28282f)+trace*31)/1024.0f;
+    const uint16_t color=fade(trace==1?ink:trace==0?accent:rgb(119,156,245),activity);
+    int prevX=0,prevY=0;
+    for(int i=0;i<=46;++i) {
+      const float u=i/46.0f;
+      const float envelope=sine(i*96/46)/1024.0f; // zero at the ends, strongest at center
+      const int x=233+int((u-0.5f)*80*scale);
+      const int y=233+int((sine(i*576/46-phase)/1024.0f)*envelope*(trace==1?17:14)*energy*scale);
+      if(i) {
+        const int steps=std::max(std::abs(x-prevX),std::abs(y-prevY));
+        for(int j=0;j<=steps;++j) rect(c,prevX+(x-prevX)*j/(steps?steps:1)-1,
+            prevY+(y-prevY)*j/(steps?steps:1)-1,2,2,color);
+      }
+      prevX=x; prevY=y;
+    }
+  }
+}
+template<class Canvas> void energyCore(Canvas &c,const pebble_motion::Motion &m) {
+  disc(c,233,233,32,rgb(3,9,15));
+  disc(c,233,233,16,rgb(5,16,23));
+  disc(c,233,233,6,fade(accent,1-m.activity));
+  disc(c,233,233,4,fade(ink,1-m.activity));
+  if(m.activity>0.001f) voice(c,m.seconds,m.activity*m.reveal(),m.scale);
+}
+template<class Canvas> bool energy(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
+  const float phase=m.phase, breathe=sinfTable(m.seconds*27.50197f)*5;
+  const float reveal=m.reveal();
   int16_t px[3][192],py[3][192];
   for(int band=0;band<3;++band) {
-    const int rotation=phase*(mode==2?2:1)+band*64;
-    const int co=sine(rotation+48), si=sine(rotation);
-    const int tilt=mode==2 ? 430+band*120 : 650+band*70;
+    const float rotation=phase+band*64;
+    const float co=sinfTable(rotation+48),si=sinfTable(rotation);
+    const float tilt=0.635f+band*0.069f;
     for(int i=0;i<192;++i) {
       if((i&31)==0 && running && !running()) return false;
-      // Thinking has three sweeping open arcs; idle/listening are fluid ribbons.
-      int radius=98+band*8+breathe/160;
-      radius+=sine(i*3+phase*2+band*32)*(mode==1?14:5)/1024;
-      const int x=sine(i+48)*radius/1024;
-      const int y=sine(i)*radius*tilt/(1024*1024);
-      px[band][i]=232+(x*co-y*si)/1024;
-      py[band][i]=212+(x*si+y*co)/1024;
+      const float radius=98+band*8+breathe+sine(i*3+int(phase*2)+band*31)*5.0f/1024;
+      const float x=sine(i+48)*radius/1024, y=sine(i)*radius*tilt/1024;
+      px[band][i]=233+int((x*co-y*si)*m.scale);
+      py[band][i]=233+int((x*si+y*co)*m.scale);
     }
   }
-  // All halos first: interleaving glow and ink erases the previous sample and
-  // makes a continuous ribbon look like a dotted ring.
   for(int pass=0;pass<2;++pass) for(int band=0;band<3;++band) for(int i=0;i<192;++i) {
     if((i&31)==0 && running && !running()) return false;
-    if(mode==2 && (i+phase*2+band*36)%192>142) continue;
     const int r=pass?2:4;
-    rect(c,px[band][i]-r,py[band][i]-r,r*2,r*2,pass?orbitColor(i,phase+band*20):rgb(8,22,33));
+    rect(c,px[band][i]-r,py[band][i]-r,r*2,r*2,
+        fade(pass?orbitColor(i,int(phase)+band*20):rgb(8,22,33),reveal));
   }
-  if(mode==1) {
-    // A compact signal at the center, deliberately not presented as a mic meter.
-    for(int i=0;i<5;++i) {
-      const int h=(14+(sine(phase*3+i*26)+1024)*30/2048)&~1;
-      pill(c,198+i*16,212-h/2,8,h,accent);
-    }
-  } else {
-    disc(c,232,212,8,accent);
-    disc(c,232,212,4,ink);
-  }
+  energyCore(c,m);
   return !running || running();
 }
-template<class Canvas> bool idle(Canvas &c, uint32_t ms,bool (*running)()=nullptr) {
+template<class Canvas> bool orbital(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
   c.fillScreen(black);
-  if(!energy(c,ms,0,running)) return false;
-  center(c,"Hold to talk",350,label,muted);
+  if(!energy(c,m,running)) return false;
+  const char *labels[]={"Hold to talk","Listening","Let's find out","Speaking"};
+  for(int i=0;i<4;++i) if(m.labels[i]>0.005f)
+    center(c,labels[i],372,label,fade(muted,m.labels[i]*m.reveal()));
+  if(m.labels[1]>0.005f)
+    center(c,"Release to send",408,small,fade(muted,m.labels[1]*m.reveal()));
   return !running || running();
 }
-template<class Canvas> bool listening(Canvas &c, uint32_t ms,bool (*running)()=nullptr) {
-  c.fillScreen(black);
-  if(!energy(c,ms,1,running)) return false;
-  center(c,"Listening",342,body);
-  center(c,"Release to send",380,small,muted);
-  return !running || running();
+// Stateless sample wrappers for gallery/tests. Firmware owns a persistent Motion
+// and calls orbital directly, so state changes never restart rotation or fades.
+template<class Canvas> bool sampleOrbital(Canvas &c,uint32_t ms,pebble_motion::State s,bool (*running)()) {
+  pebble_motion::Motion m; m.settle(s); m.seconds=(ms%1920000u)/1000.0f;
+  m.phase=std::fmod(m.seconds*pebble_motion::speed(s)*30.557749f,192.0f);
+  return orbital(c,m,running);
 }
-template<class Canvas> bool thinking(Canvas &c, uint32_t ms,bool (*running)()=nullptr) {
-  c.fillScreen(black);
-  if(!energy(c,ms,2,running)) return false;
-  // Remains meaningful when fw39 freezes this frame during live audio.
-  center(c,"Let's find out",350,label,muted);
-  return !running || running();
+template<class Canvas> bool idle(Canvas &c,uint32_t ms,bool (*running)()=nullptr) {
+  return sampleOrbital(c,ms,pebble_motion::State::Idle,running);
+}
+template<class Canvas> bool listening(Canvas &c,uint32_t ms,bool (*running)()=nullptr) {
+  return sampleOrbital(c,ms,pebble_motion::State::Listening,running);
+}
+template<class Canvas> bool thinking(Canvas &c,uint32_t ms,bool (*running)()=nullptr) {
+  return sampleOrbital(c,ms,pebble_motion::State::Thinking,running);
 }
 constexpr int replyLeft=80, replyWidth=306, replyTop=88, replyLineH=36, replyVisible=7;
 constexpr int buttonX=232, buttonY=396, buttonR=32;

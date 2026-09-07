@@ -18,7 +18,7 @@ def main():
                         f"-I{ROOT / 'pebble/include'}", str(ROOT / "pebble/tests/render_ui.cpp"),
                         "-o", str(binary)], check=True)
         subprocess.run([str(binary), str(temp)], check=True)
-        panels = [("IDLE · FW 44", "idle-14"), ("LISTENING · FW 44", "listening-14"), ("THINKING · FW 44", "thinking-14"),
+        panels = [("IDLE · FW 46", "idle-14"), ("LISTENING · FW 46", "listening-14"), ("THINKING · FW 46", "thinking-14"),
                   ("SETTINGS HOME", "settings-0"), ("SOUND", "settings-1"), ("REPLY · CONCEPT", "reply"),
                   ("DISPLAY", "settings-2"), ("SLEEP", "settings-3"), ("DEVICE", "settings-4")]
         sheet = Image.new("RGB", (1518, 1630), (18, 22, 26))
@@ -49,6 +49,9 @@ def main():
         for state in ("idle", "listening", "thinking", "talking", "startup-ignition", "startup-halo", "startup-constellation"):
             frames = [Image.open(temp / f"{state}-{i}.ppm").resize((360, 360), Image.Resampling.LANCZOS) for i in range(60)]
             frames[0].save(OUT / f"{state}.gif", save_all=True, append_images=frames[1:], duration=125 if state=="talking" else 80, loop=0)
+        frames = [Image.open(temp / f"motion-{i}.ppm").resize((360, 360), Image.Resampling.LANCZOS) for i in range(160)]
+        frames[0].save(OUT / "motion-firmware.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
+        Image.open(temp / "motion-120.ppm").save(OUT / "motion-firmware.png")
     print(f"Preview: {OUT / 'index.html'}")
 
 

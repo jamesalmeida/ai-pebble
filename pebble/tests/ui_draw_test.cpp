@@ -66,11 +66,11 @@ int main() {
   const auto startupPixels=c.pixels;
   for(uint32_t ms:{0u,40u,400u,800u,1200u,1280u,5000u,60000u,0xffffffffu}) {
     pebble_startup::ignition(c,ms,false); c.roundSafe();
-    assert(std::equal(c.pixels.begin()+340*466,c.pixels.end(),
-                      startupPixels.begin()+340*466));
+    assert(std::equal(c.pixels.begin()+370*466,c.pixels.end(),
+                      startupPixels.begin()+370*466));
     pebble_startup::ignition(c,ms,true); c.roundSafe();
-    assert(!std::equal(c.pixels.begin()+340*466,c.pixels.end(),
-                       startupPixels.begin()+340*466));
+    assert(!std::equal(c.pixels.begin()+370*466,c.pixels.end(),
+                       startupPixels.begin()+370*466));
   }
   // All OTA percentages and stages must fit the round panel; out-of-range
   // input clamps, and Writing at 100 must remain distinct from verified Ready.

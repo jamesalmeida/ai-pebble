@@ -262,65 +262,60 @@ enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup, Talking 
 static volatile OrbMode gOrb = OrbMode::Off;
 static TaskHandle_t gOrbTask = nullptr;
 
-// Pure checks between geometry batches; no I2C, networking, or audio work.
-// A mode change or fw39's stream freeze abandons an unfinished frame.
-static bool idleFrameActive() { return gOrb == OrbMode::Idle; }
-static bool listeningFrameActive() { return gOrb == OrbMode::Listening; }
-static bool thinkingFrameActive() { return gOrb == OrbMode::Thinking; }
-
-static void drawIdleFrame(uint32_t ms) {
-  if (!idleFrameActive() || !ui::idle(*gfx, ms, idleFrameActive)) return;
-  drawLowWarnChrome();
-  if (idleFrameActive()) present();
+// Motion and last-presented state have one owner: the existing core0 orb task.
+// No main-task animation waits; Idle→Listening→Thinking preserves phase/speed.
+static pebble_motion::Motion gOrbMotion, gPresentedMotion;
+static bool gOrbMotionInitialized=false, gPresentedOrb=false;
+static OrbMode gRenderingMode=OrbMode::Off;
+static bool orbitalFrameActive() { return gOrb==gRenderingMode && !gHoldStreamDisplay; }
+static pebble_motion::State visualState(OrbMode mode) {
+  using S=pebble_motion::State;
+  return mode==OrbMode::Startup?S::Startup:mode==OrbMode::Listening?S::Listening:
+         mode==OrbMode::Thinking?S::Thinking:mode==OrbMode::Talking?S::Talking:S::Idle;
 }
-
-static void drawListeningFrame(uint32_t ms) {
-  if (!listeningFrameActive() || !ui::listening(*gfx, ms, listeningFrameActive)) return;
-  drawRttChrome();
-  if (listeningFrameActive()) present();
+static void drawOrbitalFrame(OrbMode mode) {
+  gRenderingMode=mode;
+  if(!orbitalFrameActive() || !ui::orbital(*gfx,gOrbMotion,orbitalFrameActive)) return;
+  if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
+  if(orbitalFrameActive()) {
+    present(); gPresentedMotion=gOrbMotion; gPresentedOrb=true;
+  }
 }
-
-static void drawThinkingFrame(uint32_t ms) {
-  if (!thinkingFrameActive() || !ui::thinking(*gfx, ms, thinkingFrameActive)) return;
-  drawRttChrome();
-  if (thinkingFrameActive()) present();
-}
-
-// Boot only; real setup completion decides when this mode ends.
+// Initial boot fallback before task creation; no animation wait or readiness timer.
 static void drawStartupFrame(uint32_t ms) {
-  pebble_startup::ignition(*gfx, ms, false);
+  pebble_startup::ignition(*gfx,ms,false);
   present();
 }
-
-static void drawTalkingFrame(uint32_t ms);
-
+static void drawTalkingFrame(uint32_t elapsedMs);
 static void orbTask(void *) {
-  const uint32_t t0 = millis();
-  while (gOrb != OrbMode::Off) {
-    const uint32_t frameStart = millis();
-    const uint32_t dt = frameStart - t0;
-    const OrbMode mode = gOrb;
-    if (mode == OrbMode::Talking) {
-      drawTalkingFrame(dt);
-    } else if (mode == OrbMode::Startup) {
-      drawStartupFrame(dt);
-    } else if (mode == OrbMode::Listening) {
-      drawListeningFrame(dt);
-    } else if (mode == OrbMode::Thinking) {
-      drawThinkingFrame(dt);
-    } else {
-      drawIdleFrame(dt);
-    }
-    // Slow idle motion needs fewer updates. Active states keep a 40 ms budget,
-    // with rendering included and no catch-up bursts after a slow frame.
-    // A canceled frame yields once, then picks up the latest mode immediately.
-    const uint32_t budgetMs = mode == OrbMode::Talking ? 125 : mode == OrbMode::Idle ? 80 : 40;
-    const uint32_t elapsed = millis() - frameStart;
-    const uint32_t pauseMs = gOrb != mode ? 1 : (elapsed < budgetMs ? budgetMs - elapsed : 1);
-    const TickType_t ticks = pdMS_TO_TICKS(pauseMs);
-    vTaskDelay(ticks ? ticks : 1);
+  uint32_t previous=millis();
+  if(!gOrbMotionInitialized) {
+    gOrbMotion.settle(visualState(gOrb)); gOrbMotionInitialized=true;
   }
-  gOrbTask = nullptr;
+  while(gOrb!=OrbMode::Off) {
+    const uint32_t frameStart=millis(),elapsedMs=frameStart-previous;
+    previous=frameStart;
+    const OrbMode mode=gOrb;
+    if(mode==OrbMode::Off) break;
+    if(mode==OrbMode::Talking) {
+      drawTalkingFrame(elapsedMs); // advances only with safe audio reserve
+    } else {
+      gOrbMotion.request(visualState(mode));
+      gOrbMotion.advance(elapsedMs);
+      if(gOrbMotion.state==pebble_motion::State::Startup) {
+        pebble_startup::ignition(*gfx,uint32_t(gOrbMotion.age*1000),false,
+            gOrbMotion.scale,gOrbMotion.reveal(),int(gOrbMotion.phase));
+        if(gOrb==mode && !gHoldStreamDisplay) { present(); gPresentedOrb=false; }
+      } else drawOrbitalFrame(mode);
+    }
+    // Preserve fw44 idle/active cadence, with drawing included and no catch-up.
+    const uint32_t budgetMs=mode==OrbMode::Talking?125:mode==OrbMode::Idle?80:40;
+    const uint32_t elapsed=millis()-frameStart;
+    const uint32_t pauseMs=gOrb!=mode?1:(elapsed<budgetMs?budgetMs-elapsed:1);
+    const TickType_t ticks=pdMS_TO_TICKS(pauseMs);
+    vTaskDelay(ticks?ticks:1);
+  }
+  gOrbTask=nullptr;
   vTaskDelete(nullptr);
 }
 
@@ -441,6 +436,7 @@ static void stopOrb() {
     delay(10);
   }
   gOrbTask = nullptr;
+  gPresentedOrb = false; // subsequent reply/settings/OTA may replace the whole face
   if (!gAsleep) applyBright();
 }
 
@@ -3963,7 +3959,9 @@ struct StreamSession {
 static uint16_t gTalkingPixels[64 * 64];
 static SessionView<StreamSession> gTalkingView;
 static std::atomic<uint32_t> gTalkingSeenId{0};
-static bool gTalkingCaption = false, gTalkingDisabled = false;
+static int gTalkingCaptionRow=0;
+static bool gTalkingDisabled=false;
+static uint32_t gTalkingFrameStart=0;
 static std::atomic<uint32_t> gTalkingFrames{0}, gTalkingMaxUs{0};
 
 struct TalkingSnapshot { uint32_t id=0; bool ready=false; };
@@ -3985,44 +3983,53 @@ static bool talkingReady(uint32_t id) {
 
 static bool presentTalkingPatch(pebble_talking::Patch &patch,uint32_t id) {
   if (!talkingReady(id)) return false;
+  if(micros()-gTalkingFrameStart>=6000) { gTalkingDisabled=true; return false; }
   const uint32_t started=micros();
   // Mutable bitmap overload uses the driver's bulk transfer path, not one
   // SPI transaction per pixel. Every region/origin/extent is even.
   panel->draw16bitRGBBitmap(patch.nx,patch.ny,patch.pixels,patch.nw,patch.nh);
   const uint32_t us=micros()-started;
   if (us>gTalkingMaxUs.load()) gTalkingMaxUs.store(us);
-  if (us>6000) gTalkingDisabled=true; // fail closed for the rest of this turn
+  if (us>6000 || micros()-gTalkingFrameStart>6000) gTalkingDisabled=true; // fail closed for the rest of this turn
   return !gTalkingDisabled;
 }
 
-static void drawTalkingFrame(uint32_t ms) {
+static void drawTalkingFrame(uint32_t elapsedMs) {
   const auto snap=talkingSnapshot();
-  if (!snap.id) return;
-  if (snap.id!=gTalkingSeenId) {
+  if(!snap.id) return;
+  if(snap.id!=gTalkingSeenId) {
     gTalkingSeenId=snap.id;
-    gTalkingCaption=false;
-    gTalkingDisabled=false;
-    gTalkingFrames=0;
-    gTalkingMaxUs=0;
+    gTalkingCaptionRow=0;
+    // A startup contraction or incomplete non-orb face must never be overpainted
+    // with an unrelated central patch. Short/low-buffer replies can stay still.
+    gTalkingDisabled=!gPresentedOrb || gPresentedMotion.scale<0.999f;
+    gTalkingFrames=0; gTalkingMaxUs=0;
+    gOrbMotion=gPresentedMotion;
+    gOrbMotion.request(pebble_motion::State::Talking);
   }
-  if (!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return;
-  if (!gTalkingCaption) {
-    // Erase either prior state's footer and write Speaking. At most four
-    // 8KiB strips, once per turn, rechecking audio reserve before each.
-    for (int row=0;row<64;row+=pebble_talking::stripHeight) {
-      pebble_talking::Patch patch(gTalkingPixels,pebble_talking::captionX,
-          pebble_talking::captionY+row,pebble_talking::captionWidth,
-          pebble_talking::stripHeight,gRot);
-      patch.fillScreen(ui::black);
-      pebble_talking::caption(patch);
-      if (!presentTalkingPatch(patch,snap.id)) return;
-    }
-    gTalkingCaption=true;
+  if(!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return;
+  gTalkingFrameStart=micros();
+  // Freeze the expensive outer artwork; central motion fades in from the last
+  // frame actually shown. Starvation pauses the animation clock as well.
+  gOrbMotion.advance(elapsedMs,false);
+  if(gTalkingCaptionRow<64) {
+    // One caption strip per tick, then the waveform. Same internal 8KiB scratch.
+    pebble_talking::Patch patch(gTalkingPixels,pebble_talking::captionX,
+        pebble_talking::captionY+gTalkingCaptionRow,pebble_talking::captionWidth,
+        pebble_talking::stripHeight,gRot);
+    patch.fillScreen(ui::black); pebble_talking::caption(patch);
+    if(!presentTalkingPatch(patch,snap.id)) return;
+    gTalkingCaptionRow+=pebble_talking::stripHeight;
   }
-  pebble_talking::Patch patch(gTalkingPixels,pebble_talking::coreX,
-      pebble_talking::coreY,pebble_talking::coreSize,pebble_talking::coreSize,gRot);
-  pebble_talking::core(patch,ms);
-  if (presentTalkingPatch(patch,snap.id)) gTalkingFrames.fetch_add(1);
+  for(int row=0;row<pebble_talking::coreHeight;row+=pebble_talking::coreStripHeight) {
+    if(!talkingReady(snap.id)) return;
+    pebble_talking::Patch patch(gTalkingPixels,pebble_talking::coreX,
+        pebble_talking::coreY+row,pebble_talking::coreWidth,
+        pebble_talking::coreStripHeight,gRot);
+    pebble_talking::core(patch,gOrbMotion);
+    if(!presentTalkingPatch(patch,snap.id)) return;
+  }
+  gTalkingFrames.fetch_add(1);
 }
 
 static void detachTalkingView() {
@@ -4519,7 +4526,8 @@ void setup() {
   applyBatFlags(gBat);
   gBatMs = millis();
   runOta(false);
-  stopOrb();
+  // Keep the existing worker/phase: readiness starts a visual handoff only.
+  // loop() can immediately handle BOOT; capture never waits for the effect.
   noteIdleActivity();
   startOrb(OrbMode::Idle);
 }

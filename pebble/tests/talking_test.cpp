@@ -21,13 +21,16 @@ int main(){
   assert(!talk::allowed(512,65536,true));
   std::array<uint16_t,4098> memory;
   Canvas expected;
-  for(int rot=0;rot<4;++rot)for(int kind=0;kind<5;++kind){
-    const int x=kind?104:208,y=kind?344+(kind-1)*16:188,w=kind?256:48,h=kind?16:48;
+  for(int rot=0;rot<4;++rot)for(int kind=0;kind<6;++kind){
+    const bool caption=kind>=2;
+    const int x=caption?talk::captionX:talk::coreX,
+        y=caption?talk::captionY+(kind-2)*talk::stripHeight:talk::coreY+kind*talk::coreStripHeight,
+        w=caption?talk::captionWidth:talk::coreWidth,h=caption?talk::stripHeight:talk::coreStripHeight;
     for(uint32_t ms:{0u,125u,1750u,0xffffffffu}){
       memory.fill(0xabcd);expected.fillScreen(0);
       talk::Patch patch(memory.data()+1,x,y,w,h,rot);
       patch.fillScreen(0);
-      if(kind){talk::caption(expected);talk::caption(patch);}
+      if(caption){talk::caption(expected);talk::caption(patch);}
       else {talk::core(expected,ms);talk::core(patch,ms);}
       assert(memory.front()==0xabcd&&memory.back()==0xabcd);
       assert(!(patch.nx&1)&&!(patch.ny&1)&&!(patch.nw&1)&&!(patch.nh&1));
@@ -42,6 +45,21 @@ int main(){
         assert(patch.pixels[row*patch.nw+col]==expected.p[ly*466+lx]);
       }
     }
+  }
+  // Patching must match a full render of the same frozen orbit: no rectangular
+  // erasure of the outer ribbons/halo near the center, at every orbital phase.
+  for(int phase=0;phase<192;phase+=3) {
+    pebble_motion::Motion m;m.settle(pebble_motion::State::Thinking);
+    m.phase=phase;m.seconds=phase/4.0f;
+    Canvas patched,full;pebble_ui::orbital(patched,m);
+    m.activity=1;pebble_ui::orbital(full,m);
+    for(int row=0;row<talk::coreHeight;row+=talk::coreStripHeight) {
+      talk::Patch patch(memory.data(),talk::coreX,talk::coreY+row,talk::coreWidth,talk::coreStripHeight,0);
+      talk::core(patch,m);
+      for(int y=0;y<patch.h;++y)for(int x=0;x<patch.w;++x)
+        patched.p[(patch.y+y)*466+patch.x+x]=patch.pixels[y*patch.w+x];
+    }
+    assert(patched.p==full.p);
   }
   // Owner repeatedly frees sessions while the sole observer takes snapshots.
   // ASan checks lifetime: a snapshot may never retain a deleted session.
