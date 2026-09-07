@@ -164,10 +164,15 @@ template<class Canvas> void energyCore(Canvas &c,const pebble_motion::Motion &m)
   disc(c,233,233,4,fade(ink,1-m.activity));
   if(m.activity>0.001f) voice(c,m.seconds,m.activity*m.reveal(),m.scale);
 }
-template<class Canvas> bool energy(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
+struct EnergyGeometry {
+  pebble_motion::Motion motion;
+  int16_t px[3][192],py[3][192];
+  uint16_t ink[3][192],halo;
+};
+inline bool prepareEnergy(EnergyGeometry &g,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
   const float phase=m.phase, breathe=sinfTable(m.seconds*27.50197f)*5;
   const float reveal=m.reveal();
-  int16_t px[3][192],py[3][192];
+  g.motion=m; g.halo=fade(rgb(8,22,33),reveal);
   for(int band=0;band<3;++band) {
     const float rotation=phase+band*64;
     const float co=sinfTable(rotation+48),si=sinfTable(rotation);
@@ -176,18 +181,28 @@ template<class Canvas> bool energy(Canvas &c,const pebble_motion::Motion &m,bool
       if((i&31)==0 && running && !running()) return false;
       const float radius=98+band*8+breathe+sine(i*3+int(phase*2)+band*31)*5.0f/1024;
       const float x=sine(i+48)*radius/1024, y=sine(i)*radius*tilt/1024;
-      px[band][i]=233+int((x*co-y*si)*m.scale);
-      py[band][i]=233+int((x*si+y*co)*m.scale);
+      g.px[band][i]=233+int((x*co-y*si)*m.scale);
+      g.py[band][i]=233+int((x*si+y*co)*m.scale);
+      g.ink[band][i]=fade(orbitColor(i,int(phase)+band*20),reveal);
     }
   }
+  return !running || running();
+}
+// Region rendering uses the exact same geometry and layer order as full frames.
+// Tile playback can cull off-tile stamps without a full framebuffer or PSRAM.
+template<class Canvas> bool paintEnergy(Canvas &c,const EnergyGeometry &g,int left=0,int top=0,int width=466,int height=466,bool (*running)()=nullptr) {
   for(int pass=0;pass<2;++pass) for(int band=0;band<3;++band) for(int i=0;i<192;++i) {
     if((i&31)==0 && running && !running()) return false;
-    const int r=pass?2:4;
-    rect(c,px[band][i]-r,py[band][i]-r,r*2,r*2,
-        fade(pass?orbitColor(i,int(phase)+band*20):rgb(8,22,33),reveal));
+    const int r=pass?2:4,x=(g.px[band][i]-r)&~1,y=(g.py[band][i]-r)&~1;
+    if(x+r*2<=left || y+r*2<=top || x>=left+width || y>=top+height) continue;
+    rect(c,x,y,r*2,r*2,pass?g.ink[band][i]:g.halo);
   }
-  energyCore(c,m);
+  if(left<278 && left+width>188 && top<266 && top+height>200) energyCore(c,g.motion);
   return !running || running();
+}
+template<class Canvas> bool energy(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
+  EnergyGeometry geometry;
+  return prepareEnergy(geometry,m,running) && paintEnergy(c,geometry,0,0,466,466,running);
 }
 template<class Canvas> bool orbital(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
   c.fillScreen(black);

@@ -2,6 +2,8 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
+**Firmware 47 — full Talking animation (published):** the outer orbit now keeps moving with the center waveform during speech. Small changed tiles replace the intentional outer freeze, with short batches that yield to audio. First-audio buffering and cold sleep are unchanged. [Updated UI examples](docs/ui-preview/index.html#talking) preserve the earlier versions. Hardware motion, audio clarity and battery checks remain open. Install via **BOOT+PWR → Device → Firmware → Check for updates → Yes**.
+
 **Firmware 46 — centered continuous orbits and voice waveforms (published):** Idle, Listening and Thinking now share the approved complete orbit with smoothly changing speed. Listening fades in center waveforms; Thinking fades them out. Startup alone shrinks into the core before opening into Idle, without delaying recording. All artwork and the update progress ring are centered, with captions lower. [Interactive design and firmware examples](docs/ui-preview/index.html#states) remain permanent docs with earlier versions archived.
 
 Talking uses the same waveform inside a still outer orbit, in small display strips only after audio has started and enough PCM is queued. Display work over 6 ms disables motion for the turn. This preserves audio priority; hardware speed, clarity and battery checks remain necessary. Install through **BOOT+PWR → Device → Firmware → Check for updates**. Published status and verification details are in `AGENTS.md`.

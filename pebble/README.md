@@ -1,5 +1,7 @@
 # Pebble firmware
 
+**Firmware 47 — full Talking orbit:** exact changed 16×16 tiles animate the whole orbital scene and waveform during live speech, targeting eight completed frames/second. Two internal geometry caches total7344B; the existing8KiB scratch holds old/new tile pixels, no large framebuffer/PSRAM-canvas access. Work targets2ms batches with2ms yields and preserves partial-frame progress. First-I2S/8000-byte reserve checks and >6ms individual-transfer fallback remain. PCM/network/cancel/sleep/Replay and first-audio buffering are unchanged. Prior whole-frame6ms cutoff replaced by short batches. See [examples](../docs/ui-preview/index.html#talking) and AGENTS.md for publication/device-test status.
+
 **Firmware 46 — continuous centered orbits and waveforms:** persistent visual state blends Idle/Listening/Thinking speed and waveform/caption fades; only actual Startup completion contracts into the core. Main-loop capture/network work never waits for animation. Talking freezes the outer frame and updates an 88×44 waveform in two 88×22 strips, with the same first-I2S/8000-byte reserve policy and an added 6 ms limit for the whole update. Caption uses one 192×16 strip per tick. No new scratch allocation, worker, buffering, network or sleep work. Centered OTA ring included. [Permanent design and actual renderer examples](../docs/ui-preview/index.html#firmware-motion). Device smoothness, audio latency/clarity and power validation remain open; publish details in AGENTS.md.
 
 **Firmware 45 — guarded Talking patches (published and signed-download verified; device audio comparison pending):** existing core 0 orb task enters Talking at framed-stream headers but sends no patches until `pcmWritten>0` and conservative observed queue reserve is ≥8000 B (~250ms). It rechecks before every transfer. A 48×48 center pulse targets 8 fps, plus a one-time Speaking footer (four 256×16 strips). Direct mutable-bitmap panel blits use 8192 B internal-RAM scratch with native coordinates for rotations 0–3; no full `gfx->flush`, PSRAM-canvas reads, allocation, I2S, TLS, touch or brightness work in the talking renderer. Slow transfers over 6000 µs disable further motion for the turn. A transfer already in flight cannot be preempted. Short/low-buffer answers may stay still; this is deliberate audio priority, not a measured audio level animation.
@@ -12,6 +14,8 @@ Talking host tests:
 ```sh
 c++ -std=c++17 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/talking_test.cpp -o /tmp/pebble-talking-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-talking-test
+c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/talking_tiles_test.cpp -o /tmp/pebble-tiles-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-tiles-test
 ```
 
 **Firmware 44 — orbital idle/listening/thinking (published and signed-download verified):** uses the permanent gallery's shared `ui_draw.h` renderers. The existing core 0 orb task invokes mode callbacks between geometry/drawing batches; mode changes or the fw39 stream freeze abandon incomplete frames before flush. A flush already in progress is not preempted. Idle targets 80 ms/frame, listening/thinking 40 ms; rendering counts inside the budget, slow frames always yield, and a mode change skips the remaining frame budget. Startup keeps 43's 40 ms pacing. Per-frame brightness writes are removed; boot/settings/META/wake still apply brightness. No extra task, network request or sleep work. Existing low-battery warning remains on idle, and the optional timer uses smooth text at y=48 above the artwork with unchanged release→first-I2S measurement. Reply, Replay, settings, update, audio/TLS/cancel and sleep logic are preserved.
@@ -50,6 +54,8 @@ c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebbl
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-motion-test
 c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/talking_test.cpp -o /tmp/pebble-talking-test
 ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-talking-test
+c++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/talking_tiles_test.cpp -o /tmp/pebble-tiles-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-tiles-test
 ```
 
 The host test checks round-screen bounds across 750 animation frames, Ignition startup at short/long/maximum timestamps with readiness independent of elapsed time, all settings pages and edge values/long SSIDs, reply chrome, malformed/unsupported UTF-8, separate touch targets, interruptible animation, and every OTA percentage/stage including input clamps and 100%-writing versus verified Ready. It does not measure ESP timing, touch hardware, speaker quality, or battery life. Pillow is needed for previews/font generation only; bundled font assets/license and generator notes are in `assets/fonts/README.md`.

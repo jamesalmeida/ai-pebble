@@ -7,6 +7,7 @@
 #include "ui_startup.h"
 #include "ui_update.h"
 #include "ui_talking.h"
+#include "ui_talking_tiles.h"
 #include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
@@ -286,7 +287,7 @@ static void drawStartupFrame(uint32_t ms) {
   pebble_startup::ignition(*gfx,ms,false);
   present();
 }
-static void drawTalkingFrame(uint32_t elapsedMs);
+static uint32_t drawTalkingFrame();
 static void orbTask(void *) {
   uint32_t previous=millis();
   if(!gOrbMotionInitialized) {
@@ -297,8 +298,9 @@ static void orbTask(void *) {
     previous=frameStart;
     const OrbMode mode=gOrb;
     if(mode==OrbMode::Off) break;
+    uint32_t talkingPause=125;
     if(mode==OrbMode::Talking) {
-      drawTalkingFrame(elapsedMs); // advances only with safe audio reserve
+      talkingPause=drawTalkingFrame(); // small batches, independently paced visual frames
     } else {
       gOrbMotion.request(visualState(mode));
       gOrbMotion.advance(elapsedMs);
@@ -311,7 +313,7 @@ static void orbTask(void *) {
     // Preserve fw44 idle/active cadence, with drawing included and no catch-up.
     const uint32_t budgetMs=mode==OrbMode::Talking?125:mode==OrbMode::Idle?80:40;
     const uint32_t elapsed=millis()-frameStart;
-    const uint32_t pauseMs=gOrb!=mode?1:(elapsed<budgetMs?budgetMs-elapsed:1);
+    const uint32_t pauseMs=gOrb!=mode?1:mode==OrbMode::Talking?talkingPause:(elapsed<budgetMs?budgetMs-elapsed:1);
     const TickType_t ticks=pdMS_TO_TICKS(pauseMs);
     vTaskDelay(ticks?ticks:1);
   }
@@ -3961,7 +3963,9 @@ static SessionView<StreamSession> gTalkingView;
 static std::atomic<uint32_t> gTalkingSeenId{0};
 static int gTalkingCaptionRow=0;
 static bool gTalkingDisabled=false;
-static uint32_t gTalkingFrameStart=0;
+static bool gTalkingInitialized=false;
+static uint32_t gTalkingLastFrameMs=0;
+static pebble_talking::Tiles gTalkingTiles;
 static std::atomic<uint32_t> gTalkingFrames{0}, gTalkingMaxUs{0};
 
 struct TalkingSnapshot { uint32_t id=0; bool ready=false; };
@@ -3983,53 +3987,66 @@ static bool talkingReady(uint32_t id) {
 
 static bool presentTalkingPatch(pebble_talking::Patch &patch,uint32_t id) {
   if (!talkingReady(id)) return false;
-  if(micros()-gTalkingFrameStart>=6000) { gTalkingDisabled=true; return false; }
   const uint32_t started=micros();
   // Mutable bitmap overload uses the driver's bulk transfer path, not one
   // SPI transaction per pixel. Every region/origin/extent is even.
   panel->draw16bitRGBBitmap(patch.nx,patch.ny,patch.pixels,patch.nw,patch.nh);
   const uint32_t us=micros()-started;
   if (us>gTalkingMaxUs.load()) gTalkingMaxUs.store(us);
-  if (us>6000 || micros()-gTalkingFrameStart>6000) gTalkingDisabled=true; // fail closed for the rest of this turn
+  if (us>6000) gTalkingDisabled=true; // fail closed for the rest of this turn
   return !gTalkingDisabled;
 }
 
-static void drawTalkingFrame(uint32_t elapsedMs) {
+static uint32_t drawTalkingFrame() {
   const auto snap=talkingSnapshot();
-  if(!snap.id) return;
+  if(!snap.id) return 20;
   if(snap.id!=gTalkingSeenId) {
-    gTalkingSeenId=snap.id;
-    gTalkingCaptionRow=0;
-    // A startup contraction or incomplete non-orb face must never be overpainted
-    // with an unrelated central patch. Short/low-buffer replies can stay still.
+    gTalkingSeenId=snap.id; gTalkingCaptionRow=0; gTalkingInitialized=false;
     gTalkingDisabled=!gPresentedOrb || gPresentedMotion.scale<0.999f;
     gTalkingFrames=0; gTalkingMaxUs=0;
     gOrbMotion=gPresentedMotion;
     gOrbMotion.request(pebble_motion::State::Talking);
   }
-  if(!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return;
-  gTalkingFrameStart=micros();
-  // Freeze the expensive outer artwork; central motion fades in from the last
-  // frame actually shown. Starvation pauses the animation clock as well.
-  gOrbMotion.advance(elapsedMs,false);
+  if(!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return 20;
+  const uint32_t batchStart=micros();
+  if(!gTalkingInitialized) {
+    gTalkingTiles.reset(gPresentedMotion); gTalkingInitialized=true;
+    gTalkingLastFrameMs=millis()-125;
+  }
+  if(!gTalkingTiles.pending) {
+    const uint32_t elapsed=millis()-gTalkingLastFrameMs;
+    if(elapsed<125) return 125-elapsed;
+    gTalkingLastFrameMs=millis();
+    gOrbMotion.advance(elapsed); // full phase, outer ribbons AND center waveform
+    gTalkingTiles.begin(gOrbMotion);
+  }
   if(gTalkingCaptionRow<64) {
-    // One caption strip per tick, then the waveform. Same internal 8KiB scratch.
+    // Caption strip is its own batch; the waveform/orbit follows after a yield.
     pebble_talking::Patch patch(gTalkingPixels,pebble_talking::captionX,
         pebble_talking::captionY+gTalkingCaptionRow,pebble_talking::captionWidth,
         pebble_talking::stripHeight,gRot);
     patch.fillScreen(ui::black); pebble_talking::caption(patch);
-    if(!presentTalkingPatch(patch,snap.id)) return;
-    gTalkingCaptionRow+=pebble_talking::stripHeight;
+    if(presentTalkingPatch(patch,snap.id)) gTalkingCaptionRow+=pebble_talking::stripHeight;
+    return 2;
   }
-  for(int row=0;row<pebble_talking::coreHeight;row+=pebble_talking::coreStripHeight) {
-    if(!talkingReady(snap.id)) return;
-    pebble_talking::Patch patch(gTalkingPixels,pebble_talking::coreX,
-        pebble_talking::coreY+row,pebble_talking::coreWidth,
-        pebble_talking::coreStripHeight,gRot);
-    pebble_talking::core(patch,gOrbMotion);
-    if(!presentTalkingPatch(patch,snap.id)) return;
+  while(gTalkingTiles.next()<pebble_talking::Tiles::count) {
+    if(!talkingReady(snap.id)) return 20;
+    // A ~2ms work slice, then yield. One tile/transfer is the atomic unit; no
+    // full-frame busy loop, PSRAM canvas, large frame allocation or audio wait.
+    if(micros()-batchStart>=2000) return 2;
+    const int index=gTalkingTiles.cursor;
+    uint16_t *nextPixels=gTalkingPixels+256;
+    if(gTalkingTiles.render(gTalkingPixels,nextPixels,gRot)) {
+      pebble_talking::Patch patch(nextPixels,pebble_talking::Tiles::x(index),
+          pebble_talking::Tiles::y(index),16,16,gRot);
+      if(!presentTalkingPatch(patch,snap.id)) return 20;
+    }
+    gTalkingTiles.accept(); // only after a successful transfer or exact no-op
   }
-  gTalkingFrames.fetch_add(1);
+  gTalkingTiles.finish();gTalkingFrames.fetch_add(1);
+  gPresentedMotion=gOrbMotion;gPresentedOrb=true;
+  const uint32_t elapsed=millis()-gTalkingLastFrameMs;
+  return elapsed<125?125-elapsed:2;
 }
 
 static void detachTalkingView() {

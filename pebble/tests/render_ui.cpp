@@ -35,9 +35,7 @@ int main(int argc,char **argv) {
     ui::idle(c,frame*80); c.save(dir+"/idle-"+std::to_string(frame)+".ppm");
     ui::listening(c,frame*80); c.save(dir+"/listening-"+std::to_string(frame)+".ppm");
     ui::thinking(c,frame*80); c.save(dir+"/thinking-"+std::to_string(frame)+".ppm");
-    ui::thinking(c,1120); // The previously displayed artwork stays still.
-    pebble_talking::caption(c);
-    pebble_talking::core(c,frame*125);
+    ui::sampleOrbital(c,frame*125,pebble_motion::State::Talking,nullptr);
     c.save(dir+"/talking-"+std::to_string(frame)+".ppm");
     const bool ready=frame*80>=1280; // Demonstration only, not a boot deadline.
     startup_concepts::ignition(c,frame*80,ready); c.save(dir+"/startup-ignition-"+std::to_string(frame)+".ppm");
@@ -51,13 +49,10 @@ int main(int argc,char **argv) {
     if(frame==78) motion.request(pebble_motion::State::Thinking);
     if(frame==108) motion.request(pebble_motion::State::Talking);
     if(frame==140) motion.request(pebble_motion::State::Idle);
-    motion.advance(80,frame<108 || frame>=140);
+    motion.advance(80);
     if(motion.state==pebble_motion::State::Startup)
       pebble_startup::ignition(c,uint32_t(motion.age*1000),false,motion.scale,motion.reveal(),int(motion.phase));
-    else if(frame>=108 && frame<140) {
-      // Real device keeps the last outer frame; only the waveform/caption update.
-      pebble_talking::caption(c); pebble_talking::core(c,motion);
-    } else ui::orbital(c,motion);
+    else ui::orbital(c,motion);
     c.save(dir+"/motion-"+std::to_string(frame)+".ppm");
   }
   for (int pct : {0, 42, 100}) {
