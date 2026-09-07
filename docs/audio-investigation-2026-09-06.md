@@ -10,6 +10,16 @@ was made for this investigation.
 
 ## USB follow-up
 
+After the requested power cycle, the same USB location reappeared without a
+serial-number descriptor. The reader was adjusted to recognize the matching
+VID/PID/location and reopened, but VER still returned no data. A bounded
+Espressif ROM `read-mac` check with no stub also failed with “No serial data
+received.” No flash was read or written. A normal startup reset sequence was
+then sent to release the failed ROM attempt; the user's screen confirmation
+is still needed. Readers are stopped. These checks do not identify the cause
+of the request failures and do not prove the MCU actually restarted.
+
+
 A new direct USB cable exposed the correct puck as `/dev/cu.usbmodem2101`
 (VID:PID 303a:1001, serial matching the repository hardware record). The user
 set idle to 15 minutes for capture. Unfortunately, the reader received zero
