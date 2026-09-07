@@ -256,65 +256,32 @@ static void stopRttClock();
 static void pollLatencyReport();
 static void applyMetaTid(const String &json, bool rttOn);
 
-// Large even beads — AMOLED likes a few big pixels, not a 3D globe.
-// Discs, not squares: same even-scanline helper as the Stop/Replay chrome.
-static void beadRing(int16_t cx, int16_t cy, int16_t r, int n, int16_t s,
-                     uint16_t color) {
-  r &= ~1;
-  s &= ~1;
-  if (s < 8) s = 8;
-  if (n < 3) n = 3;
-  const int16_t br = s / 2;
-  for (int i = 0; i < n; i++) {
-    const float a = i * 6.283185f / n;
-    const int16_t x = (int16_t)(cx + r * cosf(a)) & ~1;
-    const int16_t y = (int16_t)(cy + r * sinf(a)) & ~1;
-    fillEvenDisc(x, y, br, color);
-  }
-}
-
 enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup };
+static volatile OrbMode gOrb = OrbMode::Off;
+static TaskHandle_t gOrbTask = nullptr;
+
+// Pure checks between geometry batches; no I2C, networking, or audio work.
+// A mode change or fw39's stream freeze abandons an unfinished frame.
+static bool idleFrameActive() { return gOrb == OrbMode::Idle; }
+static bool listeningFrameActive() { return gOrb == OrbMode::Listening; }
+static bool thinkingFrameActive() { return gOrb == OrbMode::Thinking; }
 
 static void drawIdleFrame(uint32_t ms) {
-  const float t = ms * 0.001f;
-  const float breathe = 0.5f + 0.5f * sinf(t * 1.15f);
-  gfx->fillScreen(gfx->color565(0, 8, 28));
-  applyBright();
-  const int16_t r = (int16_t)(118 + breathe * 28) & ~1;
-  beadRing(232, 232, r, 16, 18, gfx->color565(80, 160, 255));
-  fillEvenDisc(232, 232, 10, gfx->color565(180, 220, 255));
+  if (!idleFrameActive() || !ui::idle(*gfx, ms, idleFrameActive)) return;
   drawLowWarnChrome();
-  present();
+  if (idleFrameActive()) present();
 }
 
 static void drawListeningFrame(uint32_t ms) {
-  gfx->fillScreen(RGB565_BLACK);
-  applyBright();
-  const float t = ms * 0.001f;
-  for (int k = 0; k < 3; k++) {
-    const int16_t r = (int16_t)fmodf(t * 110.0f + k * 58.0f, 190.0f) & ~1;
-    const uint8_t v = (uint8_t)(220 - k * 50);
-    beadRing(232, 232, r < 20 ? 20 : r, 18, 12, gfx->color565(40, v, 255));
-  }
-  fillEvenDisc(232, 232, 12, gfx->color565(255, 255, 255));
+  if (!listeningFrameActive() || !ui::listening(*gfx, ms, listeningFrameActive)) return;
   drawRttChrome();
-  present();
+  if (listeningFrameActive()) present();
 }
 
 static void drawThinkingFrame(uint32_t ms) {
-  gfx->fillScreen(gfx->color565(18, 10, 0));
-  applyBright();
-  const float t = ms * 0.001f;
-  const float spin = t * 1.7f;
-  for (int i = 0; i < 3; i++) {
-    const float a = spin + i * 2.0944f;
-    const int16_t x = (int16_t)(232 + 96 * cosf(a)) & ~1;
-    const int16_t y = (int16_t)(232 + 96 * sinf(a)) & ~1;
-    fillEvenDisc(x, y, 16, gfx->color565(255, 170, 40));
-  }
-  fillEvenDisc(232, 232, 8, gfx->color565(255, 220, 120));
+  if (!thinkingFrameActive() || !ui::thinking(*gfx, ms, thinkingFrameActive)) return;
   drawRttChrome();
-  present();
+  if (thinkingFrameActive()) present();
 }
 
 // Boot only; real setup completion decides when this mode ends.
@@ -323,28 +290,27 @@ static void drawStartupFrame(uint32_t ms) {
   present();
 }
 
-static volatile OrbMode gOrb = OrbMode::Off;
-static TaskHandle_t gOrbTask = nullptr;
-
 static void orbTask(void *) {
   const uint32_t t0 = millis();
   while (gOrb != OrbMode::Off) {
     const uint32_t frameStart = millis();
     const uint32_t dt = frameStart - t0;
-    const bool startup = (gOrb == OrbMode::Startup);
-    if (startup) {
+    const OrbMode mode = gOrb;
+    if (mode == OrbMode::Startup) {
       drawStartupFrame(dt);
-    } else if (gOrb == OrbMode::Listening) {
+    } else if (mode == OrbMode::Listening) {
       drawListeningFrame(dt);
-    } else if (gOrb == OrbMode::Thinking) {
+    } else if (mode == OrbMode::Thinking) {
       drawThinkingFrame(dt);
     } else {
       drawIdleFrame(dt);
     }
-    // Cold startup only: rendering belongs inside the 40 ms budget. Always
-    // yield at least one tick on a slow frame; never burst to catch up.
+    // Slow idle motion needs fewer updates. Active states keep a 40 ms budget,
+    // with rendering included and no catch-up bursts after a slow frame.
+    // A canceled frame yields once, then picks up the latest mode immediately.
+    const uint32_t budgetMs = mode == OrbMode::Idle ? 80 : 40;
     const uint32_t elapsed = millis() - frameStart;
-    const uint32_t pauseMs = startup ? (elapsed < 40 ? 40 - elapsed : 1) : 40;
+    const uint32_t pauseMs = gOrb != mode ? 1 : (elapsed < budgetMs ? budgetMs - elapsed : 1);
     const TickType_t ticks = pdMS_TO_TICKS(pauseMs);
     vTaskDelay(ticks ? ticks : 1);
   }
@@ -629,13 +595,8 @@ static void drawCentered(const char *s, int16_t y, uint8_t size, uint16_t color)
 }
 
 // #89 — think after release (core 0 orb). Flag check is free when off.
-static const int16_t kRttPillX = 158;
-static const int16_t kRttPillY = 368;
-static const int16_t kRttPillW = 150;
-static const int16_t kRttPillH = 36;
-static_assert((kRttPillX & 1) == 0 && (kRttPillY & 1) == 0 &&
-                  (kRttPillW & 1) == 0 && (kRttPillH & 1) == 0,
-              "rtt chrome must be even");
+// Above the artwork: never covers Listening / Release to send.
+static const int16_t kRttLabelY = 48;
 
 static void drawRttChrome() {
   if (!gRtt || !gRttStartMs) return;
@@ -648,8 +609,7 @@ static void drawRttChrome() {
   const uint32_t tenths = elapsed / 100;
   snprintf(buf, sizeof(buf), "%lu.%lus", (unsigned long)(tenths / 10),
            (unsigned long)(tenths % 10));
-  fillEvenPill(kRttPillX, kRttPillY, kRttPillW, kRttPillH, RGB565_BLACK);
-  drawCentered(buf, 374, 3, gfx->color565(240, 240, 240));
+  ui::center(*gfx, buf, kRttLabelY, ui::small, ui::muted);
 }
 
 // fw 35: start at PTT release (capture ended / send begins),

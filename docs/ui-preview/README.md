@@ -12,10 +12,10 @@ This is permanent product documentation, not a temporary mockup. James requested
 | Startup A: Ignition | Firmware 42 appearance approved; slight spinning stutter reported; firmware 43 adjusts frame pacing, hardware result pending |
 | Firmware update progress / checking / restarting / interruption | Implemented/published in firmware 43; shared renderer, real progress and stages; device check pending |
 | Startup B: Halo / C: Constellation | Retained alternatives; gallery-only |
-| Idle, listening, thinking orbital animations | Future concepts; not enabled in firmware 42 |
-| Larger left-aligned reply | Future concept; firmware 42 keeps the working reply UI |
+| Idle, listening, thinking orbital animations | Implemented/published in firmware 44; hardware smoothness, latency and battery checks pending |
+| Larger left-aligned reply | Future concept; firmware 44 keeps the working reply UI |
 
-The gallery uses sample values, not live device state. Settings and Ignition startup renderers are shared with firmware. Future idle/listening/thinking and reply helpers are compiled by the host renderer for previews; firmware 42 does not call them. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
+The gallery uses sample values, not live device state. Settings, startup, update and idle/listening/thinking renderers are shared with firmware. The larger reply helper remains host-preview only; firmware 44 does not call it. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
 
 ## Updating the gallery
 
@@ -29,7 +29,7 @@ The gallery uses sample values, not live device state. Settings and Ignition sta
 
 ## Startup exploration
 
-[Compare the three startup concepts](index.html#startup). Firmware 42 uses approved Ignition on cold power-on, replacing the old “wifi” / network-name screens without changing connection behavior. Starting up stays visible until actual setup finishes, then the original idle animation takes over. No minimum splash duration, fabricated progress, chime, extra HTTP or sleep-wake splash. Errors and OTA progress take over when needed.
+[Compare the three startup concepts](index.html#startup). Firmware 42 uses approved Ignition on cold power-on, replacing the old “wifi” / network-name screens without changing connection behavior. Starting up stays visible until actual setup finishes, then idle takes over (the orbital idle from firmware 44 onward). No minimum splash duration, fabricated progress, chime, extra HTTP or sleep-wake splash. Errors and OTA progress take over when needed.
 
 Ignition is shared in `pebble/include/ui_startup.h`. Halo/Constellation remain host-only in `pebble/tests/ui_startup_concepts.h`. The gallery models readiness after 1.28 seconds solely to show a possible Hold to talk end treatment; that treatment is not a new firmware idle screen. The generator preserves dated snapshots while updating the live gallery.
 
@@ -40,3 +40,9 @@ James selected Ignition and removed “pebble” because it is only a working ti
 [Update examples](index.html#update) are maintained alongside startup/settings. `pebble/include/ui_update.h` is shared by firmware and host preview; examples include 0/42/100%, Checking, Restarting and Interrupted. Actual percentages follow bytes written, Checking precedes final validation, and Ready/Restarting is painted only after successful finalization. Repaints require a changed percentage and at least 100 ms since the previous paint; initial/final/stage changes bypass the throttle. No animation task or extra network activity.
 
 The firmware currently running draws its own installation screen: upgrading 42→43 still looks old; updates initiated by 43+ use this design. The previous gallery is preserved in `snapshots/2026-09-06-startup-fw42/`. Host renders do not measure transfer speed or panel appearance.
+
+## Idle, listening and thinking
+
+Firmware 44 uses the existing approved `ui::idle`, `ui::listening` and `ui::thinking` renderers. Idle has slow blue/cyan ribbons and Hold to talk; listening has more active ribbons with Listening / Release to send; thinking has sweeping arcs and Let's find out. No change to the larger-reply concept in this step.
+
+Pure mode checks between geometry/drawing batches abandon unfinished frames; only completed frames for the current mode are flushed. The existing stream freeze is preserved, so the thinking frame stays still during live unmuted playback. Idle targets 80 ms/frame, listening/thinking 40 ms, including rendering; slow frames yield without catch-up bursts. No per-frame brightness command, new animation task, sleep polling or HTTP. The optional response timer stays release→first-I2S, with its label above the artwork. Low-battery warning stays on idle. Gallery GIFs use 80 ms sample intervals and cannot establish actual ESP frame rate or current draw. Existing dated snapshots retain the original visual direction.

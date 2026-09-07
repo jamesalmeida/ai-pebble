@@ -6,8 +6,8 @@
 #include "ui_startup.h"
 #include "ui_update.h"
 namespace ui=pebble_ui;
-static int checkpoints=0;
-static bool stopDuringFrame() { return ++checkpoints<5; }
+static int checkpoints=0,stopAfter=5;
+static bool stopDuringFrame() { return ++checkpoints<stopAfter; }
 struct Canvas {
   std::vector<uint16_t> pixels=std::vector<uint16_t>(466*466);
   void fillScreen(uint16_t c) { std::fill(pixels.begin(),pixels.end(),c); }
@@ -43,14 +43,22 @@ int main() {
   assert(ui::valueTarget(232,344));
 
   Canvas c;
-  // A new utter can stop geometry work early; no unfinished frame is presented.
-  assert(!ui::idle(c,100,stopDuringFrame));
-  checkpoints=0;assert(!ui::listening(c,100,stopDuringFrame));
-  checkpoints=0;assert(!ui::thinking(c,100,stopDuringFrame));
+  // Stop early in geometry, during halo/ink drawing, or just before completion.
+  // Each renderer must propagate cancellation so firmware can skip the flush.
+  for(int at:{1,5,20,40,54,55,56}) {
+    stopAfter=at;
+    checkpoints=0;assert(!ui::idle(c,100,stopDuringFrame));
+    checkpoints=0;assert(!ui::listening(c,100,stopDuringFrame));
+    checkpoints=0;assert(!ui::thinking(c,100,stopDuringFrame));
+  }
   for(unsigned ms=0;ms<10000;ms+=40) {
     ui::idle(c,ms); c.roundSafe();
     ui::listening(c,ms); c.roundSafe();
     ui::thinking(c,ms); c.roundSafe();
+  }
+  for(uint32_t ms:{0u,10000u,0xffffffffu}) {
+    ui::listening(c,ms);ui::center(c,"12345.6s",48,ui::small,ui::muted);c.roundSafe();
+    ui::thinking(c,ms);ui::center(c,"12345.6s",48,ui::small,ui::muted);c.roundSafe();
   }
   // Startup stays on the round glass, including a prolonged connection attempt.
   // Time alone must never change Starting up to the gallery's ready caption.

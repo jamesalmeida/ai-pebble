@@ -18,7 +18,7 @@ def main():
                         f"-I{ROOT / 'pebble/include'}", str(ROOT / "pebble/tests/render_ui.cpp"),
                         "-o", str(binary)], check=True)
         subprocess.run([str(binary), str(temp)], check=True)
-        panels = [("IDLE · CONCEPT", "idle-14"), ("LISTENING · CONCEPT", "listening-14"), ("THINKING · CONCEPT", "thinking-14"),
+        panels = [("IDLE · FW 44", "idle-14"), ("LISTENING · FW 44", "listening-14"), ("THINKING · FW 44", "thinking-14"),
                   ("SETTINGS HOME", "settings-0"), ("SOUND", "settings-1"), ("REPLY · CONCEPT", "reply"),
                   ("DISPLAY", "settings-2"), ("SLEEP", "settings-3"), ("DEVICE", "settings-4")]
         sheet = Image.new("RGB", (1518, 1630), (18, 22, 26))
