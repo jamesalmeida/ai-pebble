@@ -3,7 +3,9 @@
 The root cause of severe repeated puck stutter is still unconfirmed. Three
 laptop requests found mild intermittent delivery starvation, but did not
 reproduce the severe device behavior. Firmware 39 is already published and
-still needs a hardware listening result. No new firmware or backend deployment
+now has its first clean hardware result: James confirmed 39 is installed and
+reported no stutter on his latest live retry. This supports the audio-worker
+approach but does not yet establish repeatability or response speed. No new firmware or backend deployment
 was made for this investigation.
 
 ## Evidence
@@ -58,13 +60,14 @@ startup delay or rule out intermittent server/network stalls.
   no idle heartbeat, and no display/IMU polling while asleep. These results
   provide no evidence that a larger battery is needed to solve stuttering.
 
-Install or confirm **39** in **BOOT+PWR → fw**, then compare several short and
+Keep confirmed installed **39** unchanged, then compare several short and
 long live replies with Replay, both already awake and after sleep. Keep the
 response-timer setting constant and test BOOT cancel. If live stutter persists,
 capture serial `utter stream` and `utter timing` lines for those turns. Interpret
 queue-empty wait alongside high water/backpressure and I2S zero-write counts;
 none alone is a measured audible underrun. No USB puck was attached to this
-Mac during this investigation, so installed version and rotation are unverified.
+Mac during this investigation. James subsequently confirmed installed fw 39;
+rotation remains unverified.
 
 ## Reproduce
 
