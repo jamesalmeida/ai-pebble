@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "ui_draw.h"
+#include "ui_startup_concepts.h"
 struct Canvas {
   std::vector<uint16_t> pixels = std::vector<uint16_t>(466*466);
   void fillScreen(uint16_t color) { std::fill(pixels.begin(),pixels.end(),color); }
@@ -32,6 +33,10 @@ int main(int argc,char **argv) {
     ui::idle(c,frame*80); c.save(dir+"/idle-"+std::to_string(frame)+".ppm");
     ui::listening(c,frame*80); c.save(dir+"/listening-"+std::to_string(frame)+".ppm");
     ui::thinking(c,frame*80); c.save(dir+"/thinking-"+std::to_string(frame)+".ppm");
+    const bool ready=frame*80>=1280; // Demonstration only, not a boot deadline.
+    startup_concepts::ignition(c,frame*80,ready); c.save(dir+"/startup-ignition-"+std::to_string(frame)+".ppm");
+    startup_concepts::halo(c,frame*80,ready); c.save(dir+"/startup-halo-"+std::to_string(frame)+".ppm");
+    startup_concepts::constellation(c,frame*80,ready); c.save(dir+"/startup-constellation-"+std::to_string(frame)+".ppm");
   }
   const ui::SettingsValues values{"80%","70%","5m","90°","Home network","41",
     false,true,true,true,true,true,true};

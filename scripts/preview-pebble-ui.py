@@ -31,7 +31,18 @@ def main():
             draw.text((x+233, y-38), name, fill=(157, 177, 185), font=font, anchor="mt")
             image.save(OUT / f"{filename}.png")
         sheet.save(OUT / "overview.png")
-        for state in ("idle", "listening", "thinking"):
+        startup_sheet = Image.new("RGB", (1518, 550), (18, 22, 26))
+        startup_draw = ImageDraw.Draw(startup_sheet)
+        for i, concept in enumerate(("ignition", "halo", "constellation")):
+            for frame in (10, 24):
+                image = Image.open(temp / f"startup-{concept}-{frame}.ppm")
+                image.save(OUT / f"startup-{concept}-{frame}.png")
+                if frame == 24:
+                    x = 20 + i*502
+                    startup_sheet.paste(image, (x, 50))
+                    startup_draw.text((x+233, 12), f"{chr(65+i)} · {concept.upper()}", fill=(157,177,185), font=font, anchor="mt")
+        startup_sheet.save(OUT / "startup-overview.png")
+        for state in ("idle", "listening", "thinking", "startup-ignition", "startup-halo", "startup-constellation"):
             frames = [Image.open(temp / f"{state}-{i}.ppm").resize((360, 360), Image.Resampling.LANCZOS) for i in range(60)]
             frames[0].save(OUT / f"{state}.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
     print(f"Preview: {OUT / 'index.html'}")

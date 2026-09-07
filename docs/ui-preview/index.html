@@ -6,8 +6,16 @@
 </style><main>
 <h1>Pebble UI gallery</h1>
 <p><a style="color:#9de3e3" href="snapshots/2026-09-06/index.html">Original design · September 6, 2026</a> · <a style="color:#9de3e3" href="README.md">Gallery maintenance notes</a></p>
-<p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. The animations and larger reply below are future concepts. Examples use shared rendering code; real panel appearance and touch still need device checks.</p>
+<p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. The startup, animation and larger-reply examples below are future concepts. Examples use shared rendering code; real panel appearance and touch still need device checks.</p>
 <button id="motion" aria-pressed="false">Pause animations</button>
+<h2 id="startup">Startup · review before implementation</h2>
+<p>Three power-on directions on true black. Each clip shows an illustrative startup → ready transition. A real implementation would follow device readiness, never delay boot to finish the effect, and keep connection problems separate from the ready state.</p>
+<section aria-label="Startup concept comparison">
+<figure><img class="animated" src="startup-ignition.gif" alt="Cyan sparks gather into a luminous core and settle into an orbit"><img class="static" src="startup-ignition-10.png" alt="Ignition startup concept forming a bright core"><figcaption><strong>A · Ignition</strong><br>Light gathers into a core.<br>A natural lead-in to the AI orb.</figcaption></figure>
+<figure><img class="animated" src="startup-halo.gif" alt="A blue and cyan halo forms around the pebble wordmark, then displays Ready"><img class="static" src="startup-halo-10.png" alt="Halo startup concept with a partial luminous ring around pebble"><figcaption><strong>B · Halo</strong><br>One luminous ring and a wordmark.<br>The cleanest, most restrained option.</figcaption></figure>
+<figure><img class="animated" src="startup-constellation.gif" alt="A small network of connected lights assembles and softly shimmers"><img class="static" src="startup-constellation-10.png" alt="Constellation startup concept with seven connected points"><figcaption><strong>C · Constellation</strong><br>A connected field of light.<br>A more geometric AI identity.</figcaption></figure>
+</section>
+<p>These are gallery-only concepts, including their ready-state treatments. Firmware remains 41. The current device shows Wi-Fi status/network name at power-on, then its existing idle animation. “pebble” is a working wordmark; no sound effect or startup chime is proposed.</p>
 <h2>Future animation concepts</h2><section aria-label="Animated states">
 <figure><img class="animated" src="idle.gif" alt="Slowly rotating luminous blue and cyan ribbons"><img class="static" src="idle-14.png" alt="Idle orb"><figcaption>Idle · slow orbital motion</figcaption></figure>
 <figure><img class="animated" src="listening.gif" alt="More active ribbons around a moving signal"><img class="static" src="listening-14.png" alt="Listening orb"><figcaption>Listening · active signal</figcaption></figure>

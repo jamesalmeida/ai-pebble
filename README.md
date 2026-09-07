@@ -2,6 +2,8 @@
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
+**Startup design preview:** compare [Ignition, Halo, and Constellation](docs/ui-preview/index.html#startup) in the permanent gallery before implementation. These are power-on → ready concepts only; firmware remains 41.
+
 **Firmware 41 — settings first (published):** true-black settings, smooth readable text, four focused categories, large controls, and a separate back arrow. [Animated preview](docs/ui-preview/index.html) · [Screen overview](docs/ui-preview/overview.png). The gallery is permanent repository documentation, with a [dated snapshot](docs/ui-preview/snapshots/2026-09-06/index.html) for future comparisons. Settings are the first implementation; the animation and reply examples are future concepts. These are host renders, not hardware captures.
 
 Press **BOOT+PWR** for settings. The separate back arrow returns to settings home, then to the previous face. Empty space and swipes do not change settings.
