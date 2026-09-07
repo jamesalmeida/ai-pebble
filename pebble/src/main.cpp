@@ -1,5 +1,8 @@
 #include <Arduino.h>
 #include <atomic>
+#include <memory>
+#include <new>
+#include "pcm_ring.h"
 #include "utter_tls.h"
 #include <math.h>
 #include <Preferences.h>
@@ -53,7 +56,7 @@ static uint8_t gRot = 1; // live canvas/touch 0–3 (0/90/180/270 CW)
 static const uint8_t kRotAuto = 4;
 static uint8_t gRotPref = 1; // NVS `rot`: 0–3 fixed, 4 = Auto
 static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
-// fw 38: retain fw 36's fast path; show text after unmuted playback.
+// fw 39: no live unmuted drawing; show text after playback.
 // Scoped by postUtterance, including failure/cancel. No NVS or protocol change.
 static bool gHoldStreamDisplay = false;
 // #57 — NVS `brt` 10–100 → CO5300 0–255. `vol` 0–100 → ES8311 DAC.
@@ -505,7 +508,7 @@ static bool gPendKeepFull = false;
 // gTurnLive hides Replay during an in-flight utter so we never play the
 // previous turn's audio over the new story.
 static bool gAudioPlaying = false;
-static bool gStopPlay = false;
+static std::atomic<bool> gStopPlay{false};
 static bool gTurnLive = false;
 
 // Full wrapped line list (not the old 12-line clip). Swipe while Reply.
@@ -622,10 +625,9 @@ static void startRttClock() {
   gRttHaveMs = false;
 }
 
-static void stopRttClock() {
+static void stopRttClockAt(uint32_t now) {
   if (!gRttStartMs) return;
   if (!gRttHoldMs) {
-    const uint32_t now = millis();
     gRttHoldMs = now >= gRttStartMs ? now - gRttStartMs : 0;
     gRttLastMs = gRttHoldMs;
     gRttHaveMs = true;
@@ -633,6 +635,8 @@ static void stopRttClock() {
   }
   gRttStartMs = 0;
 }
+
+static void stopRttClock() { stopRttClockAt(millis()); }
 
 static void clearRttClock() {
   gRttStartMs = 0;
@@ -3855,6 +3859,7 @@ static const uint32_t kBodyTotalMs = 140000;
 enum class BodyKind : uint8_t { Length, Chunked, Close };
 
 struct UtterBody {
+  const std::atomic<bool> *audioFailed = nullptr;
   BodyKind kind = BodyKind::Close;
   bool eof = false;
   bool chunkNeedSize = true;
@@ -3893,6 +3898,7 @@ static int rawRead(UtterBody *b, uint8_t *dst, size_t n, unsigned long deadline)
   }
   while (got < n) {
     if (gCancelUtter) return -2;
+    if (b->audioFailed && b->audioFailed->load()) return -1;
     const int avail = gUtterTls.available();
     if (avail > 0) {
       size_t want = n - got;
@@ -4167,185 +4173,236 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
   return UtterStatus::Ok;
 }
 
-static UtterStatus readUtterStream(UtterBody *b) {
-  uint8_t *pay = (uint8_t *)ps_malloc(kTextFrameMax);
-  if (!pay) return UtterStatus::Fail;
-  freePendPcm();
+// fw 39: loop owns TLS/framing/Replay storage; one worker owns live I2S.
+// No live UI worker or touch polling. The unmuted screen stays frozen.
+// Join before freeing memory, committing Replay, or returning to sleep.
+static const uint32_t kStreamQueueBytes = 64 * 1024;
+// Installed Arduino I2S defaults: 6 descriptors * 240 samples / 16 kHz =
+// 90 ms. Allow that DMA tail to finish before releasing playback ownership.
+static const uint32_t kStreamDmaTailMs = 100;
 
-  String live;
-  live.reserve(256);
-  String lastShown;
-  size_t pcmWritten = 0;
-  uint32_t firstPcmMs = 0;
-  bool ended = false;
-  bool playStarted = false;
-  uint32_t lastPaint = 0;
-  const unsigned long t0 = millis();
+struct StreamSession {
+  const bool muted;
+  uint8_t *const storage;
+  PcmRing<kStreamQueueBytes> queue;
+  std::atomic<bool> abort{false}, failed{false};
+  std::atomic<bool> audioDone{true};
+  std::atomic<uint32_t> pcmWritten{0}, firstPcmAt{0};
+  uint32_t maxEmptyWaitMs = 0; // PCM owner; read only after joining
+  uint32_t zeroWrites = 0;
+  const uint32_t started = millis();
 
-  while (!ended) {
-    if (gCancelUtter) {
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      return UtterStatus::Canceled;
+  explicit StreamSession(bool mute)
+      : muted(mute), storage(mute ? nullptr : (uint8_t *)ps_malloc(kStreamQueueBytes)),
+        queue(storage) {}
+
+  void join(bool cancel) {
+    if (cancel) {
+      abort = true;
     }
-    if (millis() - t0 > kBodyTotalMs) {
-      free(pay);
+    queue.finish();
+    while (!audioDone.load()) {
+      if (gCancelUtter) {
+        abort = true;
+      }
+      delay(2);
+    }
+  }
+
+  ~StreamSession() {
+    join(true);
+    free(storage);
+  }
+};
+
+static void streamPcmTask(void *arg) {
+  auto &s = *(StreamSession *)arg;
+  uint8_t chunk[512];
+  bool started = false;
+  uint32_t lastWriteAt = 0, emptySince = 0;
+  while (!s.abort.load() && !gCancelUtter && !gStopPlay) {
+    if (!started) {
+      if (s.queue.available() < kPlayPrebuf && !s.queue.finished()) {
+        delay(2);
+        continue;
+      }
+      if (s.queue.drained()) break;
+      primeI2sTx();
+      started = true;
+    }
+    const size_t n = s.queue.read(chunk, sizeof(chunk));
+    if (!n) {
+      if (s.queue.drained()) break;
+      if (!emptySince) emptySince = millis();
+      delay(2);
+      continue;
+    }
+    if (emptySince) {
+      const uint32_t gap = millis() - emptySince;
+      if (gap > s.maxEmptyWaitMs) s.maxEmptyWaitMs = gap;
+      emptySince = 0;
+    }
+    size_t off = 0;
+    uint8_t zeroStall = 0;
+    while (off < n && !s.abort.load() && !gCancelUtter && !gStopPlay) {
+      const size_t w = i2s.write(chunk + off, n - off);
+      if (!w) {
+        s.zeroWrites++;
+        if (++zeroStall > 40) {
+          s.failed = true;
+          s.abort = true;
+          break;
+        }
+        delay(2);
+        continue;
+      }
+      if (w > n - off || (w & 1)) {
+        s.failed = true;
+        s.abort = true;
+        break;
+      }
+      zeroStall = 0;
+      lastWriteAt = millis();
+      if (!s.pcmWritten.load()) s.firstPcmAt = lastWriteAt;
+      off += w;
+      s.pcmWritten.fetch_add(w);
+      // No battery polling/I2C/Serial on this task. This is a cached flag.
+      if (gBatCrit && !gOtaBusy && s.pcmWritten.load() >= kCritStoryBytes) {
+        gStopPlay = true;
+      }
+    }
+  }
+  while (lastWriteAt && !s.abort.load() && !gCancelUtter && !gStopPlay &&
+         millis() - lastWriteAt < kStreamDmaTailMs) delay(2);
+  // Last access to the session. The caller may free it after this store.
+  s.audioDone.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
+static UtterStatus readUtterStream(UtterBody *b) {
+  std::unique_ptr<uint8_t, decltype(&free)> pay(
+      (uint8_t *)ps_malloc(kTextFrameMax), &free);
+  std::unique_ptr<StreamSession> state(new (std::nothrow) StreamSession(gMute));
+  if (!pay || !state || (!gMute && !state->storage)) {
+    return UtterStatus::Fail;
+  }
+  auto &s = *state;
+  freePendPcm();
+  String live;
+  live.reserve(kReplyMax);
+  String lastShown;
+  uint32_t lastPaint = 0;
+  uint32_t receivedPcm = 0, firstFrameMs = 0, lastFrameAt = 0;
+  uint32_t maxFrameGapMs = 0, highWater = 0, backpressureMs = 0;
+  bool metaApplied = false;
+  gTurnLive = true;
+  gStopPlay = false;
+  gAudioPlaying = !s.muted;
+  if (!s.muted) gOrb = OrbMode::Off;
+  b->audioFailed = &s.failed;
+
+  auto finish = [&](UtterStatus result) {
+    s.join(result != UtterStatus::Ok);
+    b->audioFailed = nullptr;
+    if (gCancelUtter) result = UtterStatus::Canceled;
+    else if (s.failed.load()) result = UtterStatus::Fail;
+    const uint32_t written = s.pcmWritten.load();
+    if (written) stopRttClockAt(s.firstPcmAt.load());
+    if (result == UtterStatus::Ok) {
+      gLastReply = live;
+      commitPendPcm();
+    } else {
       freePendPcm();
-      endTurnAudio();
-      return UtterStatus::Fail;
+    }
+    endTurnAudio();
+    Serial.printf("utter stream pcm %lu/%lu first_frame_ms %lu frame_gap_max_ms %lu queue_high %lu backpressure_ms %lu queue_wait_max_ms %lu i2s_zero %lu\n",
+                  (unsigned long)written, (unsigned long)receivedPcm,
+                  (unsigned long)firstFrameMs, (unsigned long)maxFrameGapMs,
+                  (unsigned long)highWater, (unsigned long)backpressureMs,
+                  (unsigned long)s.maxEmptyWaitMs, (unsigned long)s.zeroWrites);
+    return result;
+  };
+
+  if (!gMute) {
+    s.audioDone = false;
+    if (xTaskCreatePinnedToCore(streamPcmTask, "stream-pcm", 4096, &s, 3,
+                                nullptr, 1) != pdPASS) {
+      s.audioDone = true;
+      return finish(UtterStatus::Fail);
+    }
+  }
+
+  for (;;) {
+    if (gCancelUtter) return finish(UtterStatus::Canceled);
+    if (s.failed.load() || millis() - s.started > kBodyTotalMs) {
+      return finish(UtterStatus::Fail);
     }
     const unsigned long deadline = millis() + kBodyIdleMs;
     uint8_t hdr[5];
-    if (!bodyRead(b, hdr, 5, deadline)) {
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      if (gCancelUtter) return UtterStatus::Canceled;
-      return UtterStatus::Fail;
-    }
+    if (!bodyRead(b, hdr, sizeof(hdr), deadline)) return finish(UtterStatus::Fail);
     const uint8_t type = hdr[0];
     const uint32_t plen = be32(hdr + 1);
+    if (type == kFrmAudio && (plen > kAudioFrameMax || (plen & 1))) {
+      return finish(UtterStatus::Fail);
+    }
     const uint32_t cap = type == kFrmAudio ? kAudioFrameMax : kTextFrameMax;
-    if (type == kFrmAudio && plen > kAudioFrameMax) {
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      return UtterStatus::Fail;
-    }
-    uint32_t take = plen;
-    uint32_t skip = 0;
-    if (take > cap) {
-      skip = take - cap;
-      take = cap;
-    }
-    if (take && !bodyRead(b, pay, take, deadline)) {
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      if (gCancelUtter) return UtterStatus::Canceled;
-      return UtterStatus::Fail;
-    }
-    if (skip && !bodySkip(b, skip, deadline)) {
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      if (gCancelUtter) return UtterStatus::Canceled;
-      return UtterStatus::Fail;
-    }
+    const uint32_t take = plen < cap ? plen : cap;
+    if (take && !bodyRead(b, pay.get(), take, deadline)) return finish(UtterStatus::Fail);
+    if (plen > take && !bodySkip(b, plen - take, deadline)) return finish(UtterStatus::Fail);
 
-    if (type == kFrmUser) {
-      // Kid question — never paint (fw 10 hide-you).
-    } else if (type == kFrmDelta) {
-      appendDelta(&live, pay, take);
-    } else if (type == kFrmAudio) {
-      // fw 33: queue into the pending keep until kPlayPrebuf
-      // (~100 ms), then start I2S. A typical first AUDIO (2–4 KiB)
-      // starts immediately. Never wait on REPLY_DELTA / END / gfx
-      // before the first real write. rtt marks inside playPcm.
-      appendPendPcm(pay, take);
-      if (!playStarted) {
-        // Keep-alloc fail: start on this frame so we still speak.
-        const size_t queued = gPendPcmLen ? gPendPcmLen : take;
-        if (queued >= kPlayPrebuf || !gPendPcm) {
-          playStarted = true;
-          firstPcmMs = millis();
-          gTurnLive = true;
-          gStopPlay = false;
-          gAudioPlaying = !gMute;
-          gScreen = Screen::Reply;
-          resetReplyTouch();
-          Serial.printf("utter audio first %u\n", (unsigned)queued);
-          primeI2sTx();
-          if (gPendPcmLen) playPcm(gPendPcm, gPendPcmLen);
-          else playPcm(pay, take);
-          pcmWritten = queued;
-          // fw 36 also skips the initial blit, not only later karaoke.
-          // Otherwise the first DMA buffer could still run dry here.
-          if (!gHoldStreamDisplay) {
-            if (live.length()) {
-              paintLiveReply(live);
-            } else {
-              wrapSpeech("", "");
-              paintSpeech(true, true);
-            }
-          }
+    if (type == kFrmDelta) {
+      appendDelta(&live, pay.get(), take);
+      if (s.muted && live.length()) {
+        gScreen = Screen::Reply;
+        maybePaintKaraoke(live, 0, 0, false, &lastPaint, &lastShown);
+      }
+    } else if (type == kFrmAudio && take) {
+      const uint32_t now = millis();
+      if (!receivedPcm) firstFrameMs = now - s.started;
+      else if (now - lastFrameAt > maxFrameGapMs) maxFrameGapMs = now - lastFrameAt;
+      lastFrameAt = now;
+      receivedPcm += take;
+      appendPendPcm(pay.get(), take);
+      size_t off = 0;
+      while (!s.muted && !gStopPlay && off < take) {
+        if (gCancelUtter) return finish(UtterStatus::Canceled);
+        if (s.failed.load() || millis() - s.started > kBodyTotalMs) {
+          return finish(UtterStatus::Fail);
         }
-      } else {
-        playPcm(pay, take);
-        pcmWritten += take;
+        const size_t n = s.queue.write(pay.get() + off, take - off);
+        off += n;
+        const uint32_t queued = s.queue.available();
+        if (queued > highWater) highWater = queued;
+        if (!n) {
+          const uint32_t waitAt = millis();
+          delay(2);
+          backpressureMs += millis() - waitAt;
+        }
       }
     } else if (type == kFrmEnd) {
       String json;
-      json.reserve(take + 1);
-      for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
+      json.reserve(take);
+      for (uint32_t i = 0; i < take; i++) json += (char)pay.get()[i];
       String reply;
       jsonQuoted(json, "reply", &reply);
       if (reply.length()) {
         if (reply.length() > kReplyMax) reply = reply.substring(0, kReplyMax);
         live = reply;
       }
-      gLastReply = live;
-      ended = true;
-      if (!playStarted && gPendPcmLen) {
-        // Short reply / mute-with-AUDIO: flush whatever we queued.
-        playStarted = true;
-        firstPcmMs = millis();
-        gTurnLive = true;
-        gStopPlay = false;
-        gAudioPlaying = !gMute;
-        gScreen = Screen::Reply;
-        resetReplyTouch();
-        Serial.printf("utter audio first %u\n", (unsigned)gPendPcmLen);
-        primeI2sTx();
-        playPcm(gPendPcm, gPendPcmLen);
-        pcmWritten = gPendPcmLen;
-      }
-      // #89 / fw 31: WAV POST is already closed before first AUDIO.
-      // Do not POST /v1/latency here — that would sit on the stream
-      // / play path. queueLatencyReport after utterTeardown.
-      commitPendPcm();
-      endTurnAudio();
-      Serial.printf("utter end pcm %u\n", (unsigned)pcmWritten);
+      return finish(live.length() || receivedPcm ? UtterStatus::Ok : UtterStatus::Fail);
     } else if (type == kFrmErr) {
-      // After AUDIO started, Convex sends ERROR and does not mix in STT/TTS.
-      // Before AUDIO, fallback frames (USER_TRANSCRIPT / REPLY_DELTA / AUDIO)
-      // arrive instead — we only land here if that path also died.
-      // Do not commit karaoke / live text. Teardown; keep previous last reply.
+      // Never commit partial text/PCM from a failed response.
+      return finish(UtterStatus::StreamError);
+    } else if (type == kFrmMeta && !metaApplied && !receivedPcm && !live.length()) {
       String json;
-      json.reserve(take + 1);
-      for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
-      String msg;
-      jsonQuoted(json, "message", &msg);
-      Serial.printf("utter stream error pcm %u %s\n", (unsigned)pcmWritten,
-                    msg.c_str());
-      free(pay);
-      freePendPcm();
-      endTurnAudio();
-      return UtterStatus::StreamError;
-    } else if (type == kFrmMeta) {
-      // PCM format is locked (16 kHz s16le mono). Optional #58
-      // brt/vol ints — clamp, persist if changed, apply before
-      // first AUDIO. Missing keys keep NVS. Never from playPcm.
-      if (take) {
-        String json;
-        json.reserve(take + 1);
-        for (uint32_t i = 0; i < take; i++) json += (char)pay[i];
-        applyMetaLevels(json);
-      }
+      json.reserve(take);
+      for (uint32_t i = 0; i < take; i++) json += (char)pay.get()[i];
+      applyMetaLevels(json);
+      metaApplied = true;
     }
-
-    // After I2S (AUDIO) or append (DELTA). Never gate on socket idle —
-    // a hot stream never goes !rawPending, which is why fw 11 painted
-    // late sentence blobs. Rate-limit blit so gfx cannot starve PCM.
-    maybePaintKaraoke(live, pcmWritten, firstPcmMs, ended, &lastPaint,
-                     &lastShown);
-    if (gScreen == Screen::Reply) pollReplyTouch();
+    // USER_TRANSCRIPT / unknown frame types are intentionally ignored.
+    if (s.muted && gScreen == Screen::Reply) pollReplyTouch();
   }
-
-  free(pay);
-  if (!gLastReply.length() && pcmWritten == 0) return UtterStatus::Fail;
-  return UtterStatus::Ok;
 }
 
 // fw 33: after WIFI_OFF sleep, wake + hold already begin() in

@@ -1,10 +1,14 @@
 # Pebble firmware
 
-**fw 38 recovery override:** unmuted framed playback uses the fw 36 single-task HTTP/I2S path. The thinking screen freezes during that stream; full reply text and Replay appear after END. Incoming text accumulates without panel drawing. No live karaoke, scrolling, or visible Stop button during unmuted streaming; use BOOT cancel. Mute/live text, local Replay, WAV fallback, 3200-byte (~100 ms) prebuffer, and Wi-Fi-off light sleep retain fw 36 behavior. fw 37's separate audio/UI workers and 64 KiB queue were removed after hardware testing regressed severely.
+**fw 39 live audio feeding:** one PCM worker reads a bounded 64 KiB PSRAM ring while the main loop receives frames and saves Replay. It starts at the same 3200-byte (~100 ms) watermark, or END for a shorter answer. It only copies PCM and writes I2S: no display, touch/I2C, network, or serial work. The screen remains frozen for unmuted streams; no live UI worker. Mute text is drawn on the main task without an audio worker. END drains the ring and DMA tail before committing full reply/Replay; cancel/error abort and join before freeing memory, preserving the previous reply. No worker survives into idle/sleep. Local Replay/WAV and Wi-Fi-off light sleep remain unchanged. The exact first successful I2S timestamp is captured on the worker and applied after join for the existing release→first-audio latency report. Serial `utter stream` reports received/written bytes, frame gaps, queue high water/backpressure/empty wait, and I2S write-0 counts after playback; these are diagnostic timing observations, not measured audible underruns.
+
+The fw 37 experiment combined audio and UI workers and regressed. fw 38 removed both; live audio still stuttered badly while Replay was perfect and BOOT cancel worked well. fw 39 isolates audio feeding while keeping all unmuted display/touch work out of the stream. It does not add a startup delay or restore karaoke. **Hardware confirmation remains pending.**
+
+**Timer:** the timer is drawn in the thinking animation's existing frame; turning it off does not stop that animation. The unmuted stream freezes both. When enabled, the existing timing upload runs synchronously after playback; a stalled upload can delay the next button response, but is outside live audio playback. That debug-mode responsiveness issue is a separate follow-up.
 
 **Cancel/network:** `UtterTls` retains Arduino 3.3.11 socket/TLS setup but advances the TLS handshake on the HTTP owner with cancel checks between WANT_READ/WANT_WRITE attempts (8 s handshake budget). HTTP is sent only after TLS succeeds. Actual TCP connect timeout is 2 s (`setConnectionTimeout`); post-connect TLS write timeout is 400 ms, including the internal `sslclient->socket_timeout`. `Stream::setTimeout` alone did not change those separate values (default 30 s). The watcher knows whether capture already saw BOOT released, so an early new press is not discarded as the old recording hold. Watcher creation failure refuses the send. The watcher only sets a flag; the HTTP owner alone tears down TLS. **DNS remains a blocking library lookup**, and TCP connect can still take up to 2 s before cancel is honored. Serial-only `utter timing` logs retain Wi-Fi, combined DNS/TCP/TLS attempts, upload, headers, and total duration; no new requests or idle work.
 
-Install via **BOOT+PWR → fw → Check for updates → Yes**. Test post-wake speech, an already-awake question, Replay, BOOT cancel both before and during audio, mute, and sleep. fw 36 was much faster and nearly as clean as Replay; fw 37 regressed with severe stutter and some ~10 s starts. fw 38 hardware results are pending.
+Install via **BOOT+PWR → fw → Check for updates → Yes**. Test post-wake speech, an already-awake question, Replay, BOOT cancel both before and during audio, mute, and sleep. fw 38 still had varying live stutter with perfect Replay; BOOT cancel worked well. fw 39 hardware results are pending.
 
 Host tests exercise the actual TLS control flow with a fake network boundary: cancel before/during connect or handshake, read/write retry, finite timeout, fatal/verification failures, a successful next attempt, and the separate I/O timeout fields. They do not test real mbedTLS, DNS, GPIO, or audio.
 
@@ -12,6 +16,15 @@ Host tests exercise the actual TLS control flow with a fake network boundary: ca
 g++ -std=c++17 -Wall -Wextra -Werror -Ipebble/tests/fakes -Ipebble/include pebble/tests/utter_tls_test.cpp -o /tmp/utter-tls-test
 /tmp/utter-tls-test
 ```
+
+The PCM ring test covers full-buffer backpressure, allocation wrap, short/empty END, and exact byte order across concurrent producer/consumer threads (8 MiB):
+
+```sh
+g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -Ipebble/include pebble/tests/pcm_ring_test.cpp -o /tmp/pcm-ring-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pcm-ring-test
+```
+
+Address/undefined-behavior checks are enabled; leak detection is disabled for the sandbox runtime. These host tests do not establish real-time audio quality on the ESP32.
 
 Run from the repository root. Firmware build: `cd pebble` then `/tmp/piovenv/bin/pio run -e esp32s3_175c -j 2`.
 
