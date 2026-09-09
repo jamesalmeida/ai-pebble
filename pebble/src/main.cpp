@@ -11,6 +11,8 @@
 #include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
+#include "wifi_fallback.h"
+#include <base64.h>
 #include <math.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -335,14 +337,18 @@ static bool gSleepVbusEdge = false;
 // reset around 40–60 s (James). Wake begins the MRU join
 // (non-blocking, off the utter path).
 static bool gWifiSleeping = false;
-static uint32_t gWifiKickAt = 0;
+static pebble_wifi::Fallback gWifiFallback;
+static bool gWifiPromotePending = false;
 
 // #94: WL_CONNECTED can land before DHCP. TLS then fails → red net?.
 static bool wifiHasIp() {
   return WiFi.status() == WL_CONNECTED && (uint32_t)WiFi.localIP() != 0;
 }
 
+static void rememberConnectedWifi();
+
 static void sleepWifiOff() {
+  rememberConnectedWifi();
   if (WiFi.getMode() != WIFI_OFF) {
     // Drop STA before the CPU gates. Leaving modem-sleep associated
     // through the 200 ms PEK poll is what rebooted the puck (~40–60 s).
@@ -353,13 +359,14 @@ static void sleepWifiOff() {
   // Always latch this, even if the radio was already off — otherwise
   // wakeWifiOn no-ops and the first hold has to start the join cold.
   gWifiSleeping = true;
-  gWifiKickAt = 0;
+  gWifiFallback.sleep();
+  gWifiPromotePending = false;
 }
 
-static void beginMruJoin() {
-  if (gWifiN <= 0) return;
+static void beginSavedJoin(int index) {
+  if (index < 0 || index >= gWifiN) return;
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);
   if (WiFi.getMode() == WIFI_OFF) {
     WiFi.mode(WIFI_STA);
     delay(40);
@@ -370,46 +377,49 @@ static void beginMruJoin() {
     delay(40);
   }
   WiFi.mode(WIFI_STA);
-  WiFi.begin(gWifi[0].ssid.c_str(), gWifi[0].pass.c_str());
-  gWifiKickAt = millis();
+  WiFi.begin(gWifi[index].ssid.c_str(), gWifi[index].pass.c_str());
+  gWifiPromotePending = true;
   gWifiSleeping = false;
   Serial.println("wifi begin");
 }
 
+static void beginMruJoin() {
+  beginSavedJoin(gWifiFallback.start(gWifiN, millis()));
+}
+
+// No scan or loop of joins here. Each pass is finite, resumes only while
+// awake, and never interrupts a working network just to prefer another SSID.
+static void advanceWifiJoin() {
+  if (gAsleep) return;
+  const bool ready = wifiHasIp();
+  const wl_status_t st = WiFi.status();
+  const bool failed = st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
+                      st == WL_CONNECTION_LOST;
+  const bool wasJoining = gWifiFallback.active();
+  const int next = gWifiFallback.tick(ready, failed, gWifiN, millis());
+  if (ready && wasJoining) WiFi.setAutoReconnect(true);
+  else if (!ready && next >= 0) beginSavedJoin(next);
+  else if (next == -2) {
+    WiFi.setAutoReconnect(false);
+    WiFi.disconnect(false, false);
+    Serial.println("wifi saved pass exhausted");
+  }
+}
+
 static void wakeWifiOn() {
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
-  if (wifiHasIp()) {
-    gWifiSleeping = false;
-    return;
-  }
-  if (gWifiN <= 0) {
-    gWifiSleeping = false;
-    return;
-  }
-  // Off the utter path: begin only. Do not scan or wait here.
-  // postUtterance does a short IP check (fw 33: 2 s max).
+  if (wifiHasIp()) { gWifiSleeping = false; return; }
+  if (gWifiN <= 0) { gWifiSleeping = false; return; }
   beginMruJoin();
 }
 
-// Kick a join if sleep dropped the radio. Non-blocking. Overlaps
-// hold-to-talk so the POST wait is usually already done.
-// fw 30 only began when WIFI_OFF / gWifiSleeping — after wake
-// begin() the mode is STA, so a stalled associate was a 5 s
-// poll then net? (#94). Retry when stuck or stale.
 static void kickWifiJoin() {
-  if (wifiHasIp()) return;
-  if (gWifiN <= 0) return;
-  const wl_status_t st = WiFi.status();
-  const bool down = gWifiSleeping || WiFi.getMode() == WIFI_OFF;
-  const bool failed = st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
-                      st == WL_CONNECTION_LOST;
-  const bool never = gWifiKickAt == 0;
-  // Do not re-begin a live associate — that is what made fw 30's
-  // 5 s wait miss a join that was about to land. Retry only when
-  // the stack failed or ~10 s passed with no IP.
-  const bool stale = !never && (millis() - gWifiKickAt >= 10000) && !wifiHasIp();
-  if (down || failed || never || stale) beginMruJoin();
+  if (wifiHasIp() || gWifiN <= 0) return;
+  if (gWifiSleeping || WiFi.getMode() == WIFI_OFF || !gWifiFallback.active()) {
+    beginMruJoin();
+  } else {
+    advanceWifiJoin();
+  }
 }
 
 static void ensureAwake() {
@@ -2473,7 +2483,7 @@ static void persistIdentity() {
 }
 
 static bool upsertWifi(const String &ssid, const String &pass) {
-  if (!looksReal(ssid)) return false;
+  if (!looksReal(ssid) || ssid.length() > 32) return false;
   int found = -1;
   for (int i = 0; i < gWifiN; i++) {
     if (gWifi[i].ssid == ssid) {
@@ -2492,6 +2502,19 @@ static bool upsertWifi(const String &ssid, const String &pass) {
   }
   persistWifi();
   return true;
+}
+
+// Persist MRU on explicit/idle sleep, never between BOOT and first audio.
+static void rememberConnectedWifi() {
+  if (!gWifiPromotePending || !wifiHasIp()) return;
+  gWifiPromotePending = false;
+  const String current = WiFi.SSID();
+  for (int i = 1; i < gWifiN; ++i) {
+    if (gWifi[i].ssid == current) {
+      upsertWifi(gWifi[i].ssid, gWifi[i].pass);
+      break;
+    }
+  }
 }
 
 static bool removeWifi(const String &ssid) {
@@ -2843,6 +2866,29 @@ struct OtaMan {
   String hmac;
 };
 
+static String wifiSnapshotHeader() {
+  auto quoted = [](const String &value) {
+    String out = "\"";
+    const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < value.length(); ++i) {
+      const uint8_t c = value[i];
+      if (c == '"' || c == '\\') { out += '\\'; out += (char)c; }
+      else if (c < 0x20) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
+      else out += (char)c;
+    }
+    return out + "\"";
+  };
+  String json = "{\"v\":1,\"ssids\":[";
+  for (int i = 0; i < gWifiN; ++i) {
+    if (i) json += ',';
+    json += quoted(gWifi[i].ssid);
+  }
+  json += "],\"connected\":";
+  json += wifiHasIp() ? quoted(WiFi.SSID()) : String("null");
+  json += '}';
+  return base64::encode(json);
+}
+
 static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   if (httpOut) *httpOut = 0;
   if (!looksReal(gToken) || !looksReal(gSite)) return ManSt::NotProv;
@@ -2856,6 +2902,7 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   if (!http.begin(client, manUrl)) return ManSt::BeginFail;
   http.addHeader("Authorization", String("Bearer ") + gToken);
   http.addHeader("X-Pebble-Firmware", String(FW_VERSION));
+  http.addHeader("X-Pebble-Wifi", wifiSnapshotHeader());
   http.setTimeout(15000);
   const int code = http.GET();
   if (httpOut) *httpOut = code;
@@ -4571,6 +4618,7 @@ void loop() {
     pollReplyTouch();
   }
   pollAutoRot();
+  if (digitalRead(BOOT_PIN) != LOW) advanceWifiJoin();
   // #95: BOOT that stopped Replay is not tap-from-Reply → idle and
   // not PTT. Stay on last reply; wait for release.
   if (gReplayBootStop) {

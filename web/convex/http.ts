@@ -1,4 +1,5 @@
 import { httpRouter } from "convex/server";
+import { parseWifiReport } from "./wifiReport";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -517,6 +518,7 @@ http.route({
   path: "/v1/firmware",
   method: "GET",
   handler: httpAction(async (ctx, request) => {
+    const reportReceivedAt = Date.now();
     const token = bearerToken(request);
     if (!token) return new Response("missing device token", { status: 401 });
     const tokenHash = await sha256Hex(token);
@@ -524,6 +526,21 @@ http.route({
       tokenHash,
     });
     if (!found?.device) return new Response("unknown device", { status: 401 });
+
+    const wifiReport = parseWifiReport(request.headers.get("X-Pebble-Wifi"));
+    if (wifiReport) {
+      // Existing check only; no work added to the utter/audio path. A report
+      // failure must not prevent the signed firmware manifest from loading.
+      try {
+        await ctx.scheduler.runAfter(0, internal.wifi.record, {
+          deviceId: found.device._id,
+          ...wifiReport,
+          reportedAt: reportReceivedAt,
+        });
+      } catch {
+        console.warn("Wi-Fi report scheduling failed");
+      }
+    }
 
     const reported = parsePebbleFirmwareVersion(request.headers);
     if (reported !== null) {

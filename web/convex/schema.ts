@@ -17,6 +17,14 @@ export default defineSchema({
     .index("by_owner", ["ownerUserId"])
     .index("by_tokenHash", ["tokenHash"]),
 
+  // Bounded names-only snapshot from firmware checks, not live presence.
+  deviceWifi: defineTable({
+    deviceId: v.id("devices"),
+    ssids: v.array(v.string()),
+    connected: v.union(v.string(), v.null()),
+    reportedAt: v.number(),
+  }).index("by_deviceId", ["deviceId"]),
+
   settings: defineTable({
     deviceId: v.id("devices"),
     childName: v.string(),

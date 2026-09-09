@@ -1,5 +1,15 @@
 # Pebble firmware
 
+**Firmware 49 — saved-network fallback and parent list (published; device checks pending):** preserve16 MRU NVS credentials and the existing USB `W`/`WDEL` commands. Wake/hold begins one saved-network pass; while awake and BOOT released, failed candidates advance after at least1s and stalled candidates after5s. A working connection is left alone; connection loss starts a new finite pass. Exhaustion disables reconnect until a new wake/hold. No background scans or asleep work, and the existing2s utter readiness budget is unchanged. A successful fallback is persisted as MRU on entry to sleep, outside speech. Firmware48 upload handling, PCM/startup buffer/Replay/cancel and UI are unchanged. Hotspot must already be saved and discoverable.
+
+Existing boot/manual firmware checks carry a base64 JSON `X-Pebble-Wifi` snapshot `{v:1,ssids:[...],connected:string|null}`. Names only (max16, each1–32 UTF-8 bytes); never passwords. No extra HTTP endpoint or request and no `/v1/utter` metadata. Parent list is owner-only, dated, and labels the connection as historical. Invalid metadata never blocks a firmware manifest. To refresh after49 installs, reopen Device → Firmware → Check for updates (or use the normal startup check).
+
+```sh
+c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipebble/include pebble/tests/wifi_fallback_test.cpp -o /tmp/pebble-wifi-test
+ASAN_OPTIONS=detect_leaks=0 /tmp/pebble-wifi-test
+```
+
+
 **Firmware 48 — cancelable upload stall recovery (published; initial user test successful):** `utterWrite` now uses `UtterTls::writeCancelable` on the existing HTTP owner/nonblocking TLS socket. A two-second no-progress budget replaces the upload's inherited 400 ms limit. Keep 1024-byte chunks; WANT_READ/WRITE retries preserve pointer/length, partial success advances only accepted bytes, stalled attempts yield 2 ms, BOOT cancels between attempts. Failure tears down the request without reconnecting/replaying it. No delay on healthy writes, no Wi-Fi/TLS connect-budget change, no receive/audio/UI/sleep changes, no task/HTTP/NVS additions.
 
 Photo on fw47: upload failure after424ms, Wi-Fi ready0ms, TLS2698ms, no header attempt. USB independently confirmed47/app1/rot90/idle300 and captured two successful requests (upload1052/1518ms). These successes do not disprove a no-progress timeout; the exact underlying failed-write error remains unconfirmed. Build and host tests passed; published dev OTA48 manifest/signature/hash/local match verified. USB disappeared before the agent could send the install command. James subsequently used on-device OTA targeting48 and reports “seems to work now.” Installed48 is inferred from that sequence; no new VER/photo confirms it independently. Keep48 as the working baseline. Repeated/post-sleep questions, BOOT cancel, audio clarity and endurance checks remain pending. Last serial-verified rotation/idle were90°/300s on47.

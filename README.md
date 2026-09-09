@@ -1,5 +1,10 @@
 # grok-pebble
 
+**Saved Wi-Fi / firmware 49 (published; device checks pending):** the puck keeps up to **16** networks; adding your iPhone hotspot keeps home Wi-Fi. Startup tries saved networks. Firmware49 adds a bounded fallback pass after wake or an awake connection loss, without switching away from a working connection. The parent desk’s **Saved Wi-Fi networks** card shows the names reported by the puck, report time, and its connection at that time. Passwords stay on the puck. On49, refresh the card via **BOOT+PWR → Device → Firmware → Check for updates**; startup checks also report. It is a snapshot, not live status, and adds no voice-request work or sleep polling.
+
+To add a network over USB, run `scripts/provision-pebble.py --wifi-only --port /dev/cu.usbmodem1101` with a Python environment containing pyserial (use the actual port on your computer). Enter the SSID and password locally. Existing networks and device identity are retained; the oldest entry is replaced only if all16 slots are occupied. For iPhone Personal Hotspot enable **Allow Others to Join** and **Maximize Compatibility** (2.4GHz), and keep the hotspot settings screen open for initial connection. The puck cannot turn on Apple’s Instant Hotspot remotely. [Apple’s hotspot instructions](https://support.apple.com/en-euro/111785).
+
+
 **Firmware 48 upload repair (published; initial user test successful):** a `net?` can occur even with Wi-Fi connected if sending the recorded question stalls. Firmware 48 replaces the upload's shared 400 ms timeout with a separate two-second no-progress budget and checks BOOT cancellation between nonblocking writes. Successful writes proceed immediately; it never automatically resends a question. Audio buffering/playback, Talking motion, and Wi-Fi-off sleep are unchanged. Install through **BOOT+PWR → Device → Firmware → Check for updates → Yes** to install firmware 48. After using OTA, James reports that questions seem to work again. Longer-term reliability and post-sleep checks remain pending.
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
