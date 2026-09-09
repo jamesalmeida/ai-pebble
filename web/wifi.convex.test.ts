@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { expect, test, vi } from "vitest";
 import { api, internal } from "./convex/_generated/api";
 import schema from "./convex/schema";
+import { encodeWifiPriority, wifiPriorityHmacMessage } from "./convex/wifiPriority";
 import { parseWifiReport } from "./convex/wifiReport";
 const modules = import.meta.glob("./convex/**/*.ts");
 const encoded = (v: unknown) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(v))));
@@ -42,11 +43,11 @@ test("only owner can read; unreported differs from empty; newer reports replace,
   await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','iPhone'],connected:'Home',reportedAt:10});
   await expect(asOther.query(api.wifi.getForDevice,{deviceId})).rejects.toThrow('Device not found');
   await expect(t.query(api.wifi.getForDevice,{deviceId})).rejects.toThrow('Device not found');
-  expect(await asOwner.query(api.wifi.getForDevice,{deviceId})).toEqual({ssids:['Home','iPhone'],connected:'Home',reportedAt:10});
+  expect(await asOwner.query(api.wifi.getForDevice,{deviceId})).toEqual({ssids:['Home','iPhone'],connected:'Home',reportedAt:10,priority:['Home','iPhone'],revision:0,appliedRevision:0});
   await t.mutation(internal.wifi.record,{deviceId,ssids:['Old'],connected:null,reportedAt:5});
   expect((await asOwner.query(api.wifi.getForDevice,{deviceId}))?.ssids).toEqual(['Home','iPhone']);
   await t.mutation(internal.wifi.record,{deviceId,ssids:[],connected:null,reportedAt:20});
-  expect(await asOwner.query(api.wifi.getForDevice,{deviceId})).toEqual({ssids:[],connected:null,reportedAt:20});
+  expect(await asOwner.query(api.wifi.getForDevice,{deviceId})).toEqual({ssids:[],connected:null,reportedAt:20,priority:[],revision:0,appliedRevision:0});
   const rows = await t.run(ctx=>ctx.db.query('deviceWifi').collect());
   expect(rows).toHaveLength(1);
   await expect(t.mutation(internal.wifi.record,{deviceId,ssids:['x','x'],connected:null,reportedAt:30})).rejects.toThrow('Invalid Wi-Fi report');
@@ -76,4 +77,62 @@ test("firmware route authenticates before scheduling names and ignores malformed
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     expect((await asOwner.query(api.wifi.getForDevice,{deviceId}))?.ssids).toEqual(["Home","iPhone"]);
   } finally { vi.useRealTimers(); }
+});
+
+test("only owner can reorder an exact current permutation, with optimistic concurrency", async () => {
+  const {t, deviceId, asOwner, asOther} = await setup();
+  await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','iPhone'],connected:'Home',reportedAt:10});
+  const args = {deviceId,ssids:['iPhone','Home'],expectedRevision:0};
+  await expect(asOther.mutation(api.wifi.reorder,args)).rejects.toThrow('Device not found');
+  await expect(t.mutation(api.wifi.reorder,args)).rejects.toThrow('Device not found');
+  for (const ssids of [['Home'],['Home','Other'],['Home','Home']]) {
+    await expect(asOwner.mutation(api.wifi.reorder,{...args,ssids})).rejects.toThrow('Saved networks changed');
+  }
+  expect(await asOwner.mutation(api.wifi.reorder,args)).toBe(1);
+  await expect(asOwner.mutation(api.wifi.reorder,args)).rejects.toThrow('Priority changed');
+  await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','iPhone','Guest'],connected:'Home',reportedAt:20,appliedRevision:1});
+  expect(await asOwner.query(api.wifi.getForDevice,{deviceId})).toMatchObject({priority:['iPhone','Home','Guest'],revision:1,appliedRevision:1});
+  await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','Guest'],connected:'Home',reportedAt:30,appliedRevision:1});
+  expect((await asOwner.query(api.wifi.getForDevice,{deviceId}))?.priority).toEqual(['Home','Guest']);
+  await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','Guest'],connected:null,reportedAt:25,appliedRevision:0});
+  expect((await asOwner.query(api.wifi.getForDevice,{deviceId}))?.appliedRevision).toBe(1);
+  await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','Guest'],connected:null,reportedAt:40,appliedRevision:10});
+  expect(await asOwner.mutation(api.wifi.reorder,{deviceId,ssids:['Guest','Home'],expectedRevision:1})).toBe(11);
+});
+
+test("priority wire format is bounded, device-bound, and accepts acknowledgement only in range", () => {
+  expect(encodeWifiPriority(['Home','iPhone'],7)).toBe('AQAAAAcCBEhvbWUGaVBob25l');
+  expect(wifiPriorityHmacMessage('token','payload')).toBe('wifi-order-v1\ntoken\npayload');
+  expect(wifiPriorityHmacMessage('other','payload')).not.toBe(wifiPriorityHmacMessage('token','payload'));
+  expect(atob(encodeWifiPriority(Array.from({length:16},(_,i)=>String(i).padEnd(32,'x')),0x7fffffff))).toHaveLength(534);
+  for (const rev of [0,-1,1.5,0x80000000]) expect(()=>encodeWifiPriority(['Home'],rev)).toThrow();
+  for (const names of [['x','x'],['😀'.repeat(9)],['']]) expect(()=>encodeWifiPriority(names,1)).toThrow();
+  expect(parseWifiReport(encoded({v:1,ssids:['Home'],connected:'Home',priorityRev:7}))).toEqual({ssids:['Home'],connected:'Home',appliedRevision:7});
+  for (const priorityRev of [-1,1.5,0x80000000,'1']) expect(parseWifiReport(encoded({v:1,ssids:[],connected:null,priorityRev}))).toBeNull();
+});
+
+test("firmware manifest carries a separate token-bound priority signature", async () => {
+  vi.stubEnv('FIRMWARE_HMAC_KEY','test-key-at-least-sixteen-characters');
+  try {
+    const {t,deviceId,asOwner}=await setup();
+    const token='pb_priority_test';
+    const hex=(bytes:ArrayBuffer)=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
+    await t.run(async ctx=>{
+      const tokenHash=hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)));
+      await ctx.db.patch(deviceId,{tokenHash});
+      const storageId=await ctx.storage.store(new Blob(['firmware']));
+      await ctx.db.insert('firmware',{version:50,sha256:'a'.repeat(64),size:8,storageId,publishedAt:1});
+    });
+    await t.mutation(internal.wifi.record,{deviceId,ssids:['Home','iPhone'],connected:'Home',reportedAt:10});
+    await asOwner.mutation(api.wifi.reorder,{deviceId,ssids:['iPhone','Home'],expectedRevision:0});
+    const response=await t.fetch('/v1/firmware',{headers:{Authorization:`Bearer ${token}`}});
+    expect(response.status).toBe(200);
+    const body=await response.json();
+    expect(body.wifiOrder).toBe(encodeWifiPriority(['iPhone','Home'],1));
+    const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(process.env.FIRMWARE_HMAC_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const sign=async(message:string)=>hex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(message)));
+    expect(body.wifiOrderHmac).toBe(await sign(wifiPriorityHmacMessage(token,body.wifiOrder)));
+    expect(body.wifiOrderHmac).not.toBe(await sign(wifiPriorityHmacMessage('another-device',body.wifiOrder)));
+    expect(body.hmac).toBe(await sign(`50\n${'a'.repeat(64)}\n8`));
+  } finally {vi.unstubAllEnvs();}
 });

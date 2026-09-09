@@ -12,6 +12,8 @@
 namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include "wifi_fallback.h"
+#include "wifi_priority.h"
+#include "mbedtls/base64.h"
 #include <base64.h>
 #include <math.h>
 #include <Preferences.h>
@@ -134,6 +136,7 @@ struct WifiNet {
 };
 static WifiNet gWifi[MAX_WIFI];
 static int gWifiN = 0;
+static uint32_t gWifiOrderRev = 0;
 
 enum class Face { Idle, Listening, Thinking, Talking, Error, Setup };
 
@@ -2492,6 +2495,16 @@ static bool upsertWifi(const String &ssid, const String &pass) {
     }
   }
   WifiNet net{ssid, pass};
+  if (gWifiOrderRev > 0) {
+    // Custom priority is stable; a credential refresh cannot promote a name.
+    if (found >= 0) gWifi[found] = net;
+    else {
+      if (gWifiN >= MAX_WIFI) return false;
+      gWifi[gWifiN++] = net;
+    }
+    persistWifi();
+    return true;
+  }
   if (found >= 0) {
     for (int i = found; i > 0; i--) gWifi[i] = gWifi[i - 1];
     gWifi[0] = net;
@@ -2506,7 +2519,7 @@ static bool upsertWifi(const String &ssid, const String &pass) {
 
 // Persist MRU on explicit/idle sleep, never between BOOT and first audio.
 static void rememberConnectedWifi() {
-  if (!gWifiPromotePending || !wifiHasIp()) return;
+  if (gWifiOrderRev || !gWifiPromotePending || !wifiHasIp()) return;
   gWifiPromotePending = false;
   const String current = WiFi.SSID();
   for (int i = 1; i < gWifiN; ++i) {
@@ -2530,6 +2543,26 @@ static bool removeWifi(const String &ssid) {
   gWifiN--;
   persistWifi();
   return true;
+}
+
+static bool decodeWifiOrder(const String &payload, pebble_wifi::Priority &order) {
+  if (payload.length() > 712) return false;
+  uint8_t bytes[pebble_wifi::kMaxOrderBytes];
+  size_t size = 0;
+  if (mbedtls_base64_decode(bytes, sizeof(bytes), &size,
+      reinterpret_cast<const uint8_t *>(payload.c_str()), payload.length()) != 0) return false;
+  return pebble_wifi::decodePriority(bytes, size, order);
+}
+
+static void reorderSavedWifi(const pebble_wifi::Priority &order) {
+  const char *names[MAX_WIFI];
+  size_t lengths[MAX_WIFI], indices[MAX_WIFI];
+  for (int i = 0; i < gWifiN; ++i) { names[i] = gWifi[i].ssid.c_str(); lengths[i] = gWifi[i].ssid.length(); }
+  pebble_wifi::priorityPermutation(order, names, lengths, gWifiN, indices);
+  WifiNet sorted[MAX_WIFI];
+  for (int i = 0; i < gWifiN; ++i) sorted[i] = gWifi[indices[i]];
+  for (int i = 0; i < gWifiN; ++i) gWifi[i] = sorted[i];
+  gWifiOrderRev = order.revision;
 }
 
 void loadConfig() {
@@ -2586,6 +2619,11 @@ void loadConfig() {
   }
   if (!looksReal(gToken)) gToken = DEVICE_TOKEN;
   if (!looksReal(gSite)) gSite = CONVEX_SITE_URL;
+  // One atomic NVS value holds the previously authenticated order. Applying
+  // it only permutes existing pairs in RAM; credential storage is untouched.
+  const String savedOrder = prefs.getString("wOrder", "");
+  pebble_wifi::Priority order;
+  if (decodeWifiOrder(savedOrder, order)) reorderSavedWifi(order);
 }
 
 bool configured() {
@@ -2885,8 +2923,25 @@ static String wifiSnapshotHeader() {
   }
   json += "],\"connected\":";
   json += wifiHasIp() ? quoted(WiFi.SSID()) : String("null");
+  json += ",\"priorityRev\":";
+  json += String(gWifiOrderRev);
   json += '}';
   return base64::encode(json);
+}
+
+static void applyRemoteWifiOrder(const String &body) {
+  String payload, signature;
+  if (!jsonStr(body, "wifiOrder", &payload) || !jsonStr(body, "wifiOrderHmac", &signature)) return;
+  if (payload.length() > 712 || signature.length() != 64) return;
+  const String message = String("wifi-order-v1\n") + gToken + "\n" + payload;
+  if (!hexEq(hmacSha256Hex(FIRMWARE_HMAC_KEY, message), signature)) return;
+  pebble_wifi::Priority order;
+  if (!decodeWifiOrder(payload, order) || order.revision <= gWifiOrderRev) return;
+  // Commit before changing RAM/revision. No credential writes, disconnect,
+  // new request or task; this runs only in the existing firmware check.
+  if (prefs.putString("wOrder", payload) != payload.length()) return;
+  reorderSavedWifi(order);
+  Serial.printf("wifi priority applied %lu\n", (unsigned long)gWifiOrderRev);
 }
 
 static ManSt fetchManifest(OtaMan *out, int *httpOut) {
@@ -2932,6 +2987,7 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   String msg = String(out->version) + "\n" + out->sha + "\n" + String(out->size);
   String got = hmacSha256Hex(FIRMWARE_HMAC_KEY, msg);
   if (!hexEq(got, out->hmac)) return ManSt::BadHmac;
+  applyRemoteWifiOrder(body);
   return ManSt::Ok;
 }
 
@@ -3377,7 +3433,7 @@ static bool connectWifi() {
     if (nscan > 0 && !ssidInScan(gWifi[i].ssid, nscan)) continue;
     tried = true;
     if (tryJoin(gWifi[i].ssid, gWifi[i].pass, 10000)) {
-      if (i > 0) upsertWifi(gWifi[i].ssid, gWifi[i].pass);
+      if (i > 0 && !gWifiOrderRev) upsertWifi(gWifi[i].ssid, gWifi[i].pass);
       WiFi.scanDelete();
       return true;
     }

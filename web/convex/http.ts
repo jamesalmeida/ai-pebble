@@ -1,5 +1,6 @@
 import { httpRouter } from "convex/server";
 import { parseWifiReport } from "./wifiReport";
+import { encodeWifiPriority, wifiPriorityHmacMessage } from "./wifiPriority";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -562,8 +563,22 @@ http.route({
       hmacKey,
       firmwareHmacMessage(row.version, row.sha256, row.size),
     );
+    const wifiFields: {wifiOrder?: string; wifiOrderHmac?: string} = {};
+    // Independent signed command; old firmware safely ignores these fields.
+    // Failure here must never block a valid OTA manifest.
+    try {
+      const priority = await ctx.runQuery(internal.wifi.getPriority, {deviceId: found.device._id});
+      if (priority) {
+        const payload = encodeWifiPriority(priority.ssids, priority.revision);
+        wifiFields.wifiOrder = payload;
+        wifiFields.wifiOrderHmac = await hmacSha256Hex(hmacKey, wifiPriorityHmacMessage(token, payload));
+      }
+    } catch {
+      console.warn("Wi-Fi priority unavailable for firmware check");
+    }
     return Response.json(
       {
+        ...wifiFields,
         version: row.version,
         sha256: row.sha256,
         size: row.size,

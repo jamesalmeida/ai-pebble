@@ -1,5 +1,6 @@
 "use client";
 
+import { WifiPriorityList } from "./WifiPriorityList";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -919,7 +920,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
         </form>
       </section>
 
-      <WifiSection deviceId={deviceId} />
+      <WifiSection key={deviceId} deviceId={deviceId} />
 
       <HistorySection
         deviceId={deviceId}
@@ -941,28 +942,35 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
 
 function WifiSection({ deviceId }: { deviceId: Id<"devices"> }) {
   const report = useQuery(api.wifi.getForDevice, { deviceId });
+  const reorder = useMutation(api.wifi.reorder);
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function saveOrder(ssids: string[]) {
+    if (!report || draft) return;
+    setDraft(ssids);
+    setError(null);
+    try { await reorder({ deviceId, ssids, expectedRevision: report.revision }); }
+    catch { setError("Couldn’t save priority. Check the latest list and try again."); }
+    finally { setDraft(null); }
+  }
   return (
     <section className="rounded-3xl border border-zinc-800 p-5" aria-labelledby="wifi-title">
       <h2 id="wifi-title" className="text-lg font-medium">Saved Wi-Fi networks</h2>
       {report === undefined ? <p className="mt-3 text-sm text-zinc-400">Loading networks…</p> : report === null ? (
-        <p className="mt-3 text-sm text-zinc-400">The puck hasn’t shared its saved networks yet. Firmware 49 or later is required.</p>
+        <p className="mt-3 text-sm text-zinc-400">The puck hasn’t shared its saved networks yet. Check for updates on the puck to share them.</p>
       ) : (
         <>
-          <p className="mt-2 text-xs text-zinc-500">Last reported {new Date(report.reportedAt).toLocaleString()}</p>
+          <p className="mt-2 text-sm text-zinc-400">Drag the handles or use the arrows. The top available network is tried first when connecting; a working connection stays connected.</p>
           {report.ssids.length === 0 ? <p className="mt-3 text-sm text-zinc-400">No saved networks were reported.</p> : (
-            <ul className="mt-3 divide-y divide-zinc-800">
-              {report.ssids.map((ssid) => (
-                <li key={ssid} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                  <span className="min-w-0 break-all text-base">{ssid}</span>
-                  {ssid === report.connected ? <span className="text-xs text-cyan-300">Connected at last report</span> : null}
-                </li>
-              ))}
-            </ul>
+            <WifiPriorityList ssids={draft ?? report.priority} connected={report.connected} disabled={draft !== null} onReorder={saveOrder} />
           )}
+          <p role="status" className="mt-2 text-sm text-cyan-300">{draft ? "Saving priority…" : report.revision > (report.appliedRevision ?? 0) ? "Saved — waiting for the puck to apply this order." : report.revision > 0 && report.revision === report.appliedRevision ? "Priority confirmed on the puck." : (report.appliedRevision ?? 0) > report.revision ? "The puck has a newer saved order. Reorder this list to update it." : "Set an order to keep your preferred networks first."}</p>
+          <p className="mt-2 text-xs text-zinc-500">Last reported {new Date(report.reportedAt).toLocaleString()}</p>
         </>
       )}
-      <p className="mt-4 text-sm text-zinc-400">To refresh, open BOOT+PWR → Device → Firmware → Check for updates on the puck while it’s connected to Wi-Fi. This list is a snapshot, not a live connection indicator.</p>
-      <p className="mt-2 text-sm text-zinc-400">Up to 16 networks can be saved. Add a network through USB setup; passwords stay on the puck.</p>
+      {error ? <p role="alert" className="mt-2 text-sm text-red-300">{error}</p> : null}
+      <p className="mt-4 text-sm text-zinc-400">Priority requires firmware 50 or later. To apply changes, open BOOT+PWR → Device → Firmware → Check for updates on the puck while connected to Wi-Fi. Check once more to confirm the order here.</p>
+      <p className="mt-2 text-sm text-zinc-400">This list is a snapshot. Up to 16 networks can be saved. Add a network through USB setup; passwords stay on the puck.</p>
     </section>
   );
 }

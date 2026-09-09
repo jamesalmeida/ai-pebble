@@ -37,6 +37,7 @@ import type * as threadTitle from "../threadTitle.js";
 import type * as utterStream from "../utterStream.js";
 import type * as utterStreamStore from "../utterStreamStore.js";
 import type * as wifi from "../wifi.js";
+import type * as wifiPriority from "../wifiPriority.js";
 import type * as wifiReport from "../wifiReport.js";
 import type * as xai from "../xai.js";
 
@@ -76,6 +77,7 @@ declare const fullApi: ApiFromModules<{
   utterStream: typeof utterStream;
   utterStreamStore: typeof utterStreamStore;
   wifi: typeof wifi;
+  wifiPriority: typeof wifiPriority;
   wifiReport: typeof wifiReport;
   xai: typeof xai;
 }>;

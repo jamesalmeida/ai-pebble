@@ -23,6 +23,9 @@ export default defineSchema({
     ssids: v.array(v.string()),
     connected: v.union(v.string(), v.null()),
     reportedAt: v.number(),
+    appliedRevision: v.optional(v.number()),
+    priority: v.optional(v.array(v.string())),
+    priorityRevision: v.optional(v.number()),
   }).index("by_deviceId", ["deviceId"]),
 
   settings: defineTable({
