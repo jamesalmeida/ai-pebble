@@ -1,6 +1,6 @@
 # grok-pebble
 
-**Firmware 48 upload repair (published; device validation pending):** a `net?` can occur even with Wi-Fi connected if sending the recorded question stalls. Firmware 48 replaces the upload's shared 400 ms timeout with a separate two-second no-progress budget and checks BOOT cancellation between nonblocking writes. Successful writes proceed immediately; it never automatically resends a question. Audio buffering/playback, Talking motion, and Wi-Fi-off sleep are unchanged. Install through **BOOT+PWR → Device → Firmware → Check for updates → Yes** to install firmware 48.
+**Firmware 48 upload repair (published; initial user test successful):** a `net?` can occur even with Wi-Fi connected if sending the recorded question stalls. Firmware 48 replaces the upload's shared 400 ms timeout with a separate two-second no-progress budget and checks BOOT cancellation between nonblocking writes. Successful writes proceed immediately; it never automatically resends a question. Audio buffering/playback, Talking motion, and Wi-Fi-off sleep are unchanged. Install through **BOOT+PWR → Device → Firmware → Check for updates → Yes** to install firmware 48. After using OTA, James reports that questions seem to work again. Longer-term reliability and post-sleep checks remain pending.
 
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
