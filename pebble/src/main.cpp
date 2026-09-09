@@ -3515,21 +3515,7 @@ static String utterHost() {
 }
 
 static bool utterWrite(const uint8_t *p, size_t n) {
-  size_t off = 0;
-  while (off < n) {
-    if (gCancelUtter) return false;
-    size_t chunk = n - off;
-    if (chunk > 1024) chunk = 1024;
-    const int w = gUtterTls.write(p + off, chunk);
-    if (w < 0) return false;
-    if (w == 0) {
-      delay(5);
-      if (!gUtterTls.connected()) return false;
-      continue;
-    }
-    off += (size_t)w;
-  }
-  return true;
+  return gUtterTls.writeCancelable(p, n, gCancelUtter);
 }
 
 static bool utterWriteStr(const String &s) {

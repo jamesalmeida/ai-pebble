@@ -46,4 +46,40 @@ public:
     setConnectionTimeout(ms);
     sslclient->socket_timeout = ms;
   }
+
+  // Request upload only. Arduino's write() closes TLS after the shared
+  // 400 ms receive budget expires, and cannot observe BOOT while waiting.
+  // The socket is already nonblocking. Preserve its setup and drive writes
+  // on this owner, just like the handshake. Caller tears down on false;
+  // never reconnect/replay a request whose bytes may have reached the server.
+  bool writeCancelable(const uint8_t *data, size_t len,
+                       const std::atomic<bool> &cancel) {
+    if (cancel.load() || !_connected || _stillinPlainStart) return false;
+    constexpr uint32_t kUploadStallMs = 2000;
+    uint32_t progressAt = millis();
+    size_t sent = 0;
+    while (sent < len) {
+      if (cancel.load()) return false;
+      const size_t chunk = (len - sent > 1024) ? 1024 : len - sent;
+      const int result = mbedtls_ssl_write(&sslclient->ssl_ctx, data + sent, chunk);
+      if (result > 0) {
+        sent += static_cast<size_t>(result);
+        progressAt = millis();
+        continue;
+      }
+      if (result < 0 && result != MBEDTLS_ERR_SSL_WANT_READ &&
+          result != MBEDTLS_ERR_SSL_WANT_WRITE) {
+        sslclient->last_error = result;
+        return false;
+      }
+      if (static_cast<uint32_t>(millis() - progressAt) >= kUploadStallMs) {
+        sslclient->last_error = MBEDTLS_ERR_SSL_TIMEOUT;
+        return false;
+      }
+      // WANT_READ/WRITE must retry with the identical pointer and length.
+      // No progress means sent/chunk stay unchanged; never resend accepted bytes.
+      delay(2);
+    }
+    return !cancel.load();
+  }
 };

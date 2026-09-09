@@ -1,5 +1,7 @@
 # grok-pebble
 
+**Firmware 48 upload repair (published; device validation pending):** a `net?` can occur even with Wi-Fi connected if sending the recorded question stalls. Firmware 48 replaces the upload's shared 400 ms timeout with a separate two-second no-progress budget and checks BOOT cancellation between nonblocking writes. Successful writes proceed immediately; it never automatically resends a question. Audio buffering/playback, Talking motion, and Wi-Fi-off sleep are unchanged. Install through **BOOT+PWR → Device → Firmware → Check for updates → Yes** to install firmware 48.
+
 Kid-friendly Grok voice pebble for the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**.
 
 **Firmware 47 — full Talking animation (published):** the outer orbit now keeps moving with the center waveform during speech. Small changed tiles replace the intentional outer freeze, with short batches that yield to audio. First-audio buffering and cold sleep are unchanged. [Updated UI examples](docs/ui-preview/index.html#talking) preserve the earlier versions. Hardware motion, audio clarity and battery checks remain open. Install via **BOOT+PWR → Device → Firmware → Check for updates → Yes**.
