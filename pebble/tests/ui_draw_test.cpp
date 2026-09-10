@@ -91,6 +91,12 @@ int main() {
       ui::settings(c,page,v);ui::batteryHeader(c,100,true,"100% chg");c.roundSafe();
     }
   }
+  for(const char *detail:{"Connected","Searching...","No saved networks found","Trying WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"}) {
+    const ui::SettingsValues v{"80%","80%","5m","90°","Not connected","52",false,true,true,true,true,true,true,detail,true};
+    ui::settings(c,ui::SettingsPage::Device,v);c.roundSafe();
+  }
+  assert(ui::wifiRetryTarget(233,250) && !ui::valueTarget(233,250));
+  assert(!ui::wifiRetryTarget(233,330) && ui::valueTarget(233,330));
   for(int transport=0;transport<=2;++transport) {
     c.fillScreen(0);
     for(int line=0;line<ui::replyVisible;++line)

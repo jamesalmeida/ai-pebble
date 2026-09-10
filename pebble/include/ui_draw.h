@@ -250,6 +250,7 @@ inline int stepTarget(int x,int y,int cy) {
   if(hit(x,y,plusX,cy,36)) return 1;
   return 0;
 }
+inline bool wifiRetryTarget(int x,int y) { return x>=82 && x<382 && y>=228 && y<272; }
 inline bool valueTarget(int x,int y) { return x>=144 && x<322 && y>=310 && y<382; }
 template<class Canvas> void backButton(Canvas &c) {
   disc(c,backX,backY,24,surface);
@@ -296,6 +297,8 @@ template<class Canvas> void valueControl(Canvas &c,const char *name,const char *
 struct SettingsValues {
   const char *volume, *brightness, *idle, *rotation, *wifi, *firmware;
   bool mute, volumeDown, volumeUp, brightnessDown, brightnessUp, idleDown, idleUp;
+  const char *wifiDetail = "Connected";
+  bool wifiRetryEnabled = false;
 };
 template<class Canvas> void settings(Canvas &c,SettingsPage page,const SettingsValues &v) {
   c.fillScreen(black);
@@ -321,11 +324,17 @@ template<class Canvas> void settings(Canvas &c,SettingsPage page,const SettingsV
     stepControl(c,"Sleep after",v.idle,242,v.idleDown,v.idleUp);
     center(c,"When you're not using me",330,small,muted);
   } else {
-    center(c,"Wi-Fi",152,label,muted);
+    center(c,"Wi-Fi",136,label,muted);
     const int w=width(v.wifi,label);
-    if(w<=300) center(c,v.wifi,184,label);
-    else fit(c,v.wifi,82,184,300,label);
-    valueControl(c,"Firmware",v.firmware);
+    if(w<=300) center(c,v.wifi,164,label);
+    else fit(c,v.wifi,82,164,300,label);
+    if(width(v.wifiDetail,small)<=300) center(c,v.wifiDetail,198,small,muted);
+    else fit(c,v.wifiDetail,82,198,300,small,muted);
+    pill(c,82,228,300,44,surface);
+    center(c,"Retry saved networks",238,small,v.wifiRetryEnabled?accent:muted,surface);
+    center(c,"Firmware",284,label,muted);
+    pill(c,162,316,140,56,surface);
+    center(c,v.firmware,323,body,accent,surface);
     center(c,"Tap for updates",392,small,muted);
   }
 }

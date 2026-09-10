@@ -29,8 +29,20 @@ struct Canvas {
 };
 namespace ui=pebble_ui;
 int main(int argc,char **argv) {
-  if(argc!=2) return 1;
+  if(argc!=2 && argc!=3) return 1;
   const std::string dir=argv[1]; Canvas c;
+  if(argc==3 && std::string(argv[2])=="--wifi-only") {
+    const char* states[]={"connected","disconnected","searching","trying"};
+    const char* details[]={"Connected","Tap below to retry","Searching...","Trying iPhone hotspot"};
+    for(int i=0;i<4;++i) {
+      const ui::SettingsValues values{"80%","80%","5m","90°",i==0?"Home Wi-Fi":"Not connected","52",
+        false,true,true,true,true,true,true,details[i],i==1 || i==3};
+      ui::settings(c,ui::SettingsPage::Device,values);ui::batteryHeader(c,71,false,"71%");
+      c.save(dir+"/wifi-"+states[i]+".ppm");
+    }
+    return 0;
+  }
+
   for(int frame=0;frame<60;++frame) {
     ui::idle(c,frame*80); c.save(dir+"/idle-"+std::to_string(frame)+".ppm");
     ui::listening(c,frame*80); c.save(dir+"/listening-"+std::to_string(frame)+".ppm");

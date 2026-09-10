@@ -23,6 +23,7 @@ namespace ui = pebble_ui;
 #include <Update.h>
 #include <esp_ota_ops.h>
 #include <esp_sleep.h>
+#include <esp_wifi.h>
 #include <driver/gpio.h>
 #include "mbedtls/md.h"
 #include "mbedtls/sha256.h"
@@ -342,6 +343,23 @@ static bool gSleepVbusEdge = false;
 static bool gWifiSleeping = false;
 static pebble_wifi::Fallback gWifiFallback;
 static bool gWifiPromotePending = false;
+static bool gWifiScanPending = false, gWifiUseScanOrder = false;
+static uint32_t gWifiScanStarted = 0;
+static int gWifiScanMatched = -1, gWifiTrying = -1;
+static int gWifiCandidates[MAX_WIFI];
+static std::atomic<unsigned> gWifiDisconnectReason{0};
+static void pollWifiSearch();
+static void installWifiDiagnostics() {
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    gWifiDisconnectReason.store(info.wifi_sta_disconnected.reason, std::memory_order_relaxed);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+}
+static void cancelWifiSearch() {
+  if (gWifiScanPending) { esp_wifi_scan_stop(); WiFi.scanDelete(); }
+  gWifiScanPending = false;
+  gWifiUseScanOrder = false;
+}
+
 
 // #94: WL_CONNECTED can land before DHCP. TLS then fails → red net?.
 static bool wifiHasIp() {
@@ -351,6 +369,7 @@ static bool wifiHasIp() {
 static void rememberConnectedWifi();
 
 static void sleepWifiOff() {
+  cancelWifiSearch();
   rememberConnectedWifi();
   if (WiFi.getMode() != WIFI_OFF) {
     // Drop STA before the CPU gates. Leaving modem-sleep associated
@@ -368,6 +387,9 @@ static void sleepWifiOff() {
 
 static void beginSavedJoin(int index) {
   if (index < 0 || index >= gWifiN) return;
+  if (gWifiUseScanOrder) index = gWifiCandidates[index];
+  gWifiTrying = index;
+  gWifiDisconnectReason.store(0, std::memory_order_relaxed);
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(false);
   if (WiFi.getMode() == WIFI_OFF) {
@@ -383,10 +405,12 @@ static void beginSavedJoin(int index) {
   WiFi.begin(gWifi[index].ssid.c_str(), gWifi[index].pass.c_str());
   gWifiPromotePending = true;
   gWifiSleeping = false;
-  Serial.println("wifi begin");
+  Serial.printf("wifi begin saved %d\n", index + 1);
 }
 
 static void beginMruJoin() {
+  cancelWifiSearch();
+  gWifiScanMatched = -1;
   beginSavedJoin(gWifiFallback.start(gWifiN, millis()));
 }
 
@@ -394,14 +418,21 @@ static void beginMruJoin() {
 // awake, and never interrupts a working network just to prefer another SSID.
 static void advanceWifiJoin() {
   if (gAsleep) return;
+  if (gWifiScanPending) { pollWifiSearch(); return; }
   const bool ready = wifiHasIp();
   const wl_status_t st = WiFi.status();
   const bool failed = st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
                       st == WL_CONNECTION_LOST;
   const bool wasJoining = gWifiFallback.active();
   const int next = gWifiFallback.tick(ready, failed, gWifiN, millis());
-  if (ready && wasJoining) WiFi.setAutoReconnect(true);
-  else if (!ready && next >= 0) beginSavedJoin(next);
+  if (wasJoining && (next >= 0 || next == -2)) {
+    Serial.printf("wifi attempt saved %d status %d reason %u\n", gWifiTrying + 1,
+      int(st), gWifiDisconnectReason.load(std::memory_order_relaxed));
+  }
+  if (ready) {
+    gWifiUseScanOrder = false;
+    if (wasJoining) { WiFi.setAutoReconnect(true); Serial.println("wifi connected"); }
+  } else if (next >= 0) beginSavedJoin(next);
   else if (next == -2) {
     WiFi.setAutoReconnect(false);
     WiFi.disconnect(false, false);
@@ -417,6 +448,7 @@ static void wakeWifiOn() {
 }
 
 static void kickWifiJoin() {
+  if (gWifiScanPending) cancelWifiSearch(); // Never wait for a scan on hold-to-talk.
   if (wifiHasIp() || gWifiN <= 0) return;
   if (gWifiSleeping || WiFi.getMode() == WIFI_OFF || !gWifiFallback.active()) {
     beginMruJoin();
@@ -1012,10 +1044,71 @@ static bool idleCanUp() {
   return gIdleSec != kIdlePresets[kIdlePresetN - 1];
 }
 
+// Explicit retry only: asynchronous scan, then one finite saved-network pass.
+// Visible candidates go first for this attempt; persisted priority is untouched.
+static bool startWifiSearch() {
+  if (gAsleep || gOtaBusy || gTurnLive || gAudioPlaying || gReplaying ||
+      gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
+  if (wifiHasIp() || gWifiScanPending) return true;
+  gWifiFallback.sleep();
+  cancelWifiSearch();
+  gWifiScanMatched = -1;
+  WiFi.setAutoReconnect(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.disconnect(false, false);
+  WiFi.scanDelete();
+  gWifiSleeping = false;
+  gWifiScanPending = true;
+  gWifiScanStarted = millis();
+  const int result = WiFi.scanNetworks(true, true);
+  if (result == WIFI_SCAN_FAILED) { cancelWifiSearch(); beginMruJoin(); }
+  Serial.println("wifi search requested");
+  return true;
+}
+
+static void pollWifiSearch() {
+  if (!gWifiScanPending || gAsleep) return;
+  const int count = WiFi.scanComplete();
+  if (count == WIFI_SCAN_RUNNING && millis() - gWifiScanStarted < 10000) return;
+  if (count < 0) { cancelWifiSearch(); beginMruJoin(); return; }
+  bool visible[MAX_WIFI] = {};
+  int next = 0;
+  for (int i = 0; i < gWifiN; ++i) {
+    for (int j = 0; j < count; ++j) if (gWifi[i].ssid == WiFi.SSID(j)) {
+      visible[i] = true;
+      Serial.printf("wifi seen saved %d rssi %d channel %d\n", i + 1, WiFi.RSSI(j), WiFi.channel(j));
+      break;
+    }
+    if (visible[i]) gWifiCandidates[next++] = i;
+  }
+  gWifiScanMatched = next;
+  for (int i = 0; i < gWifiN; ++i) if (!visible[i]) gWifiCandidates[next++] = i;
+  WiFi.scanDelete();
+  gWifiScanPending = false;
+  gWifiUseScanOrder = true;
+  Serial.printf("wifi search found %d saved\n", gWifiScanMatched);
+  beginSavedJoin(gWifiFallback.start(gWifiN, millis()));
+}
+
+static String wifiSettingsName() {
+  return wifiHasIp() ? WiFi.SSID() : String("Not connected");
+}
+static String wifiSettingsDetail() {
+  if (wifiHasIp()) return "Connected";
+  if (gWifiScanPending) return "Searching...";
+  if (gWifiFallback.active() && gWifiTrying >= 0 && gWifiTrying < gWifiN)
+    return String("Trying ") + gWifi[gWifiTrying].ssid;
+  return gWifiScanMatched == 0 ? "No saved networks found" : "Tap below to retry";
+}
+static String gWifiPaintedStatus;
+static String wifiSettingsStatus() { return wifiSettingsName() + "\n" + wifiSettingsDetail(); }
+
 static void paintSettingsMain(bool readBat) {
   applyBright();
-  const String ssid = WiFi.status() == WL_CONNECTED ? WiFi.SSID()
-                      : gWifiN > 0 ? gWifi[0].ssid : "Not connected";
+  const String ssid = wifiSettingsName();
+  const String wifiDetail = wifiSettingsDetail();
+  gWifiPaintedStatus = ssid + "\n" + wifiDetail;
   char fw[8], brt[8], vol[8], idle[8];
   snprintf(fw, sizeof(fw), "%d", FW_VERSION);
   snprintf(brt, sizeof(brt), "%d%%", (int)gBrt);
@@ -1024,7 +1117,7 @@ static void paintSettingsMain(bool readBat) {
   const String rotation = rotIsAuto() ? String("Auto") : String(rotPrefLabel()) + "°";
   const ui::SettingsValues values{vol, brt, gIdleSec ? idle : "Off", rotation.c_str(), ssid.c_str(), fw,
     gMute, gVol > 0, gVol < kVolMax, gBrt > kBrtMin, gBrt < kBrtMax,
-    idleCanDown(), idleCanUp()};
+    idleCanDown(), idleCanUp(), wifiDetail.c_str(), !wifiHasIp() && !gWifiScanPending};
   const auto page = gSetPane == SetPane::Sound ? ui::SettingsPage::Sound
     : gSetPane == SetPane::Display ? ui::SettingsPage::Display
     : gSetPane == SetPane::Sleep ? ui::SettingsPage::Sleep
@@ -2017,6 +2110,8 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     }
   } else if (gSetPane == SetPane::Sleep) {
     if (direction) { bumpIdle(direction); changed = true; }
+  } else if (gSetPane == SetPane::Device && ui::wifiRetryTarget(x, y)) {
+    if (startWifiSearch()) changed = true;
   } else if (gSetPane == SetPane::Device && ui::valueTarget(x, y)) {
     gSetPane = SetPane::Fw; gFwUi = FwUi::Idle; gFwRemote = 0;
     changed = true;
@@ -3244,7 +3339,7 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
-//   WIFI                                         — names-only base64 snapshot; no radio action
+//   WIFI / WIFI RETRY                            — names snapshot / guarded one-shot scan + join
 //   VER                                          — print fw + rot + mute + brt + vol + bat + sleep + low
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 //   BRT / BRT n                                  — print or set brightness 10–100 (NVS `brt`)
@@ -3254,6 +3349,10 @@ bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
+  if (line == "WIFI RETRY") {
+    Serial.println(startWifiSearch() ? "OK wifi retry" : "ERR wifi busy or asleep");
+    return false;
+  }
   if (line == "WIFI") {
     Serial.print("OK wifi ");
     Serial.println(wifiSnapshotHeader());
@@ -4605,6 +4704,7 @@ void setup() {
   }
 
   loadConfig();
+  installWifiDiagnostics();
   if (!gfx->begin()) Serial.println("display begin failed");
   gfx->setRotation(gRot);
   applyBright();
@@ -4682,7 +4782,12 @@ void loop() {
     pollReplyTouch();
   }
   pollAutoRot();
-  if (digitalRead(BOOT_PIN) != LOW) advanceWifiJoin();
+  if (digitalRead(BOOT_PIN) != LOW) {
+    advanceWifiJoin();
+    if (gScreen == Screen::Settings && gSetPane == SetPane::Device &&
+        !gTurnLive && !gAudioPlaying && !gReplaying &&
+        wifiSettingsStatus() != gWifiPaintedStatus) paintSettingsMain(false);
+  }
   // #95: BOOT that stopped Replay is not tap-from-Reply → idle and
   // not PTT. Stay on last reply; wait for release.
   if (gReplayBootStop) {

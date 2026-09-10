@@ -26,7 +26,7 @@ int gRot=1,gBrt=80,gVol=80,gIdleSec=300,gMute=0,gBat=0,gBatMs=0;
 bool gTouchOk=false, config=true, joined=false, ip=false, audio=true;
 int provision=0, connects=0, audios=0, touches=0, battery=0, ota=0, fallback=0, idle=0, activity=0;
 enum class Face {Error}; enum class OrbMode {Startup,Idle};
-void loadConfig(){} void applyBright(){} void present(){} bool rotIsAuto(){return false;}
+void installWifiDiagnostics(){} void loadConfig(){} void applyBright(){} void present(){} bool rotIsAuto(){return false;}
 bool configured(){return config;}
 void waitForUsbProvision(){++provision;throw 1;}
 void drawStartupFrame(int){} void startOrb(OrbMode mode){if(mode==OrbMode::Idle)++idle;}

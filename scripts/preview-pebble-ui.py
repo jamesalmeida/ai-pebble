@@ -2,6 +2,7 @@
 """Render actual firmware UI helpers on the host. Requires C++17 and Pillow."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
@@ -17,6 +18,12 @@ def main():
         subprocess.run(["c++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
                         f"-I{ROOT / 'pebble/include'}", str(ROOT / "pebble/tests/render_ui.cpp"),
                         "-o", str(binary)], check=True)
+        if "--wifi-only" in sys.argv:
+            subprocess.run([str(binary), str(temp), "--wifi-only"], check=True)
+            for state in ("connected", "disconnected", "searching", "trying"):
+                Image.open(temp / f"wifi-{state}.ppm").save(OUT / f"wifi-{state}.png")
+            print(f"Wi-Fi preview: {OUT / 'index.html'}#device-wifi")
+            return
         subprocess.run([str(binary), str(temp)], check=True)
         panels = [("IDLE · FW 46", "idle-14"), ("LISTENING · FW 46", "listening-14"), ("THINKING · FW 46", "thinking-14"),
                   ("SETTINGS HOME", "settings-0"), ("SOUND", "settings-1"), ("REPLY · CONCEPT", "reply"),

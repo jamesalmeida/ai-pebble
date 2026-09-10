@@ -22,6 +22,12 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 <h1>Pebble UI gallery</h1>
 <p><a style="color:#9de3e3" href="snapshots/2026-09-06/index.html">Original design · September 6, 2026</a> · <a style="color:#9de3e3" href="README.md">Gallery maintenance notes</a></p>
 <p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. Ignition startup is implemented in firmware 42. Idle, listening and thinking are implemented in firmware 44; the guarded Talking pulse is added in 45. The other startup directions and larger-reply example remain concepts. The interactive puck preserves the approved motion design; the firmware 47 example below shows the implementation with the whole Talking orb moving. Settings, Ignition, update and Talking examples use shared firmware rendering code; real panel appearance and touch still need device checks.</p>
+<section id="device-wifi"><h2>Device Wi-Fi · firmware 52</h2><p>Actual IP connection status replaces the old saved-name fallback. Retry saved networks performs one scan and a bounded join pass, preserving saved priority. A working connection is left connected. Status updates only on this awake page; sleep cancels scanning. Previous settings examples below are retained as historical views.</p><div class="grid">
+<figure><img src="wifi-connected.png" alt="Device settings: Home Wi-Fi connected, retry disabled"><figcaption>Connected</figcaption></figure>
+<figure><img src="wifi-disconnected.png" alt="Device settings: Not connected, retry saved networks button"><figcaption>Not connected</figcaption></figure>
+<figure><img src="wifi-searching.png" alt="Device settings: Not connected, Searching, retry disabled"><figcaption>Searching once</figcaption></figure>
+<figure><img src="wifi-trying.png" alt="Device settings: Not connected, Trying iPhone hotspot"><figcaption>Trying a saved network</figcaption></figure>
+</div></section>
 <button id="motion" aria-pressed="false">Pause animations</button>
 <div class="motion-review" id="states">
 <h2>One orb, connected states</h2>
