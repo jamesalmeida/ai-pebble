@@ -3244,6 +3244,7 @@ static bool runOta(bool force) {
 //   W<TAB>ssid<TAB>password                      — upsert wifi only
 //   WDEL<TAB>ssid                                — drop one network
 //   OTA / OTA FORCE                              — Wi-Fi firmware update
+//   WIFI                                         — names-only base64 snapshot; no radio action
 //   VER                                          — print fw + rot + mute + brt + vol + bat + sleep + low
 //   ROT / ROT n / ROT AUTO                       — cycle or set 0–3 / Auto
 //   BRT / BRT n                                  — print or set brightness 10–100 (NVS `brt`)
@@ -3253,6 +3254,11 @@ bool pollProvisionLine() {
   if (!Serial.available()) return false;
   String line = Serial.readStringUntil('\n');
   line.trim();
+  if (line == "WIFI") {
+    Serial.print("OK wifi ");
+    Serial.println(wifiSnapshotHeader());
+    return false;
+  }
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
     const BatSnap bat = readBattery();
@@ -4617,9 +4623,10 @@ void setup() {
   drawStartupFrame(0);
   startOrb(OrbMode::Startup);
   if (!connectWifi()) {
-    stopOrb();
-    show(Face::Error, "wifi?");
-    waitForUsbProvision();
+    // A saved network can be absent (e.g. home while travelling). This is
+    // not missing provisioning: finish hardware setup so fallback, settings
+    // and cold sleep remain available instead of trapping on the USB face.
+    Serial.println("wifi boot offline; saved networks retained");
   }
 
   if (!initAudio()) {
@@ -4631,7 +4638,8 @@ void setup() {
   gBat = readBattery();
   applyBatFlags(gBat);
   gBatMs = millis();
-  runOta(false);
+  if (wifiHasIp()) runOta(false);
+  else beginMruJoin(); // One bounded awake pass; hold/wake can retry later.
   // Keep the existing worker/phase: readiness starts a visual handoff only.
   // loop() can immediately handle BOOT; capture never waits for the effect.
   noteIdleActivity();
