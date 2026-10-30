@@ -94,6 +94,7 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 | `factory-firmware/` | Stock recovery image |
 | `pebble/` | ESP32 firmware |
 | `web/` | Next.js + Convex |
+| `ios/` | **AI Pebble** iOS app (parent portal; kid mode later). See `ios/README.md` |
 | `scripts/` | Flash, provision, restore |
 
 ## After cloning / new machine

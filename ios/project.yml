@@ -1,0 +1,85 @@
+name: AIPebble
+options:
+  bundleIdPrefix: com.gsv
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+packages:
+  GSVKit:
+    url: https://github.com/jamesalmeida/gsv-ios-kit.git
+    exactVersion: 0.2.26
+  ConvexMobile:
+    url: https://github.com/get-convex/convex-swift.git
+    exactVersion: 0.8.1
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    DEVELOPMENT_TEAM: "WZRRA4NFBY"
+    CODE_SIGN_STYLE: Automatic
+    CURRENT_PROJECT_VERSION: "2026.10.30.1"
+    MARKETING_VERSION: "1.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
+    ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
+    # ConvexMobile ships arm64-only simulator binaries.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+
+targets:
+  AIPebble:
+    type: application
+    platform: iOS
+    sources:
+      - path: AIPebble
+        excludes:
+          - "**/.DS_Store"
+    resources:
+      - path: AIPebble/Resources/Assets.xcassets
+      - path: AIPebble/Resources/RELEASE-NOTES.md
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gsv.aipebble
+        PRODUCT_NAME: AIPebble
+        INFOPLIST_FILE: AIPebble/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: AIPebble/Resources/AIPebble.entitlements
+        GENERATE_INFOPLIST_FILE: false
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: false
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CURRENT_PROJECT_VERSION: "2026.10.30.1"
+        MARKETING_VERSION: "1.0"
+    dependencies:
+      - package: GSVKit
+        product: GSVAbout
+      - package: ConvexMobile
+        product: ConvexMobile
+    info:
+      path: AIPebble/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: AI Pebble
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+
+schemes:
+  AIPebble:
+    build:
+      targets:
+        AIPebble: all

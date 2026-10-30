@@ -1,0 +1,66 @@
+import ConvexMobile
+import SwiftUI
+
+/// Pebble picker + Activity / Settings tabs (structure follows #109).
+struct HomeView: View {
+    @Environment(AppSession.self) private var session
+    @State private var pebbles: [Pebble]?
+    @AppStorage("selectedPebbleId") private var selectedId = ""
+
+    private var selected: Pebble? {
+        pebbles?.first { $0.id == selectedId } ?? pebbles?.first
+    }
+
+    var body: some View {
+        TabView {
+            Tab("Activity", systemImage: "bubble.left.and.bubble.right") {
+                NavigationStack {
+                    Group {
+                        if let pebble = selected {
+                            HistoryView(pebble: pebble)
+                        } else if pebbles == nil {
+                            ProgressView()
+                        } else {
+                            ContentUnavailableView(
+                                "No pebbles yet",
+                                systemImage: "circle.dashed",
+                                description: Text("Add a pebble in the parent web app first.")
+                            )
+                        }
+                    }
+                    .toolbar { pebbleMenu }
+                }
+            }
+            Tab("Settings", systemImage: "gearshape") {
+                NavigationStack {
+                    AccountView(pebble: selected)
+                        .toolbar { pebbleMenu }
+                }
+            }
+        }
+        .task {
+            let feed = session.client
+                .subscribe(to: "devices:list", yielding: [Pebble].self)
+                .replaceError(with: [])
+                .values
+            for await list in feed {
+                pebbles = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var pebbleMenu: some ToolbarContent {
+        if let pebbles, pebbles.count > 1 {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    ForEach(pebbles) { pebble in
+                        Button(pebble.name) { selectedId = pebble.id }
+                    }
+                } label: {
+                    Label(selected?.name ?? "Pebble", systemImage: "circle.circle")
+                }
+            }
+        }
+    }
+}

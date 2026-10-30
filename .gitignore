@@ -23,3 +23,8 @@ pebble/secrets.h
 *.map
 *.pyc
 .DS_Store
+
+# iOS app (ios/)
+ios/build/
+xcuserdata/
+*.xcuserstate
