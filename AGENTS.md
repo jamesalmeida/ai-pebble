@@ -42,7 +42,7 @@ A clone does **not** include `web/.env.local` or `pebble/secrets.h` (both gitign
 
 ## Handoff — latency + voice roadmap (2026-10-30)
 
-James asked for a voice-engine selector, an OpenAI test option, a cleaner parent desk, faster responses and two-kid speaker recognition. Tracking issues **#103–#110** (order: #103 server quick wins → #106 provider selector + #107 OpenAI → #109 desk UI → #104 streamed upload/pre-connect TLS → #110 speaker ID → #108 other providers / #105 direct relay, decided on measurements).
+James asked for a voice-engine selector, an OpenAI test option, a cleaner parent desk, faster responses and two-kid speaker recognition. Tracking issues **#103–#110** (order: #103 server quick wins → #106 provider selector + #107 OpenAI → #109 desk UI → #104 streamed upload/pre-connect TLS → #110 speaker ID → #108 other providers / #105 direct relay, decided on measurements). **#111** plans a native iOS app (parent portal parity + APNs flag push replacing email for #55 + kid-mode hold-to-talk over the same `/v1/utter` framed stream, using an "app" device identity); it follows #109 so web and iOS share one structure.
 
 **Baseline (dev `latencySamples`, fw47–50, 19 paired turns):** device release→ear median **5.7 s** (3.2–9.2), server first-byte median **2.5 s** (1.6–3.3), gap median **2.9 s** (1.1–6.8). Server mark `requestStartedAt` starts after the WAV body is read and intake queries finish, so the gap is TLS + upload + intake + device prebuffer — the slow-sometimes variance is mostly there.
 
