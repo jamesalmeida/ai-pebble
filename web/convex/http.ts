@@ -42,6 +42,7 @@ import {
   parseDeviceLatencyHeaders,
   type DeviceLatencyReport,
 } from "./latencyLib";
+import { resolveVoiceChoice } from "./voiceCatalog";
 
 const http = httpRouter();
 auth.addHttpRoutes(http);
@@ -127,6 +128,8 @@ http.route({
       clockLine,
       history: prior,
       voiceId: found.settings.voiceId,
+      voiceProvider: found.settings.voiceProvider,
+      voiceModel: found.settings.voiceModel,
       autoPauseOnFlag,
       assistantName: found.settings.assistantName,
       mute,
@@ -179,6 +182,8 @@ type UtterArgs = {
   clockLine: string;
   history: Array<{ role: "user" | "assistant"; text: string }>;
   voiceId: string;
+  voiceProvider?: string;
+  voiceModel?: string;
   autoPauseOnFlag: boolean;
   assistantName?: string;
   mute: boolean;
@@ -204,6 +209,8 @@ async function pumpUtterFrames(
     clockLine: args.clockLine,
     history: args.history,
     voiceId: args.voiceId,
+    voiceProvider: args.voiceProvider,
+    voiceModel: args.voiceModel,
     deviceId: args.deviceId,
     autoPauseOnFlag: args.autoPauseOnFlag,
     assistantName: args.assistantName,
@@ -273,6 +280,7 @@ function scheduleLatencySample(
     tFirstAudioMs?: number;
     tMetaMs?: number;
     turnId?: string;
+    voiceEngine?: string;
   },
 ): void {
   const payload: {
@@ -282,6 +290,7 @@ function scheduleLatencySample(
     tFirstAudioMs?: number;
     tMetaMs?: number;
     turnId?: string;
+    voiceEngine?: string;
   } = {
     deviceId: args.deviceId,
     source: args.source,
@@ -295,6 +304,7 @@ function scheduleLatencySample(
     payload.firmwareVersion = args.firmwareVersion;
   }
   if (args.turnId !== undefined) payload.turnId = args.turnId;
+  if (args.voiceEngine !== undefined) payload.voiceEngine = args.voiceEngine;
   void ctx.scheduler
     .runAfter(0, internal.latency.recordSample, payload)
     .catch((err) => {
@@ -322,8 +332,18 @@ function attachLatencyTap(
       tMetaMs,
       firmwareVersion: args.firmwareVersion,
       turnId: args.turnId,
+      voiceEngine: voiceEngineLabel(args),
     });
   };
+}
+
+function voiceEngineLabel(args: UtterArgs): string {
+  const voice = resolveVoiceChoice({
+    provider: args.voiceProvider,
+    model: args.voiceModel,
+    voiceId: args.voiceId,
+  });
+  return `${voice.provider}/${voice.model}`;
 }
 
 async function streamUtter(

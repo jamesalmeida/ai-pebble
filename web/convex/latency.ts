@@ -35,6 +35,7 @@ const latencySampleDoc = v.object({
   tRecordMs: v.optional(v.number()),
   firmwareVersion: v.optional(v.number()),
   turnId: v.optional(v.string()),
+  voiceEngine: v.optional(v.string()),
 });
 
 export const listRecent = query({
@@ -78,6 +79,7 @@ export const recordSample = internalMutation({
     tRecordMs: v.optional(v.number()),
     firmwareVersion: v.optional(v.number()),
     turnId: v.optional(v.string()),
+    voiceEngine: v.optional(v.string()),
   },
   returns: v.union(v.id("latencySamples"), v.null()),
   handler: async (ctx, args) => {
@@ -103,6 +105,9 @@ export const recordSample = internalMutation({
       ...marks,
       ...(firmwareVersion !== undefined ? { firmwareVersion } : {}),
       ...(turnId !== undefined ? { turnId } : {}),
+      ...(args.source === "server" && args.voiceEngine
+        ? { voiceEngine: args.voiceEngine.slice(0, 64) }
+        : {}),
     });
     const newest = await ctx.db
       .query("latencySamples")

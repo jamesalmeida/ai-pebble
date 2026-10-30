@@ -1,5 +1,6 @@
 "use client";
 
+import { VoiceEnginePicker } from "./VoiceEnginePicker";
 import { WifiPriorityList } from "./WifiPriorityList";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useConvex, useMutation, useQuery } from "convex/react";
@@ -29,6 +30,7 @@ import {
   browserTimeZone,
 } from "../convex/quietHours";
 import { pairLatencyTurns } from "../convex/latencyLib";
+import { resolveVoiceChoice, type VoiceChoice } from "../convex/voiceCatalog";
 import {
   DeskLock,
   DeskPinErrorBoundary,
@@ -36,11 +38,26 @@ import {
   useDeskAutoLock,
 } from "./DeskPin";
 
+/** Stored settings → catalog-valid choice (unset provider = xAI). */
+function storedVoice(settings: {
+  voiceProvider?: string;
+  voiceModel?: string;
+  voiceId: string;
+}): VoiceChoice {
+  return resolveVoiceChoice({
+    provider: settings.voiceProvider,
+    model: settings.voiceModel,
+    voiceId: settings.voiceId,
+  });
+}
+
 type SettingsDraft = {
   childName: string;
   assistantName: string;
   systemPrompt: string;
   voiceId: string;
+  voiceProvider: string;
+  voiceModel: string;
   paused: boolean;
   autoPauseOnFlag: boolean;
   quietHoursEnabled: boolean;
@@ -555,6 +572,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const devices = useQuery(api.devices.list);
   const published = useQuery(api.firmware.publishedVersion);
   const update = useMutation(api.settings.update);
+  const voiceProviders = useQuery(api.settings.availableVoiceProviders);
   const deviceRow = devices?.find((d) => d._id === deviceId);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -578,11 +596,14 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
   const form = useMemo(() => {
     if (draft) return draft;
     if (!settings) return null;
+    const voice = storedVoice(settings);
     return {
       childName: settings.childName,
       assistantName: settings.assistantName ?? "",
       systemPrompt: settings.systemPrompt,
-      voiceId: settings.voiceId,
+      voiceId: voice.voiceId,
+      voiceProvider: voice.provider,
+      voiceModel: voice.model,
       paused: settings.paused,
       autoPauseOnFlag: settings.autoPauseOnFlag === true,
       quietHoursEnabled: settings.quietHoursEnabled === true,
@@ -597,11 +618,14 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
 
   const dirty = useMemo(() => {
     if (!draft || !settings) return false;
+    const voice = storedVoice(settings);
     return (
       draft.childName !== settings.childName ||
       draft.assistantName !== (settings.assistantName ?? "") ||
       draft.systemPrompt !== settings.systemPrompt ||
-      draft.voiceId !== settings.voiceId ||
+      draft.voiceId !== voice.voiceId ||
+      draft.voiceProvider !== voice.provider ||
+      draft.voiceModel !== voice.model ||
       draft.paused !== settings.paused ||
       draft.autoPauseOnFlag !== (settings.autoPauseOnFlag === true) ||
       draft.quietHoursEnabled !== (settings.quietHoursEnabled === true) ||
@@ -687,20 +711,22 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             name.
           </span>
         </label>
-        <label className="mt-4 block text-sm text-zinc-400">
-          Voice
-          <select
-            value={form.voiceId}
-            onChange={(e) => edit({ ...form, voiceId: e.target.value })}
-            className="mt-1 min-h-11 w-full rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-base text-zinc-100"
-          >
-            <option value="eve">Eve</option>
-            <option value="ara">Ara</option>
-            <option value="leo">Leo</option>
-            <option value="rex">Rex</option>
-            <option value="sal">Sal</option>
-          </select>
-        </label>
+        <VoiceEnginePicker
+          value={{
+            provider: form.voiceProvider as VoiceChoice["provider"],
+            model: form.voiceModel,
+            voiceId: form.voiceId,
+          }}
+          available={voiceProviders}
+          onChange={(next) =>
+            edit({
+              ...form,
+              voiceProvider: next.provider,
+              voiceModel: next.model,
+              voiceId: next.voiceId,
+            })
+          }
+        />
         <LevelRow
           label="Brightness"
           hint="Glass brightness. The pebble applies this the next time it talks — no always-on sync."
@@ -1545,7 +1571,8 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
                   {turn.complete ? "Turn" : "Incomplete"}
                   {turn.firmwareVersion !== undefined
                     ? ` · fw ${turn.firmwareVersion}`
-                    : ""}{" "}
+                    : ""}
+                  {turn.voiceEngine ? ` · ${turn.voiceEngine}` : ""}{" "}
                   · {new Date(turn.createdAt).toLocaleString()}
                 </p>
                 <div className="mt-2 grid grid-cols-2 gap-3">

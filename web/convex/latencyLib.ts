@@ -169,6 +169,7 @@ export type LatencyTurnInput = {
   tMetaMs?: number;
   firmwareVersion?: number;
   turnId?: string;
+  voiceEngine?: string;
 };
 
 export type LatencyTurn = {
@@ -179,6 +180,7 @@ export type LatencyTurn = {
   serverMs?: number;
   deviceMs?: number;
   serverMetaMs?: number;
+  voiceEngine?: string;
   complete: boolean;
 };
 
@@ -200,6 +202,7 @@ function latencyTurnFromParts(
   if (server?.tFirstAudioMs !== undefined) turn.serverMs = server.tFirstAudioMs;
   if (device?.tFirstAudioMs !== undefined) turn.deviceMs = device.tFirstAudioMs;
   if (server?.tMetaMs !== undefined) turn.serverMetaMs = server.tMetaMs;
+  if (server?.voiceEngine) turn.voiceEngine = server.voiceEngine;
   return turn;
 }
 

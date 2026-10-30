@@ -66,10 +66,16 @@ import {
   normalizeSpokenMath,
 } from "./lib";
 import { localClockInstruction } from "./quietHours";
+import { PcmDownsampler, resamplePcm16 } from "./pcmResample";
+import {
+  resolveVoiceChoice,
+  xaiVoiceFor,
+  type VoiceChoice,
+} from "./voiceCatalog";
 
 const XAI = "https://api.x.ai/v1";
 const SAMPLE_RATE = 16000;
-const VOICE_MODEL = "grok-voice-latest";
+const OPENAI_RATE = 24000;
 /** Must cover a ~60 s streamed story plus session setup / tools. */
 const VOICE_TIMEOUT_MS = 75_000;
 const CHAT_MAX_TOKENS = 400;
@@ -190,19 +196,111 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+function openAiKey(): string {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key) throw new Error("OPENAI_API_KEY is not set on this deployment");
+  return key;
+}
+
+type RealtimeTools = Array<{
+  type: "function";
+  name: string;
+  description: string;
+  parameters: unknown;
+}>;
+
+/**
+ * Per-provider Realtime connection (#106 / #107). Both speak the same
+ * OpenAI-style event protocol; they differ in URL, key, session shape and
+ * PCM rate (xAI takes 16 kHz natively, OpenAI only 24 kHz).
+ */
+function realtimeTarget(
+  voice: VoiceChoice,
+  instructions: string,
+  tools: RealtimeTools,
+): { url: string; key: string; rate: number; session: Record<string, unknown> } {
+  if (voice.provider === "openai") {
+    const session: Record<string, unknown> = {
+      type: "realtime",
+      instructions,
+      output_modalities: ["audio"],
+      tools,
+      audio: {
+        input: {
+          format: { type: "audio/pcm", rate: OPENAI_RATE },
+          transcription: { model: "gpt-4o-mini-transcribe", language: "en" },
+          turn_detection: null,
+        },
+        output: {
+          format: { type: "audio/pcm", rate: OPENAI_RATE },
+          voice: voice.voiceId,
+        },
+      },
+    };
+    // gpt-realtime-2.x are reasoning models; keep thinking minimal for speed.
+    if (voice.model.startsWith("gpt-realtime-2")) {
+      session.reasoning = { effort: "minimal" };
+    }
+    return {
+      url: `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(voice.model)}`,
+      key: openAiKey(),
+      rate: OPENAI_RATE,
+      session,
+    };
+  }
+  return {
+    url: `wss://api.x.ai/v1/realtime?model=${encodeURIComponent(voice.model)}&reasoning.effort=none`,
+    key: apiKey(),
+    rate: SAMPLE_RATE,
+    session: {
+      voice: voice.voiceId || "eve",
+      instructions,
+      reasoning: { effort: "none" },
+      turn_detection: null,
+      tools,
+      audio: {
+        input: {
+          format: { type: "audio/pcm", rate: SAMPLE_RATE },
+          transcription: {
+            language_hint: "en",
+            model: "grok-transcribe",
+          },
+        },
+        output: {
+          format: { type: "audio/pcm", rate: SAMPLE_RATE },
+        },
+      },
+    },
+  };
+}
+
 async function speechToSpeech(args: {
   pcm: Buffer;
   instructions: string;
-  voiceId: string;
+  voice: VoiceChoice;
   onFunctionCall?: ToolHandler;
   stream?: StreamSink;
 }): Promise<VoiceTurn> {
-  const url = `wss://api.x.ai/v1/realtime?model=${VOICE_MODEL}&reasoning.effort=none`;
+  const target = realtimeTarget(args.voice, args.instructions, [
+    ...CHILD_NAME_VOICE_TOOLS,
+    ...ASSISTANT_NAME_VOICE_TOOLS,
+    ...REMEMBER_VOICE_TOOLS,
+    ...FORGET_VOICE_TOOLS,
+    ...FLAG_VOICE_TOOLS,
+  ] as RealtimeTools);
+  const inputPcm =
+    target.rate === SAMPLE_RATE
+      ? args.pcm
+      : Buffer.from(resamplePcm16(new Uint8Array(args.pcm), SAMPLE_RATE, target.rate));
+  // Provider PCM → puck 16 kHz, stateful across deltas.
+  const downsampler =
+    target.rate === SAMPLE_RATE ? null : new PcmDownsampler(target.rate, SAMPLE_RATE);
+  const appendChunk = Math.round((APPEND_CHUNK * target.rate) / SAMPLE_RATE / 2) * 2;
   const started = Date.now();
 
   return await new Promise((resolve, reject) => {
-    const ws = new WebSocket(url, {
-      headers: { Authorization: `Bearer ${apiKey()}` },
+    const ws = new WebSocket(target.url, {
+      headers: { Authorization: `Bearer ${target.key}` },
     });
 
     const audioChunks: Buffer[] = [];
@@ -238,7 +336,13 @@ async function speechToSpeech(args: {
       clearTimeout(timer);
       ws.terminate();
       console.log(
-        JSON.stringify({ s2sFailMs: Date.now() - started, marks, err: err.message }),
+        JSON.stringify({
+          s2sFailMs: Date.now() - started,
+          provider: args.voice.provider,
+          model: args.voice.model,
+          marks,
+          err: err.message,
+        }),
       );
       reject(err);
     };
@@ -251,6 +355,8 @@ async function speechToSpeech(args: {
       console.log(
         JSON.stringify({
           s2sMs: Date.now() - started,
+          provider: args.voice.provider,
+          model: args.voice.model,
           marks,
           transcriptLen: transcript.length,
           replyLen: reply.length,
@@ -267,7 +373,9 @@ async function speechToSpeech(args: {
       });
     };
 
-    const takePcm = (pcm: Buffer) => {
+    const takePcm = (raw: Buffer) => {
+      const pcm = downsampler ? downsampler.push(new Uint8Array(raw)) : raw;
+      if (pcm.length === 0) return;
       const slice = clipPcmToCap(
         new Uint8Array(pcm),
         streamedPcm,
@@ -291,10 +399,10 @@ async function speechToSpeech(args: {
     const startTurn = () => {
       if (startedTurn) return;
       startedTurn = true;
-      for (let i = 0; i < args.pcm.length; i += APPEND_CHUNK) {
+      for (let i = 0; i < inputPcm.length; i += appendChunk) {
         send({
           type: "input_audio_buffer.append",
-          audio: args.pcm.subarray(i, i + APPEND_CHUNK).toString("base64"),
+          audio: inputPcm.subarray(i, i + appendChunk).toString("base64"),
         });
       }
       send({ type: "input_audio_buffer.commit" });
@@ -307,34 +415,7 @@ async function speechToSpeech(args: {
 
     ws.on("open", () => {
       mark("wsOpen");
-      send({
-        type: "session.update",
-        session: {
-          voice: args.voiceId || "eve",
-          instructions: args.instructions,
-          reasoning: { effort: "none" },
-          turn_detection: null,
-          tools: [
-            ...CHILD_NAME_VOICE_TOOLS,
-            ...ASSISTANT_NAME_VOICE_TOOLS,
-            ...REMEMBER_VOICE_TOOLS,
-            ...FORGET_VOICE_TOOLS,
-            ...FLAG_VOICE_TOOLS,
-          ],
-          audio: {
-            input: {
-              format: { type: "audio/pcm", rate: SAMPLE_RATE },
-              transcription: {
-                language_hint: "en",
-                model: "grok-transcribe",
-              },
-            },
-            output: {
-              format: { type: "audio/pcm", rate: SAMPLE_RATE },
-            },
-          },
-        },
-      });
+      send({ type: "session.update", session: target.session });
       // #103: queue the audio right behind session.update (no wait for
       // `session.updated`; saves a round trip before the model starts).
       startTurn();
@@ -524,7 +605,8 @@ async function ttsWav(text: string, voiceId: string): Promise<ArrayBuffer> {
     },
     body: JSON.stringify({
       text,
-      voice_id: voiceId || "eve",
+      // xAI TTS even when the live engine is OpenAI (fallback / replay).
+      voice_id: xaiVoiceFor(voiceId),
       language: "en",
       output_format: { codec: "wav", sample_rate: SAMPLE_RATE },
     }),
@@ -783,6 +865,8 @@ export const voiceTurn = internalAction({
     autoPauseOnFlag: v.boolean(),
     assistantName: v.optional(v.string()),
     clockLine: v.optional(v.string()),
+    voiceProvider: v.optional(v.string()),
+    voiceModel: v.optional(v.string()),
   },
   returns: v.object({
     transcript: v.string(),
@@ -820,7 +904,11 @@ export const voiceTurn = internalAction({
         args.assistantName,
         args.clockLine,
       ),
-      voiceId: args.voiceId,
+      voice: resolveVoiceChoice({
+        provider: args.voiceProvider,
+        model: args.voiceModel,
+        voiceId: args.voiceId,
+      }),
       onFunctionCall: (toolName, argsJson) =>
         handleSpeechTool(ctx, args, state, toolName, argsJson),
     });
@@ -1018,6 +1106,8 @@ export const voiceTurnStream = internalAction({
     systemPrompt: v.string(),
     history: historyValidator,
     voiceId: v.string(),
+    voiceProvider: v.optional(v.string()),
+    voiceModel: v.optional(v.string()),
     deviceId: v.id("devices"),
     autoPauseOnFlag: v.boolean(),
     assistantName: v.optional(v.string()),
@@ -1088,7 +1178,11 @@ export const voiceTurnStream = internalAction({
             args.assistantName,
             args.clockLine,
           ),
-          voiceId: args.voiceId,
+          voice: resolveVoiceChoice({
+            provider: args.voiceProvider,
+            model: args.voiceModel,
+            voiceId: args.voiceId,
+          }),
           stream: countingSink,
           onFunctionCall: (toolName, argsJson) =>
             handleSpeechTool(ctx, args, state, toolName, argsJson),

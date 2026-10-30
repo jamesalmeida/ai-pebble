@@ -5,6 +5,7 @@ import { normalizeStoredAssistantName } from "./assistantName";
 import { normalizeStoredChildName } from "./childName";
 import { clampBrightness, clampVolume } from "./deviceLevels";
 import { normalizeQuietHoursInput } from "./quietHours";
+import { resolveVoiceChoice, VOICE_PROVIDERS } from "./voiceCatalog";
 
 const settingsDoc = v.object({
   _id: v.id("settings"),
@@ -14,6 +15,8 @@ const settingsDoc = v.object({
   assistantName: v.optional(v.string()),
   systemPrompt: v.string(),
   voiceId: v.string(),
+  voiceProvider: v.optional(v.string()),
+  voiceModel: v.optional(v.string()),
   paused: v.boolean(),
   autoPauseOnFlag: v.optional(v.boolean()),
   quietHoursEnabled: v.optional(v.boolean()),
@@ -47,6 +50,8 @@ export const update = mutation({
     assistantName: v.optional(v.string()),
     systemPrompt: v.string(),
     voiceId: v.string(),
+    voiceProvider: v.optional(v.string()),
+    voiceModel: v.optional(v.string()),
     paused: v.boolean(),
     autoPauseOnFlag: v.optional(v.boolean()),
     quietHoursEnabled: v.optional(v.boolean()),
@@ -62,6 +67,9 @@ export const update = mutation({
     assistantName: v.string(),
     brightness: v.number(),
     volume: v.number(),
+    voiceProvider: v.string(),
+    voiceModel: v.string(),
+    voiceId: v.string(),
   }),
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -85,6 +93,12 @@ export const update = mutation({
     const volume = clampVolume(
       args.volume !== undefined ? args.volume : existing.volume,
     );
+    // #106: keep provider / model / voice consistent with the catalog.
+    const voice = resolveVoiceChoice({
+      provider: args.voiceProvider ?? existing.voiceProvider,
+      model: args.voiceModel ?? existing.voiceModel,
+      voiceId: args.voiceId,
+    });
     const quietHours = normalizeQuietHoursInput({
       enabled:
         args.quietHoursEnabled !== undefined
@@ -107,7 +121,9 @@ export const update = mutation({
       childName,
       assistantName,
       systemPrompt: args.systemPrompt,
-      voiceId: args.voiceId,
+      voiceId: voice.voiceId,
+      voiceProvider: voice.provider,
+      voiceModel: voice.model,
       paused: args.paused,
       autoPauseOnFlag: args.autoPauseOnFlag ?? existing.autoPauseOnFlag ?? false,
       quietHoursEnabled: quietHours.quietHoursEnabled,
@@ -119,6 +135,27 @@ export const update = mutation({
       // #89 locked: boolean, default false. META uses `rtt` only — never this name.
       responseTimer: args.responseTimer ?? existing.responseTimer ?? false,
     });
-    return { childName, assistantName, brightness, volume };
+    return {
+      childName,
+      assistantName,
+      brightness,
+      volume,
+      voiceProvider: voice.provider,
+      voiceModel: voice.model,
+      voiceId: voice.voiceId,
+    };
+  },
+});
+
+/** #106: voice providers whose API key is configured on this deployment. */
+export const availableVoiceProviders = query({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    return VOICE_PROVIDERS.filter((p) => Boolean(process.env[p.envKey])).map(
+      (p) => p.id,
+    );
   },
 });

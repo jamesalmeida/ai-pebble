@@ -35,6 +35,9 @@ export default defineSchema({
     assistantName: v.optional(v.string()),
     systemPrompt: v.string(),
     voiceId: v.string(),
+    // #106 voice engine. Unset → xAI / grok-voice-latest (voiceCatalog.ts).
+    voiceProvider: v.optional(v.string()),
+    voiceModel: v.optional(v.string()),
     paused: v.boolean(),
     autoPauseOnFlag: v.optional(v.boolean()),
     // #54 quiet hours / bedtime. Wall-clock HH:MM in quietHoursTimeZone (IANA).
@@ -145,6 +148,8 @@ export default defineSchema({
     tRecordMs: v.optional(v.number()),
     firmwareVersion: v.optional(v.number()),
     turnId: v.optional(v.string()),
+    // #106 server rows: "provider/model" that answered this turn.
+    voiceEngine: v.optional(v.string()),
   }).index("by_device", ["deviceId"]),
 
   // #66 optional parent-desk PIN. Per signed-in user, not per device.
