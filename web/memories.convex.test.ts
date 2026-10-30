@@ -6,6 +6,7 @@
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { api, internal } from "./convex/_generated/api";
+import type { Id } from "./convex/_generated/dataModel";
 import schema from "./convex/schema";
 import { MEMORY_TOTAL_BUDGET, memoryFactsInstruction } from "./convex/memory";
 
@@ -17,6 +18,17 @@ function identity(userId: string) {
     issuer: "https://example.test",
     tokenIdentifier: `https://example.test|${userId}|testsession`,
   };
+}
+
+async function factsFor(
+  t: ReturnType<typeof convexTest>,
+  deviceId: Id<"devices">,
+): Promise<string[]> {
+  const context = await t.query(internal.deviceInternal.utterContext, {
+    deviceId,
+    wantNew: true,
+  });
+  return context.memoryFacts;
 }
 
 async function seedTwoDevices(t: ReturnType<typeof convexTest>) {
@@ -60,7 +72,7 @@ async function seedTwoDevices(t: ReturnType<typeof convexTest>) {
   });
 }
 
-test("remember writes a fact that later listMemoryTexts injects", async () => {
+test("remember writes a fact that later utterContext injects", async () => {
   const t = convexTest(schema, modules);
   const { kitchenId, porchId } = await seedTwoDevices(t);
 
@@ -73,15 +85,11 @@ test("remember writes a fact that later listMemoryTexts injects", async () => {
   expect(result.already).toBe(false);
   expect(result.note).toMatch(/Ruby/);
 
-  const kitchenFacts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const kitchenFacts = await factsFor(t, kitchenId);
   expect(kitchenFacts).toEqual(["Sister's name is Ruby"]);
   expect(memoryFactsInstruction(kitchenFacts)).toMatch(/Sister's name is Ruby/);
 
-  const porchFacts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: porchId,
-  });
+  const porchFacts = await factsFor(t, porchId);
   expect(porchFacts).toEqual([]);
 });
 
@@ -104,9 +112,7 @@ test("kid own-name and assistant-name facts are not stored", async () => {
   expect(friend.ok).toBe(false);
   expect(friend.reason).toBe("assistant_name");
 
-  const facts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const facts = await factsFor(t, kitchenId);
   expect(facts).toEqual([]);
 });
 
@@ -123,9 +129,7 @@ test("disallowed fact is not stored and asks for a parent flag", async () => {
   expect(result.flagReason).toBe("passwords");
 
   expect(
-    await t.query(internal.deviceInternal.listMemoryTexts, {
-      deviceId: kitchenId,
-    }),
+    await factsFor(t, kitchenId),
   ).toEqual([]);
 });
 
@@ -152,9 +156,7 @@ test("over-budget remember refuses and keeps the oldest fact", async () => {
   expect(over.ok).toBe(false);
   expect(over.reason).toBe("budget");
 
-  const facts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const facts = await factsFor(t, kitchenId);
   expect(facts).toEqual(stored);
   expect(facts.join("").length).toBeLessThanOrEqual(MEMORY_TOTAL_BUDGET);
 });
@@ -174,9 +176,7 @@ test("duplicate remember does not insert a second row", async () => {
   expect(again.ok).toBe(true);
   expect(again.already).toBe(true);
 
-  const facts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const facts = await factsFor(t, kitchenId);
   expect(facts).toEqual(["likes the color blue"]);
 });
 
@@ -231,9 +231,7 @@ test("owner can list and delete; other user cannot", async () => {
     await asOwner.query(api.memories.listForDevice, { deviceId: kitchenId }),
   ).toEqual({ memories: [], usedChars: 0 });
   expect(
-    await t.query(internal.deviceInternal.listMemoryTexts, {
-      deviceId: kitchenId,
-    }),
+    await factsFor(t, kitchenId),
   ).toEqual([]);
 });
 
@@ -335,9 +333,7 @@ test("speech forget drops last or matching fact, never all", async () => {
   expect(byTopic.ok).toBe(true);
   expect(byTopic.text).toBe("Sister's name is Ruby");
 
-  const leftover = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const leftover = await factsFor(t, kitchenId);
   expect(leftover).toEqual(["has a dog named Spot"]);
 
   const all = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
@@ -347,9 +343,7 @@ test("speech forget drops last or matching fact, never all", async () => {
   expect(all.ok).toBe(false);
   expect(all.reason).toBe("all_refused");
   expect(
-    await t.query(internal.deviceInternal.listMemoryTexts, {
-      deviceId: kitchenId,
-    }),
+    await factsFor(t, kitchenId),
   ).toEqual(["has a dog named Spot"]);
 
   const miss = await t.mutation(internal.deviceInternal.applyForgetFromSpeech, {
@@ -388,9 +382,7 @@ test("paused settings stay independent of stored memories", async () => {
     await ctx.db.patch(settings!._id, { paused: true });
   });
 
-  const facts = await t.query(internal.deviceInternal.listMemoryTexts, {
-    deviceId: kitchenId,
-  });
+  const facts = await factsFor(t, kitchenId);
   expect(facts).toEqual(["favorite color is green"]);
   const settings = await t.run(async (ctx) =>
     ctx.db
@@ -399,4 +391,43 @@ test("paused settings stay independent of stored memories", async () => {
       .unique(),
   );
   expect(settings?.paused).toBe(true);
+});
+
+test("utterContext recaps today's open thread unless a new thread is asked for", async () => {
+  const t = convexTest(schema, modules);
+  const { kitchenId } = await seedTwoDevices(t);
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const threadId = await ctx.db.insert("threads", {
+      deviceId: kitchenId,
+      startedAt: now,
+    });
+    await ctx.db.insert("messages", {
+      deviceId: kitchenId,
+      threadId,
+      role: "user",
+      text: "what is 2 + 2?",
+      createdAt: now,
+    });
+    await ctx.db.insert("messages", {
+      deviceId: kitchenId,
+      threadId,
+      role: "assistant",
+      text: "2 + 2 = 4.",
+      createdAt: now + 1,
+    });
+  });
+  const cont = await t.query(internal.deviceInternal.utterContext, {
+    deviceId: kitchenId,
+    wantNew: false,
+  });
+  expect(cont.history).toEqual([
+    { role: "user", text: "what is 2 + 2?" },
+    { role: "assistant", text: "2 + 2 = 4." },
+  ]);
+  const fresh = await t.query(internal.deviceInternal.utterContext, {
+    deviceId: kitchenId,
+    wantNew: true,
+  });
+  expect(fresh.history).toEqual([]);
 });

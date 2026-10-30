@@ -5,6 +5,7 @@ import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { validateSpokenAssistantName } from "./assistantName";
 import { validateSpokenChildName } from "./childName";
@@ -45,43 +46,65 @@ function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-export const openThreadId = internalQuery({
-  args: { deviceId: v.id("devices") },
-  returns: v.union(v.id("threads"), v.null()),
-  handler: async (ctx, args) => {
-    const latest = await ctx.db
-      .query("threads")
-      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
-      .order("desc")
-      .first();
-    if (!latest) return null;
-    const last = await ctx.db
-      .query("messages")
-      .withIndex("by_thread", (q) => q.eq("threadId", latest._id))
-      .order("desc")
-      .first();
-    if (!last || utcDay(last.createdAt) !== utcDay(Date.now())) return null;
-    return latest._id;
-  },
-});
+async function openThreadIdFor(
+  ctx: QueryCtx,
+  deviceId: Id<"devices">,
+): Promise<Id<"threads"> | null> {
+  const latest = await ctx.db
+    .query("threads")
+    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+    .order("desc")
+    .first();
+  if (!latest) return null;
+  const last = await ctx.db
+    .query("messages")
+    .withIndex("by_thread", (q) => q.eq("threadId", latest._id))
+    .order("desc")
+    .first();
+  if (!last || utcDay(last.createdAt) !== utcDay(Date.now())) return null;
+  return latest._id;
+}
 
-export const recentInThread = internalQuery({
-  args: { threadId: v.id("threads") },
-  returns: v.array(historyTurn),
+async function recentTurnsIn(ctx: QueryCtx, threadId: Id<"threads">) {
+  const rows = await ctx.db
+    .query("messages")
+    .withIndex("by_thread", (q) => q.eq("threadId", threadId))
+    .order("desc")
+    .take(12);
+  return rows
+    .filter(
+      (m): m is typeof m & { role: "user" | "assistant" } =>
+        m.role === "user" || m.role === "assistant",
+    )
+    .slice(0, 6)
+    .reverse()
+    .map((m) => ({ role: m.role, text: m.text }));
+}
+
+/**
+ * Everything `/v1/utter` needs after auth, in one round trip (#103):
+ * recap of the open thread (unless `X-Thread: new`) plus memory facts.
+ */
+export const utterContext = internalQuery({
+  args: { deviceId: v.id("devices"), wantNew: v.boolean() },
+  returns: v.object({
+    history: v.array(historyTurn),
+    memoryFacts: v.array(v.string()),
+  }),
   handler: async (ctx, args) => {
-    const rows = await ctx.db
-      .query("messages")
-      .withIndex("by_thread", (q) => q.eq("threadId", args.threadId))
-      .order("desc")
-      .take(12);
-    return rows
-      .filter(
-        (m): m is typeof m & { role: "user" | "assistant" } =>
-          m.role === "user" || m.role === "assistant",
-      )
-      .slice(0, 6)
-      .reverse()
-      .map((m) => ({ role: m.role, text: m.text }));
+    const [openId, memoryRows] = await Promise.all([
+      args.wantNew ? null : openThreadIdFor(ctx, args.deviceId),
+      ctx.db
+        .query("memories")
+        .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+        .collect(),
+    ]);
+    const history = openId ? await recentTurnsIn(ctx, openId) : [];
+    const memoryFacts = memoryRows
+      .slice()
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((row) => row.text);
+    return { history, memoryFacts };
   },
 });
 
@@ -480,21 +503,6 @@ const rememberSpeechResult = v.object({
   flagReason: v.union(v.string(), v.null()),
   flagSeverity: v.union(flagSeverity, v.null()),
   note: v.union(v.string(), v.null()),
-});
-
-export const listMemoryTexts = internalQuery({
-  args: { deviceId: v.id("devices") },
-  returns: v.array(v.string()),
-  handler: async (ctx, args) => {
-    const rows = await ctx.db
-      .query("memories")
-      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
-      .collect();
-    return rows
-      .slice()
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map((row) => row.text);
-  },
 });
 
 export const applyRememberFromSpeech = internalMutation({

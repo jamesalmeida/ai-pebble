@@ -26,6 +26,8 @@ Convex agent skills for common tasks can be installed by running
 
 **Speed is a top priority.** Do not add Convex or parent-desk work that slows `/v1/utter` stream frames (`META` / `AUDIO` / `REPLY_DELTA`). Parent History, titles, **flag notify (#55)**, memory bookkeeping, and **#89 latency samples** stay after History write or `ctx.scheduler.runAfter` — never await outbound mail/LLM or a latency insert on the audio path. Device first-audio is a separate `POST /v1/latency` after I2S starts, not a header on the open utter POST. A slow pebble will not get used. Details: root `AGENTS.md` **Latency**.
 
+**#103:** `/v1/utter` intake is auth query → `Promise.all([request.arrayBuffer(), deviceInternal.utterContext])` (recap + memories in one query). `speechToSpeech` pipelines `session.update` + append + `commit` + `response.create` on socket open and logs per-stage `marks`. Keep pause/quiet refusal before the body read.
+
 ## Battery life (small cell)
 
 **Battery life is a top priority** (pair with **Latency**). The cell is small; pocket standby that stays warm is already too fast. Do **not** add Convex or parent-desk work that forces the pebble to stay awake — no device heartbeat, long-lived Wi-Fi keep-alive, or chatty poll loop so the desk feels live. The pebble POSTs on hold-to-talk; the desk reads Convex. If a feature needs the puck online while idle, redesign or drop it. Details: root `AGENTS.md` **Battery life**.

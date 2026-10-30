@@ -221,6 +221,12 @@ async function speechToSpeech(args: {
       arguments: string;
     }> = [];
     const eventTypes: string[] = [];
+    // #103 stage marks (ms since `started`) for the S2S log line.
+    const marks: Record<string, number> = {};
+    const mark = (name: string) => {
+      if (marks[name] === undefined) marks[name] = Date.now() - started;
+    };
+    let responseRequested = false;
 
     const timer = setTimeout(() => {
       fail(new Error("voice session timed out"));
@@ -231,6 +237,9 @@ async function speechToSpeech(args: {
       settled = true;
       clearTimeout(timer);
       ws.terminate();
+      console.log(
+        JSON.stringify({ s2sFailMs: Date.now() - started, marks, err: err.message }),
+      );
       reject(err);
     };
 
@@ -242,6 +251,7 @@ async function speechToSpeech(args: {
       console.log(
         JSON.stringify({
           s2sMs: Date.now() - started,
+          marks,
           transcriptLen: transcript.length,
           replyLen: reply.length,
           audioBytes: audioChunks.reduce((n, c) => n + c.length, 0),
@@ -269,6 +279,7 @@ async function speechToSpeech(args: {
       }
       audioChunks.push(Buffer.from(slice));
       streamedPcm += slice.length;
+      mark("firstAudio");
       if (!toolsInFlight) args.stream?.audio(slice);
       if (streamedPcm >= STREAM_PCM_SOFT_CAP_BYTES) succeed();
     };
@@ -287,9 +298,15 @@ async function speechToSpeech(args: {
         });
       }
       send({ type: "input_audio_buffer.commit" });
+      // #103: the socket processes events in order, so ask for the response
+      // now instead of waiting a round trip for `committed`.
+      send({ type: "response.create" });
+      responseRequested = true;
+      mark("turnSent");
     };
 
     ws.on("open", () => {
+      mark("wsOpen");
       send({
         type: "session.update",
         session: {
@@ -318,6 +335,9 @@ async function speechToSpeech(args: {
           },
         },
       });
+      // #103: queue the audio right behind session.update (no wait for
+      // `session.updated`; saves a round trip before the model starts).
+      startTurn();
     });
 
     ws.on("message", (data, isBinary) => {
@@ -339,10 +359,15 @@ async function speechToSpeech(args: {
         case "ping":
           break;
         case "session.updated":
+          mark("sessionUpdated");
           startTurn();
           break;
         case "input_audio_buffer.committed":
-          send({ type: "response.create" });
+          mark("committed");
+          if (!responseRequested) {
+            responseRequested = true;
+            send({ type: "response.create" });
+          }
           break;
         case "conversation.item.input_audio_transcription.completed":
         case "conversation.item.input_audio_transcription.updated": {
@@ -414,6 +439,7 @@ async function speechToSpeech(args: {
           break;
         }
         case "response.created":
+          mark("responseCreated");
           awaitingResponse = true;
           break;
         case "response.done":

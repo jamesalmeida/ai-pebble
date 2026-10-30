@@ -80,30 +80,24 @@ http.route({
       return new Response(QUIET_HOURS_423_BODY, { status: 423 });
     }
 
-    const wav = await request.arrayBuffer();
-    if (wav.byteLength < 100) {
-      return new Response("empty audio", { status: 400 });
-    }
-
     const threadHeader = (request.headers.get("X-Thread") ?? "continue")
       .trim()
       .toLowerCase();
     const wantNew = threadHeader === "new";
-    const openId = wantNew
-      ? null
-      : await ctx.runQuery(internal.deviceInternal.openThreadId, {
-          deviceId: found.device._id,
-        });
-    const history = openId
-      ? await ctx.runQuery(internal.deviceInternal.recentInThread, {
-          threadId: openId,
-        })
-      : [];
+    // #103: read thread recap + memories while the WAV body is still arriving,
+    // in one query instead of three serial round trips.
+    const [wav, context] = await Promise.all([
+      request.arrayBuffer(),
+      ctx.runQuery(internal.deviceInternal.utterContext, {
+        deviceId: found.device._id,
+        wantNew,
+      }),
+    ]);
+    if (wav.byteLength < 100) {
+      return new Response("empty audio", { status: 400 });
+    }
+    const { history, memoryFacts } = context;
     const autoPauseOnFlag = found.settings.autoPauseOnFlag === true;
-    const memoryFacts = await ctx.runQuery(
-      internal.deviceInternal.listMemoryTexts,
-      { deviceId: found.device._id },
-    );
     const clockLine = localClockInstruction(
       found.settings.quietHoursTimeZone,
     );
