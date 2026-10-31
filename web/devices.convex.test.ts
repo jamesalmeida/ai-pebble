@@ -146,3 +146,51 @@ test("other users and anonymous cannot rename", async () => {
     .query(api.devices.list, {});
   expect(still[0]?.name).toBe("Kitchen");
 });
+
+test("owner can delete a pebble; its data is purged and others cannot delete", async () => {
+  vi.useFakeTimers();
+  const t = convexTest(schema, modules);
+  const { ownerId, otherId, deviceId } = await seedOwnerAndOther(t);
+  await t.run(async (ctx) => {
+    await ctx.db.insert("settings", {
+      deviceId,
+      childName: "",
+      systemPrompt: "x",
+      voiceId: "eve",
+      paused: false,
+    });
+    const threadId = await ctx.db.insert("threads", { deviceId, startedAt: 1 });
+    await ctx.db.insert("messages", {
+      deviceId,
+      threadId,
+      role: "user",
+      text: "hi",
+      createdAt: 1,
+    });
+    await ctx.db.insert("memories", {
+      deviceId,
+      text: "likes owls",
+      source: "parent",
+      createdAt: 1,
+    });
+  });
+
+  await expect(
+    t.withIdentity(identity(String(otherId))).mutation(api.devices.remove, { deviceId }),
+  ).rejects.toThrow("Device not found");
+  await expect(t.mutation(api.devices.remove, { deviceId })).rejects.toThrow("Not signed in");
+
+  const asOwner = t.withIdentity(identity(String(ownerId)));
+  await asOwner.mutation(api.devices.remove, { deviceId });
+  expect(await asOwner.query(api.devices.list, {})).toEqual([]);
+
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  const left = await t.run(async (ctx) => ({
+    settings: await ctx.db.query("settings").collect(),
+    threads: await ctx.db.query("threads").collect(),
+    messages: await ctx.db.query("messages").collect(),
+    memories: await ctx.db.query("memories").collect(),
+  }));
+  expect(left).toEqual({ settings: [], threads: [], messages: [], memories: [] });
+  vi.useRealTimers();
+});

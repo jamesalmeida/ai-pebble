@@ -24,7 +24,10 @@ struct AddPebbleView: View {
                     } header: {
                         Text("Device token")
                     } footer: {
-                        Text("Shown once. Provision the pebble over USB with this token (scripts/provision-pebble.py). It can't be recovered later — add the pebble again if it's lost.")
+                        Text("Shown once. Provision the pebble over USB with this token (scripts/provision-pebble.py). It can't be recovered later — add the pebble again if it's lost. Cancel deletes this pebble and its token, even if a device already used it.")
+                    }
+                    if let error {
+                        Section { Text(error).foregroundStyle(.red) }
                     }
                 } else {
                     Section {
@@ -34,19 +37,40 @@ struct AddPebbleView: View {
                     }
                 }
             }
+            // Once a token exists, leaving must be an explicit Done or Cancel.
+            .interactiveDismissDisabled(created != nil)
             .navigationTitle("Add pebble")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(created == nil ? "Cancel" : "Done") { dismiss() }
+                    Button("Cancel") {
+                        if created == nil { dismiss() } else { Task { await undo() } }
+                    }
+                    .disabled(working)
                 }
-                if created == nil {
-                    ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .confirmationAction) {
+                    if created == nil {
                         Button("Add") { Task { await create() } }
                             .disabled(working)
+                    } else {
+                        Button("Done") { dismiss() }
                     }
                 }
             }
+        }
+    }
+
+    /// Cancel after creating: delete the new pebble so the token stops working.
+    private func undo() async {
+        guard let created else { return }
+        working = true
+        defer { working = false }
+        do {
+            try await session.mutate("devices:remove", ["deviceId": created.deviceId])
+            selectedId = ""
+            dismiss()
+        } catch {
+            self.error = "Couldn't cancel. Check your connection and try again."
         }
     }
 

@@ -7,6 +7,7 @@ import SwiftUI
 /// subscribe to the same Convex row, so changes show up live on the other.
 struct SettingsView: View {
     let pebble: Pebble?
+    let pebbles: [Pebble]
     @Environment(AppSession.self) private var session
     @State private var settings: PebbleSettings?
     @State private var engines: [VoiceEngine] = []
@@ -30,6 +31,11 @@ struct SettingsView: View {
                 ProgressView()
             }
             Section {
+                NavigationLink {
+                    PebblesView(pebbles: pebbles)
+                } label: {
+                    Label("Manage pebbles", systemImage: "circle.grid.2x1")
+                }
                 Button("Add pebble", systemImage: "plus.circle") { addingPebble = true }
             }
             GSVBuildSection()
@@ -193,16 +199,16 @@ struct SettingsView: View {
         let args = next.updateArgs(deviceId: pebble.id)
         Task {
             do {
-                try await session.client.mutation("settings:update", with: args)
+                try await session.mutate("settings:update", args)
             } catch {
-                saveError = "Check your connection and try again."
+                saveError = "Couldn't reach the AI Pebble server, so that change wasn't saved. Check your internet connection and try again."
             }
         }
     }
 
     private func rename(_ pebble: Pebble, _ name: String) async {
         do {
-            try await session.client.mutation("devices:rename", with: ["deviceId": pebble.id, "name": name])
+            try await session.mutate("devices:rename", ["deviceId": pebble.id, "name": name])
         } catch {
             saveError = "Couldn't rename the pebble."
         }

@@ -122,7 +122,12 @@ function Desk({ skipPin = false }: { skipPin?: boolean }) {
     urlDevice && devices?.some((d: DeviceRow) => d._id === urlDevice)
       ? (urlDevice as Id<"devices">)
       : null;
-  const deviceId = selected ?? fromUrl ?? devices?.[0]?._id ?? null;
+  // A deleted pebble can still be in `selected` until the list catches up.
+  const selectedLive =
+    selected && devices?.some((d: DeviceRow) => d._id === selected)
+      ? selected
+      : null;
+  const deviceId = selectedLive ?? fromUrl ?? devices?.[0]?._id ?? null;
   const unreadFlags = useQuery(
     api.messages.unreadFlagCount,
     !skipDesk && deviceId ? { deviceId } : "skip",
@@ -187,6 +192,10 @@ function Desk({ skipPin = false }: { skipPin?: boolean }) {
           setShownToken(token);
           writeDeskDeviceParam(id);
         }}
+        onDeleted={() => {
+          setSelected(null);
+          setShownToken(null);
+        }}
       />
 
       {deviceId ? <DevicePanel deviceId={deviceId} /> : null}
@@ -235,14 +244,19 @@ function DevicesSection({
   shownToken,
   onSelect,
   onCreated,
+  onDeleted,
 }: {
   devices: DeviceRow[] | undefined;
   deviceId: Id<"devices"> | null;
   shownToken: string | null;
   onSelect: (id: Id<"devices">) => void;
   onCreated: (id: Id<"devices">, token: string) => void;
+  onDeleted: () => void;
 }) {
   const createDevice = useMutation(api.devices.create);
+  const removeDevice = useMutation(api.devices.remove);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(false);
   const renameDevice = useMutation(api.devices.rename);
   const published = useQuery(api.firmware.publishedVersion);
   const selected = devices?.find((d) => d._id === deviceId);
@@ -296,6 +310,22 @@ function DevicesSection({
       setRenameState("saved");
     } catch {
       setRenameState("error");
+    }
+  }
+
+  /** Delete the selected pebble (also used to cancel a just-created one). */
+  async function deleteSelected(confirmText: string) {
+    if (!selected || deleting) return;
+    if (!window.confirm(confirmText)) return;
+    setDeleting(true);
+    setDeleteError(false);
+    try {
+      await removeDevice({ deviceId: selected._id });
+      onDeleted();
+    } catch {
+      setDeleteError(true);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -420,12 +450,31 @@ function DevicesSection({
         </p>
       ) : null}
       {selected ? (
-        <div className="mt-3">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <FirmwareLine
             onDevice={selected.firmwareVersion}
             latest={published?.version ?? null}
           />
+          {shownToken ? null : (
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() =>
+                void deleteSelected(
+                  `Delete ${selected.name}? Its conversations, memories and settings are deleted, and the device stops working until you add it again.`,
+                )
+              }
+              className="min-h-11 rounded-full border border-red-400/40 px-4 py-2 text-sm text-red-300 disabled:opacity-50"
+            >
+              {deleting ? "Deleting…" : "Delete this pebble"}
+            </button>
+          )}
         </div>
+      ) : null}
+      {deleteError ? (
+        <p className="mt-2 text-sm text-red-400" role="status">
+          Couldn’t delete — try again.
+        </p>
       ) : null}
 
       {adding ? (
@@ -490,6 +539,18 @@ function DevicesSection({
             </li>
           </ol>
           <p className="break-all font-mono text-xs text-amber-100">{shownToken}</p>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={() =>
+              void deleteSelected(
+                "Cancel adding this pebble? It is deleted and this token stops working, even if a device already used it.",
+              )
+            }
+            className="min-h-11 rounded-full border border-zinc-700 px-4 py-2 text-sm text-zinc-300 disabled:opacity-50"
+          >
+            {deleting ? "Canceling…" : "Cancel — don’t add this pebble"}
+          </button>
         </div>
       ) : null}
     </section>

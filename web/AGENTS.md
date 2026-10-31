@@ -70,6 +70,8 @@ On-device **idle auto-sleep** (#60 / fw 26 / presets fw 29) is NVS `idleSec` sec
 
 `devices.rename` is owner-only; trim; empty → `"Pebble"` (same as create). Parent Devices: selected chip + inline rename (pencil / click-to-edit + Save). **Add pebble** expands a blank name form — no always-on input, no “Kitchen pebble” default. One-time token provision copy is unchanged. This is **not** the voice friend's name (`assistantName`).
 
+`devices.remove` (owner-only) deletes the device + settings at once (token stops working) and schedules `devices.purgeDeviceData` to batch-delete History/memories/Wi-Fi/latency/flag-notify rows. Desk: **Delete this pebble** (confirm) and **Cancel — don’t add this pebble** on the one-time token panel. iOS: Settings → Manage pebbles, and Cancel on the Add pebble token sheet.
+
 ## Parent desk / child name
 
 `settings.childName` is authoritative (empty string = no name). Parent Save trims and persists `""`. Speech tools live in Convex (`childName.ts`, `deviceInternal.applyChildNameFromSpeech`); do not put name logic on the ESP32. Successful kid set/clear is a `system` History note. See root `AGENTS.md`. This is **not** the voice friend's name.

@@ -17,6 +17,7 @@
 		350AC01E1612C40570E71044 /* AppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6E178011B8D97475692096 /* AppSession.swift */; };
 		3A25A084F09CB236B2DE62D8 /* AIPebbleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74357BE5DA43EEC0FA44A668 /* AIPebbleApp.swift */; };
 		529B1C67DA4E2D808B1094E1 /* HistoryExportFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8412E4F495FD4CCE39CACC /* HistoryExportFormat.swift */; };
+		67AF267B65D6BA1AC9C272EA /* PebblesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65AD416417C71A94B23A8E16 /* PebblesView.swift */; };
 		7997C21AE1A8204C1850C00E /* ConvexMobile in Frameworks */ = {isa = PBXBuildFile; productRef = 22DD5BEFFEE7C9C64B23AB02 /* ConvexMobile */; };
 		A9E8C37F67BB0933DB258EAC /* ReplayPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B299E6554D7E4F152559B16 /* ReplayPlayer.swift */; };
 		B45234425F14849B36B3A934 /* ThreadView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C3ABDCAE38BFD4DCF9A9A36 /* ThreadView.swift */; };
@@ -44,6 +45,7 @@
 		59A5462D2D90BFA0678AECE9 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		5C3ABDCAE38BFD4DCF9A9A36 /* ThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadView.swift; sourceTree = "<group>"; };
 		5F84BFFE01948E6B440F3E93 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		65AD416417C71A94B23A8E16 /* PebblesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PebblesView.swift; sourceTree = "<group>"; };
 		663B26C75500D21E58DF8963 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		732D7CF71075742D1D3C8D64 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		74357BE5DA43EEC0FA44A668 /* AIPebbleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPebbleApp.swift; sourceTree = "<group>"; };
@@ -96,6 +98,7 @@
 				59A5462D2D90BFA0678AECE9 /* HomeView.swift */,
 				3B5038C6EDECF40DF767EF6D /* LatencyView.swift */,
 				B1BCB2E284E036C7B4BAF3A2 /* MemoriesView.swift */,
+				65AD416417C71A94B23A8E16 /* PebblesView.swift */,
 				FDA18D12AB0A65A02239D896 /* RootView.swift */,
 				732D7CF71075742D1D3C8D64 /* SettingsView.swift */,
 				A56BA5DC5AB749813623804C /* SignInView.swift */,
@@ -260,6 +263,7 @@
 				DD42BF458BE7DFC8E5A059CD /* MemoriesView.swift in Sources */,
 				EA1F77D417743EEB5543CD97 /* Models.swift in Sources */,
 				DADB303B79EA7E3FE47DBA69 /* PebbleAuthProvider.swift in Sources */,
+				67AF267B65D6BA1AC9C272EA /* PebblesView.swift in Sources */,
 				A9E8C37F67BB0933DB258EAC /* ReplayPlayer.swift in Sources */,
 				11F69E5387F81B873FA23160 /* RootView.swift in Sources */,
 				24FBE1AD92898607401CFCB4 /* SettingsView.swift in Sources */,
@@ -281,7 +285,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = AIPebble/Resources/AIPebble.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2026.10.31.1;
+				CURRENT_PROJECT_VERSION = 2026.10.31.2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AIPebble/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -304,7 +308,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = AIPebble/Resources/AIPebble.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2026.10.31.1;
+				CURRENT_PROJECT_VERSION = 2026.10.31.2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AIPebble/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -356,7 +360,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026.10.31.1;
+				CURRENT_PROJECT_VERSION = 2026.10.31.2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = WZRRA4NFBY;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -421,7 +425,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026.10.31.1;
+				CURRENT_PROJECT_VERSION = 2026.10.31.2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = WZRRA4NFBY;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

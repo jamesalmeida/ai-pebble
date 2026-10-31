@@ -59,6 +59,17 @@ final class AppSession {
         }
     }
 
+    /// Mutation with one retry: a save can be dropped while the socket
+    /// reconnects (network blip or session refresh).
+    func mutate(_ name: String, _ args: [String: ConvexEncodable?]) async throws {
+        do {
+            try await client.mutation(name, with: args)
+        } catch {
+            try await Task.sleep(for: .milliseconds(1200))
+            try await client.mutation(name, with: args)
+        }
+    }
+
     /// Live Convex query as an async sequence. Errors (e.g. a pebble that
     /// was just removed) end the stream quietly; views keep their last value.
     func feed<T: Decodable & Sendable>(

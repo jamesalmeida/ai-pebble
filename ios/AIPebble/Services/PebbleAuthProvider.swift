@@ -77,7 +77,10 @@ final class PebbleAuthProvider: AuthProvider, @unchecked Sendable {
         }
         guard let tokens = result.tokens else { throw PebbleAuthError.rejected }
         Keychain.write(tokens.refreshToken, for: Self.refreshAccount)
-        onIdToken(tokens.token)
+        // The client takes the token from the return value. Calling `onIdToken`
+        // here as well re-registers auth and reconnects the socket, which can
+        // drop an in-flight mutation (seen as "Couldn't save" right after a
+        // session refresh).
         return tokens
     }
 
@@ -99,7 +102,8 @@ final class PebbleAuthProvider: AuthProvider, @unchecked Sendable {
             Keychain.write(tokens.refreshToken, for: Self.refreshAccount)
             return tokens
         }
-        onIdToken(tokens.token)
+        // See `login`: no `onIdToken` push; this also runs as the client's
+        // pull-based refresh when the server rejects an expired token.
         return tokens
     }
 
