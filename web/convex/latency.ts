@@ -23,6 +23,17 @@ const LATENCY_PRUNE_BATCH = LATENCY_KEEP + 16;
 
 const sourceValidator = v.union(v.literal("device"), v.literal("server"));
 
+// fw 54: per-stage device timings (ms) on device rows.
+const deviceStagesValidator = v.optional(
+  v.object({
+    tWifiMs: v.optional(v.number()),
+    tTlsMs: v.optional(v.number()),
+    tUploadMs: v.optional(v.number()),
+    tHeadersMs: v.optional(v.number()),
+    tFirstFrameMs: v.optional(v.number()),
+  }),
+);
+
 const latencySampleDoc = v.object({
   _id: v.id("latencySamples"),
   _creationTime: v.number(),
@@ -36,6 +47,7 @@ const latencySampleDoc = v.object({
   firmwareVersion: v.optional(v.number()),
   turnId: v.optional(v.string()),
   voiceEngine: v.optional(v.string()),
+  stages: deviceStagesValidator,
 });
 
 export const listRecent = query({
@@ -80,6 +92,7 @@ export const recordSample = internalMutation({
     firmwareVersion: v.optional(v.number()),
     turnId: v.optional(v.string()),
     voiceEngine: v.optional(v.string()),
+    stages: deviceStagesValidator,
   },
   returns: v.union(v.id("latencySamples"), v.null()),
   handler: async (ctx, args) => {
@@ -108,6 +121,7 @@ export const recordSample = internalMutation({
       ...(args.source === "server" && args.voiceEngine
         ? { voiceEngine: args.voiceEngine.slice(0, 64) }
         : {}),
+      ...(args.source === "device" && args.stages ? { stages: args.stages } : {}),
     });
     const newest = await ctx.db
       .query("latencySamples")

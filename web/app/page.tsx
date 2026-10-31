@@ -29,7 +29,7 @@ import {
   DEFAULT_QUIET_HOURS_START,
   browserTimeZone,
 } from "../convex/quietHours";
-import { pairLatencyTurns } from "../convex/latencyLib";
+import { pairLatencyTurns, type DeviceStages } from "../convex/latencyLib";
 import { resolveVoiceChoice, type VoiceChoice } from "../convex/voiceCatalog";
 import {
   DeskLock,
@@ -1650,6 +1650,11 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
                     </p>
                   </div>
                 </div>
+                {turn.deviceStages ? (
+                  <p className="mt-2 font-mono text-[11px] text-zinc-400">
+                    {formatDeviceStages(turn.deviceStages)}
+                  </p>
+                ) : null}
               </li>
             );
           })}
@@ -1657,6 +1662,21 @@ function LatencySection({ deviceId }: { deviceId: Id<"devices"> }) {
       )}
     </section>
   );
+}
+
+/** fw 54: where the pebble spent the time before first audio. */
+function formatDeviceStages(stages: DeviceStages): string {
+  const parts: Array<[string, number | undefined]> = [
+    ["Wi-Fi", stages.tWifiMs],
+    ["TLS", stages.tTlsMs],
+    ["upload", stages.tUploadMs],
+    ["reply starts", stages.tHeadersMs],
+    ["first audio in", stages.tFirstFrameMs],
+  ];
+  return parts
+    .filter(([, ms]) => ms !== undefined)
+    .map(([label, ms]) => `${label} ${((ms ?? 0) / 1000).toFixed(2)}s`)
+    .join(" · ");
 }
 
 function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {

@@ -8,18 +8,21 @@
 // 0xFF = +32 dB. The library maps its 0–100 argument linearly onto 0–255,
 // so the old direct mapping put 80% at +6 dB and 100% at +32 dB of digital
 // gain — voice replies peak around −3…−5 dBFS, so anything above ~75 clipped
-// (harsh / crackly at 100%). New mapping: 100% = 0 dB (loudest clean level),
-// audio-taper curve below it (dB = 40·log10(v/100), floor −50 dB), 0 = mute.
+// (harsh / crackly at 100%). fw 53 capped 100% at 0 dB, which James found
+// too quiet ("old 80% was louder and good"). fw 54: 100% = +6 dB — exactly the
+// old 80% level he liked — with an audio taper below it
+// (dB = 6 + 40·log10(v/100), floor −50 dB), 0 = mute. Never above +6 dB.
 namespace pebble_volume {
 
 static constexpr int kRegZeroDb = 191;   // 0xBF
+static constexpr float kTopDb = 6.0f;    // 100% (= old 80%, reg 203)
 static constexpr float kFloorDb = -50.0f;
 
 // dB of digital gain for a user volume (0 → -inf, reported as kFloorDb - 1).
 inline float userVolumeDb(uint8_t vol) {
   if (vol == 0) return kFloorDb - 1.0f;
   if (vol > 100) vol = 100;
-  float db = 40.0f * log10f((float)vol / 100.0f);
+  float db = kTopDb + 40.0f * log10f((float)vol / 100.0f);
   return db < kFloorDb ? kFloorDb : db;
 }
 
@@ -28,7 +31,7 @@ inline int codecVolumeArg(uint8_t vol) {
   if (vol == 0) return 0;
   const float reg = kRegZeroDb + 2.0f * userVolumeDb(vol);
   int arg = (int)lroundf((reg + 1.0f) * 100.0f / 256.0f);
-  const int maxArg = (kRegZeroDb + 1) * 100 / 256;  // 75 → reg 191 (0 dB)
+  const int maxArg = 80;  // es8311 reg = 80*256/100-1 = 203 (+6 dB)
   if (arg > maxArg) arg = maxArg;
   if (arg < 1) arg = 1;
   return arg;

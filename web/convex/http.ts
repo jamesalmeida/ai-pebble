@@ -521,6 +521,7 @@ http.route({
         tFirstAudioMs: merged.tFirstAudioMs,
         ...(firmwareVersion !== undefined ? { firmwareVersion } : {}),
         ...(merged.turnId !== undefined ? { turnId: merged.turnId } : {}),
+        ...(merged.stages ? { stages: merged.stages } : {}),
       });
     }
     return new Response(null, { status: 204 });

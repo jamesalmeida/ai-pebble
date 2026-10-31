@@ -2925,6 +2925,19 @@ static bool hmacKeyOk() {
 // X-Pebble-Firmware. 204 = stored or toggle-off no-op; 401 = bad
 // token. Never on the stream / first-I2S / karaoke path. No retry
 // / poll / heartbeat. Skip if Wi-Fi is already down.
+// fw 54: per-stage timings of the last turn (ms; -1 = not reached), sent
+// with the existing latency report after playback — never on the utter path.
+struct TurnStages { int wifi = -1, tls = -1, upload = -1, headers = -1, firstFrame = -1; };
+static TurnStages gTurnStages, gLatencyPendingStages;
+
+static void appendStage(String &body, const char *key, int ms) {
+  if (ms < 0) return;
+  body += ",\"";
+  body += key;
+  body += "\":";
+  body += String(ms);
+}
+
 static void postLatencySample(uint32_t tFirstAudioMs) {
   if (!looksReal(gToken) || !looksReal(gSite)) return;
   if (WiFi.status() != WL_CONNECTED) {
@@ -2956,6 +2969,11 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
     body += gLatencyPendingTid;
     body += "\"";
   }
+  appendStage(body, "tWifiMs", gLatencyPendingStages.wifi);
+  appendStage(body, "tTlsMs", gLatencyPendingStages.tls);
+  appendStage(body, "tUploadMs", gLatencyPendingStages.upload);
+  appendStage(body, "tHeadersMs", gLatencyPendingStages.headers);
+  appendStage(body, "tFirstFrameMs", gLatencyPendingStages.firstFrame);
   body += "}";
   const int code = http.POST(body);
   http.end();
@@ -2967,6 +2985,7 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
 static void queueLatencyReport() {
   if (!gRttThisUtter || !gRttHaveMs) return;
   gLatencyPendingMs = gRttLastMs;
+  gLatencyPendingStages = gTurnStages;
   memcpy(gLatencyPendingTid, gRttTid, sizeof(gLatencyPendingTid));
   gLatencyPending = true;
 }
@@ -4410,7 +4429,10 @@ static UtterStatus readUtterStream(UtterBody *b) {
       }
     } else if (type == kFrmAudio && take) {
       const uint32_t now = millis();
-      if (!receivedPcm) firstFrameMs = now - s.started;
+      if (!receivedPcm) {
+        firstFrameMs = now - s.started;
+        gTurnStages.firstFrame = (int)firstFrameMs;
+      }
       else if (now - lastFrameAt > maxFrameGapMs) maxFrameGapMs = now - lastFrameAt;
       lastFrameAt = now;
       receivedPcm += take;
@@ -4507,6 +4529,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   gRttThisUtter = false;
   gRttHaveMs = false;
   gRttTid[0] = 0;
+  gTurnStages = TurnStages();
   if (gCancelUtter) {
     utterTeardown();
     return UtterStatus::Canceled;
@@ -4696,6 +4719,10 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   // never before. pollLatencyReport fires from loop so karaoke /
   // last-reply paint are not behind this TLS. rtt off / absent /
   // mute / cancel / no I2S → no POST.
+  gTurnStages.wifi = timing.wifi;
+  gTurnStages.tls = timing.tls1 < 0 ? -1 : timing.tls1 + (timing.tls2 > 0 ? timing.tls2 : 0);
+  gTurnStages.upload = timing.upload;
+  gTurnStages.headers = timing.headers;
   if (!gCancelUtter) queueLatencyReport();
   timing.stage = gCancelUtter ? "canceled" : (st == UtterStatus::Ok ? "ok" : "body-error");
   if (gCancelUtter && st != UtterStatus::Ok) return UtterStatus::Canceled;

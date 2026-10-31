@@ -150,6 +150,16 @@ export default defineSchema({
     turnId: v.optional(v.string()),
     // #106 server rows: "provider/model" that answered this turn.
     voiceEngine: v.optional(v.string()),
+    // fw 54 device rows: per-stage timings (ms) for this turn.
+    stages: v.optional(
+      v.object({
+        tWifiMs: v.optional(v.number()),
+        tTlsMs: v.optional(v.number()),
+        tUploadMs: v.optional(v.number()),
+        tHeadersMs: v.optional(v.number()),
+        tFirstFrameMs: v.optional(v.number()),
+      }),
+    ),
   }).index("by_device", ["deviceId"]),
 
   // #66 optional parent-desk PIN. Per signed-in user, not per device.

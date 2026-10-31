@@ -34,11 +34,35 @@ export type DeviceLatencyReport = {
   turnId?: string;
 };
 
+/**
+ * fw 54: per-stage device timings for one turn (ms), sent in the
+ * existing POST /v1/latency body after playback. -1 / absent = not reached.
+ */
+export const DEVICE_STAGE_KEYS = [
+  "tWifiMs",
+  "tTlsMs",
+  "tUploadMs",
+  "tHeadersMs",
+  "tFirstFrameMs",
+] as const;
+export type DeviceStageKey = (typeof DEVICE_STAGE_KEYS)[number];
+export type DeviceStages = Partial<Record<DeviceStageKey, number>>;
+
 export type DeviceLatencyBody = {
   tFirstAudioMs?: number;
   firmwareVersion?: number;
   turnId?: string;
+  stages?: DeviceStages;
 };
+
+export function parseDeviceStages(obj: Record<string, unknown>): DeviceStages | undefined {
+  const stages: DeviceStages = {};
+  for (const key of DEVICE_STAGE_KEYS) {
+    const v = clampLatencyMs(asMaybeNumber(obj[key]));
+    if (v !== undefined) stages[key] = v;
+  }
+  return Object.keys(stages).length ? stages : undefined;
+}
 
 export function clampLatencyMs(
   n: number | null | undefined,
@@ -135,6 +159,8 @@ export function parseDeviceLatencyBody(raw: unknown): DeviceLatencyBody {
   if (tFirstAudioMs !== undefined) out.tFirstAudioMs = tFirstAudioMs;
   if (firmwareVersion !== undefined) out.firmwareVersion = firmwareVersion;
   if (turnId !== undefined) out.turnId = turnId;
+  const stages = parseDeviceStages(obj);
+  if (stages) out.stages = stages;
   return out;
 }
 
@@ -153,6 +179,7 @@ export function mergeDeviceLatencyReport(
   if (tFirstAudioMs !== undefined) out.tFirstAudioMs = tFirstAudioMs;
   if (turnId !== undefined) out.turnId = turnId;
   if (firmwareVersion !== undefined) out.firmwareVersion = firmwareVersion;
+  if (body.stages) out.stages = body.stages;
   return out;
 }
 
@@ -170,6 +197,7 @@ export type LatencyTurnInput = {
   firmwareVersion?: number;
   turnId?: string;
   voiceEngine?: string;
+  stages?: DeviceStages;
 };
 
 export type LatencyTurn = {
@@ -181,6 +209,7 @@ export type LatencyTurn = {
   deviceMs?: number;
   serverMetaMs?: number;
   voiceEngine?: string;
+  deviceStages?: DeviceStages;
   complete: boolean;
 };
 
@@ -203,6 +232,7 @@ function latencyTurnFromParts(
   if (device?.tFirstAudioMs !== undefined) turn.deviceMs = device.tFirstAudioMs;
   if (server?.tMetaMs !== undefined) turn.serverMetaMs = server.tMetaMs;
   if (server?.voiceEngine) turn.voiceEngine = server.voiceEngine;
+  if (device?.stages) turn.deviceStages = device.stages;
   return turn;
 }
 

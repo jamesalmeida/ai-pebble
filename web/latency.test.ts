@@ -219,3 +219,25 @@ test("pairLatencyTurns uses time proximity only when turnId is missing", () => {
   assert.equal(far.length, 2);
   assert.equal(far.every((row) => row.complete === false), true);
 });
+
+test("fw 54 stage timings parse from the latency body and pass through merge", async () => {
+  const { parseDeviceLatencyBody, mergeDeviceLatencyReport } = await import("./convex/latencyLib.ts");
+  const body = parseDeviceLatencyBody({
+    tFirstAudioMs: 9831,
+    tWifiMs: 0,
+    tTlsMs: 812,
+    tUploadMs: 6400,
+    tHeadersMs: 410,
+    tFirstFrameMs: 1300,
+    tBogusMs: 5,
+  });
+  assert.deepEqual(body.stages, {
+    tWifiMs: 0,
+    tTlsMs: 812,
+    tUploadMs: 6400,
+    tHeadersMs: 410,
+    tFirstFrameMs: 1300,
+  });
+  assert.deepEqual(mergeDeviceLatencyReport({}, body).stages, body.stages);
+  assert.equal(parseDeviceLatencyBody({ tFirstAudioMs: 5, tUploadMs: -1 }).stages, undefined);
+});
