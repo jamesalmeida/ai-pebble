@@ -4,7 +4,7 @@ Scripted path, same as Konteks / Memex / Sidney / Relay. Run from `ios/`.
 
 ## One-time setup
 
-1. **App ID**: `com.gsv.aipebble` (team `WZRRA4NFBY`). Automatic signing with the ASC API key registers it on the first archive; or add it at developer.apple.com → Identifiers. No extra capabilities yet (push comes in phase 2).
+1. **App ID**: `com.gsv.aipebble` (team `WZRRA4NFBY`), registered 2026-10-30 via the ASC API as "AI Pebble" (bundle id resource `MFD58KWBDT`). The `--archive-only` rehearsal did **not** register it, so it was missing from the New App dropdown. No extra capabilities yet (push comes in phase 2).
 2. **App Store Connect app** (must be done in the ASC website): Apps → + → New App → iOS, name **AI Pebble**, bundle id `com.gsv.aipebble`, SKU `aipebble-ios`, primary language English (U.S.).
 3. Copy the numeric **Apple ID** (App Information) into `APPLE_APP_ID` in `scripts/archive-testflight.sh` and below, so each upload prints the TestFlight link.
 4. **API key**: `ios/.env.local` with `AIPEBBLE_ASC_KEY_ID` / `AIPEBBLE_ASC_ISSUER_ID` (Admin team key, `.p8` in `~/.appstoreconnect/private_keys/`). If absent, the script falls back to the Konteks key in `../../konteks-ios/.env.local` on this Mac.
