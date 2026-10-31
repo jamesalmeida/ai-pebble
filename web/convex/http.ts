@@ -74,11 +74,19 @@ http.route({
     // Pause and quiet hours refuse before reading WAV / STT / TTS.
     // Arithmetic only — no extra query. Allowed turns are unchanged.
     const refuse = utterRefuseReason(found.settings, Date.now());
+    // fw 53 reads X-Pebble-Refused to show "paused" / "quiet time"
+    // instead of a red net? face. Body text unchanged for older firmware.
     if (refuse === "paused") {
-      return new Response("device paused", { status: 423 });
+      return new Response("device paused", {
+        status: 423,
+        headers: { "X-Pebble-Refused": "paused" },
+      });
     }
     if (refuse === "quiet") {
-      return new Response(QUIET_HOURS_423_BODY, { status: 423 });
+      return new Response(QUIET_HOURS_423_BODY, {
+        status: 423,
+        headers: { "X-Pebble-Refused": "quiet" },
+      });
     }
 
     const threadHeader = (request.headers.get("X-Thread") ?? "continue")

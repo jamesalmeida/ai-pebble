@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "volume_curve.h"
 #include <atomic>
 #include <memory>
 #include <new>
@@ -1788,7 +1789,8 @@ static uint16_t clampIdleSec(uint32_t n) { return snapIdleSec(n); }
 // META desk sync (#58) may call once before first AUDIO.
 static void applyVol() {
   if (!gEs) return;
-  es8311_voice_volume_set(gEs, (int)gVol, nullptr);
+  // fw 53: 100% = 0 dB (no digital boost); old linear map clipped above ~75.
+  es8311_voice_volume_set(gEs, pebble_volume::codecVolumeArg(gVol), nullptr);
 }
 
 static void setBrt(int n) {
@@ -3634,7 +3636,7 @@ bool initAudio() {
 // sets gCancelUtter — no gfx, no TLS. HTTP/I2S stay on loop (core 1).
 // Never WiFiClientSecure::stop() / HTTPClient from this task: that races
 // mbedtls on the loop task and panics (looks like a reboot to startup).
-enum class UtterStatus : uint8_t { Ok, Fail, Canceled, StreamError, TooLong };
+enum class UtterStatus : uint8_t { Ok, Fail, Canceled, StreamError, TooLong, Paused, QuietHours };
 
 static UtterTls gUtterTls;
 static std::atomic<bool> gCancelUtter{false};
@@ -4191,12 +4193,18 @@ static bool presentTalkingPatch(pebble_talking::Patch &patch,uint32_t id) {
   return !gTalkingDisabled;
 }
 
+// fw 53: live replies were choppy on fw 52 (first install of fw 47's
+// full Talking motion; tile transfers never audio-validated on hardware).
+// Same as fw 36/39 (user-confirmed smooth): keep the frame frozen while the
+// reply plays. Flip to true only after a hardware A/B shows clean audio.
+static constexpr bool kLiveTalkingMotion = false;
+
 static uint32_t drawTalkingFrame() {
   const auto snap=talkingSnapshot();
   if(!snap.id) return 20;
   if(snap.id!=gTalkingSeenId) {
     gTalkingSeenId=snap.id; gTalkingCaptionRow=0; gTalkingInitialized=false;
-    gTalkingDisabled=!gPresentedOrb || gPresentedMotion.scale<0.999f;
+    gTalkingDisabled=!kLiveTalkingMotion || !gPresentedOrb || gPresentedMotion.scale<0.999f;
     gTalkingFrames=0; gTalkingMaxUs=0;
     gOrbMotion=gPresentedMotion;
     gOrbMotion.request(pebble_motion::State::Talking);
@@ -4626,6 +4634,14 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     if (gCancelUtter) return UtterStatus::Canceled;
     // Convex v.bytes() / oversized wrap — do not look like a generic net fail.
     if (code == 413 || code == 502) return UtterStatus::TooLong;
+    // fw 53: parent pause / quiet hours — not a network failure. Convex sends
+    // X-Pebble-Refused: paused|quiet on 423 (older servers: treat as paused).
+    if (code == 423) {
+      String lower = hdrs;
+      lower.toLowerCase();
+      return lower.indexOf("x-pebble-refused: quiet") >= 0 ? UtterStatus::QuietHours
+                                                           : UtterStatus::Paused;
+    }
     return UtterStatus::Fail;
   }
 
@@ -4916,6 +4932,18 @@ void loop() {
     return;
   }
   stopOrb();
+  if (utter == UtterStatus::Paused || utter == UtterStatus::QuietHours) {
+    // fw 53: calm navy face, not the red net? error — a parent paused it.
+    show(Face::Idle, utter == UtterStatus::Paused ? "paused" : "quiet time");
+    delay(1600);
+    discardPwrEvents();
+    if (gLastReply.length()) {
+      showLastReply();
+    } else {
+      goIdle();
+    }
+    return;
+  }
   if (utter != UtterStatus::Ok) {
     // StreamError: S2S died after AUDIO (or fallback died). Partial karaoke
     // is not gLastReply — show a brief face, then the previous last reply.
