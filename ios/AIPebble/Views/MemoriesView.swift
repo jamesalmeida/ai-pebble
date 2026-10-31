@@ -52,7 +52,7 @@ struct MemoriesView: View {
         .navigationTitle("Memories")
         .confirmationDialog("Clear every memory for \(pebble.name)?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear all", role: .destructive) {
-                Task { try? await session.client.mutation("memories:clear", with: ["deviceId": pebble.id]) }
+                Task { try? await session.mutate("memories:clear", ["deviceId": pebble.id]) }
             }
         }
         .task(id: pebble.id) {
@@ -84,8 +84,8 @@ struct MemoriesView: View {
 
     private func remove(_ memory: MemoryList.Memory) {
         Task {
-            try? await session.client.mutation(
-                "memories:remove", with: ["deviceId": pebble.id, "memoryId": memory.id]
+            try? await session.mutate(
+                "memories:remove", ["deviceId": pebble.id, "memoryId": memory.id]
             )
         }
     }

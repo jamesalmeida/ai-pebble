@@ -181,3 +181,8 @@ struct HistoryExport: Decodable {
     let threads: [HistoryThread]
     let earlier: [HistoryMessage]
 }
+
+/// Accepts any Convex return value (object, null, number…) and discards it.
+struct AnyConvexValue: Decodable {
+    init(from decoder: Decoder) throws {}
+}

@@ -40,8 +40,8 @@ struct FavoritesView: View {
                     .swipeActions {
                         Button("Unstar", role: .destructive) {
                             Task {
-                                try? await session.client.mutation(
-                                    "favorites:setFavorite", with: ["messageId": fav.id, "favorited": false]
+                                try? await session.mutate(
+                                    "favorites:setFavorite", ["messageId": fav.id, "favorited": false]
                                 )
                             }
                         }

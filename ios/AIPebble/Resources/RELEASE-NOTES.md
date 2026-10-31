@@ -2,7 +2,8 @@
 
 ## 1.0 (2026.10.31.2)
 
-- Fixed settings sometimes not saving right after the app renewed its sign-in; saves now retry once automatically.
+- Fixed “Couldn't save” on every settings change: changes were saving on the server, but the app misread the server's reply. Starring replies, renaming and memory changes had the same problem.
+- Saves retry once if the connection blips.
 - Settings → Manage pebbles: delete a pebble (swipe left).
 - Add pebble: Cancel after the token appears deletes the new pebble and its token.
 

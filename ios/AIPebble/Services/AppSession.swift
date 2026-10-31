@@ -59,14 +59,21 @@ final class AppSession {
         }
     }
 
-    /// Mutation with one retry: a save can be dropped while the socket
-    /// reconnects (network blip or session refresh).
+    /// Run a mutation and ignore its return value.
+    ///
+    /// Never use ConvexMobile's non-generic `mutation(_:with:)`: it decodes
+    /// the result as `String?`, so any mutation that returns an object (e.g.
+    /// `settings:update`) throws *after the server already saved it*.
+    ///
+    /// Retries once only for transport failures (`InternalError`, e.g. the
+    /// socket reconnecting). Server errors and decode problems are not retried,
+    /// so a save that went through is never applied twice.
     func mutate(_ name: String, _ args: [String: ConvexEncodable?]) async throws {
         do {
-            try await client.mutation(name, with: args)
-        } catch {
+            let _: AnyConvexValue = try await client.mutation(name, with: args)
+        } catch ClientError.InternalError {
             try await Task.sleep(for: .milliseconds(1200))
-            try await client.mutation(name, with: args)
+            let _: AnyConvexValue = try await client.mutation(name, with: args)
         }
     }
 

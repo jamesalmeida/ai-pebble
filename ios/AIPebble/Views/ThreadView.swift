@@ -59,9 +59,9 @@ struct MessageBubble: View {
                         let starred = message.favorited == true
                         Button {
                             Task {
-                                try? await session.client.mutation(
+                                try? await session.mutate(
                                     "favorites:setFavorite",
-                                    with: ["messageId": message.id, "favorited": !starred]
+                                    ["messageId": message.id, "favorited": !starred]
                                 )
                             }
                         } label: {

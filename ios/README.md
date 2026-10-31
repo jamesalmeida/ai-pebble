@@ -4,6 +4,7 @@ Native iOS companion for the pebble (#111): parent portal now, kid mode later. S
 
 - Bundle id `com.gsv.aipebble`, team `WZRRA4NFBY`, iOS 26+, iPhone + iPad.
 - XcodeGen: edit `project.yml`, then `xcodegen generate` (the generated `AIPebble.xcodeproj` is committed so Xcode opens it directly).
+- Mutations: always `session.mutate(...)` (or the generic `client.mutation` with a typed result). ConvexMobile's non-generic `mutation(_:with:)` decodes the result as `String?` and throws on object results even though the server saved.
 - Convex encoding gotchas: send numbers as `Double` (Swift integers encode as Convex int64, which `v.number` rejects) and omit nil optionals (`null` fails `v.optional`). Voice models/voices come from `settings:voiceEngines`, not a Swift copy.
 - Packages: `ConvexMobile` (convex-swift 0.8.1), `GSVAbout` (gsv-ios-kit 0.2.26).
 - Build number `YYYY.MM.DD.N` in `project.yml` (both the global and target `CURRENT_PROJECT_VERSION`); bump `.N` per upload.
