@@ -50,6 +50,10 @@ Hold **BOOT** to talk, release to send, hear Grok answer. The last reply stays o
 
 Stock ESP-Brookesia is replaced. Restore from `factory-firmware/`.
 
+## AI Pebble iOS app
+
+The native iOS companion (#111) lives in `ios/`: sign in with the same parent account as the web desk, pick a pebble, read History with unread flags and mark them seen, see build info, and sign out. Phase 1 is on TestFlight as **1.0 (2026.10.30.1)** (App Store Connect Apple ID 6829080121). APNs flag push (replacing email for #55), parent settings parity, kid mode and streamed upload follow. Setup and the per-release steps are in `ios/docs/TESTFLIGHT-RELEASE.md`; the app's own notes are in `ios/README.md`. User-facing copy says **AI Pebble**; the repository keeps its `grok-pebble` name.
+
 Hardware, USB-JTAG flash, and toolchain quirks: **`AGENTS.md`**. Update that file in the **same change** as firmware or app work (and this README if a human needs it). Do that before compacting a long session.
 
 **Latency** and **battery life** are both top priorities (small cell). A slow pebble will not get used; a dead one will not either. Short-PWR standby must not leave the glass or Wi-Fi hot. Parent desk / Convex must not invent chatty device polling that keeps the puck awake. Details: `AGENTS.md` **Latency** and **Battery life**.
@@ -75,7 +79,7 @@ Captures must use new paths outside the repository. Traces contain timing and by
 | Pebble | Arduino / PlatformIO on ESP32-S3 | Waveshare’s 1.75C examples, PSRAM WAV buffer |
 | Parent web | Next.js on **Vercel** (GSV team) | Git-linked `web/` root. Pebble still talks to Convex, not Vercel. |
 | Database + API | **Convex** | Devices, settings, transcripts, parent accounts. Pebble POSTs WAV here. |
-| Voice | xAI Grok Voice (`grok-voice-latest`) | Speech-to-speech over WebSocket from Convex. Fallback: STT → chat → TTS. |
+| Voice | xAI Grok Voice (`grok-voice-latest`) by default; the parent desk can pick another engine, including OpenAI Realtime, when that provider's key is set | Speech-to-speech over WebSocket from Convex. Fallback: STT → chat → TTS. |
 
 The xAI key lives in **Convex env** (`XAI_API_KEY` on the **dev** deployment), never on the toy and never in the Next.js bundle.
 
