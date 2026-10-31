@@ -10,7 +10,7 @@ Scripted path, same as Konteks / Memex / Sidney / Relay. Run from `ios/`.
 4. **API key**: `ios/.env.local` with `AIPEBBLE_ASC_KEY_ID` / `AIPEBBLE_ASC_ISSUER_ID` (Admin team key, `.p8` in `~/.appstoreconnect/private_keys/`). If absent, the script falls back to the Konteks key in `../../konteks-ios/.env.local` on this Mac.
 5. TestFlight → Internal Testing: add yourself to a group so builds show up on your phone.
 
-Apple ID: _not created yet_ → TestFlight link `https://testflight.apple.com/v1/app/<APPLE_APP_ID>`.
+Apple ID: **6829080121** (App Store Connect record created 2026-10-30; the store name "AI Pebble" was taken, so the ASC name differs, while the home-screen name stays AI Pebble) → TestFlight link https://testflight.apple.com/v1/app/6829080121
 
 ## Each release
 

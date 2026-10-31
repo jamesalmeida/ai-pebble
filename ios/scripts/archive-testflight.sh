@@ -31,7 +31,7 @@ ARCHIVE="$BUILD_DIR/AIPebble.xcarchive"
 DIRTY_PATHS=(AIPebble AIPebble.xcodeproj project.yml scripts)
 ENV_KEY=AIPEBBLE_ASC_KEY_ID
 ENV_ISSUER=AIPEBBLE_ASC_ISSUER_ID
-APPLE_APP_ID=""   # numeric Apple ID from App Store Connect → App Information
+APPLE_APP_ID="6829080121"   # App Store Connect → App Information
 
 if [[ "${ALLOW_DIRTY_DEPLOY:-}" != "1" ]]; then
   dirty="$(git status --porcelain -- "${DIRTY_PATHS[@]}" 2>/dev/null || true)"
