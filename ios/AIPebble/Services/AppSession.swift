@@ -59,6 +59,33 @@ final class AppSession {
         }
     }
 
+    /// Live Convex query as an async sequence. Errors (e.g. a pebble that
+    /// was just removed) end the stream quietly; views keep their last value.
+    func feed<T: Decodable & Sendable>(
+        _ name: String,
+        _ args: [String: ConvexEncodable?]? = nil,
+        as type: T.Type
+    ) -> AsyncStream<T> {
+        let publisher = client.subscribe(to: name, with: args, yielding: type)
+        return AsyncStream { continuation in
+            let cancellable = publisher.sink(
+                receiveCompletion: { _ in continuation.finish() },
+                receiveValue: { continuation.yield($0) }
+            )
+            continuation.onTermination = { _ in cancellable.cancel() }
+        }
+    }
+
+    /// First value of a query (for one-off reads such as export).
+    func once<T: Decodable & Sendable>(
+        _ name: String,
+        _ args: [String: ConvexEncodable?]? = nil,
+        as type: T.Type
+    ) async -> T? {
+        for await value in feed(name, args, as: type) { return value }
+        return nil
+    }
+
     func signOut() async {
         await client.logout()
         phase = .signedOut

@@ -1,25 +1,33 @@
 import SwiftUI
 
-/// One conversation: kid turns on the right, the friend's replies on the left.
+/// One conversation, read from the live History bundle so stars and flags
+/// update in place. Kid on the right, the friend on the left.
 struct ThreadView: View {
-    let thread: HistoryThread
+    let threadId: String
+    let bundle: HistoryBundle?
+
+    private var thread: HistoryThread? {
+        bundle?.threads.first { $0.id == threadId }
+    }
 
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 10) {
-                ForEach(thread.messages) { message in
-                    MessageBubble(message: message)
+                ForEach(thread?.messages ?? []) { message in
+                    MessageBubble(message: message, canStar: true)
                 }
             }
             .padding()
         }
-        .navigationTitle(thread.title ?? "Conversation")
+        .navigationTitle(thread?.title ?? "Conversation")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-private struct MessageBubble: View {
+struct MessageBubble: View {
     let message: HistoryMessage
+    var canStar = false
+    @Environment(AppSession.self) private var session
 
     var body: some View {
         switch message.role {
@@ -30,7 +38,7 @@ private struct MessageBubble: View {
                 .frame(maxWidth: .infinity)
         default:
             let isKid = message.role == "user"
-            HStack {
+            HStack(alignment: .top) {
                 if isKid { Spacer(minLength: 40) }
                 VStack(alignment: isKid ? .trailing : .leading, spacing: 4) {
                     Text(message.text)
@@ -46,7 +54,25 @@ private struct MessageBubble: View {
                             .foregroundStyle(.pink)
                     }
                 }
-                if !isKid { Spacer(minLength: 40) }
+                if !isKid {
+                    if canStar {
+                        let starred = message.favorited == true
+                        Button {
+                            Task {
+                                try? await session.client.mutation(
+                                    "favorites:setFavorite",
+                                    with: ["messageId": message.id, "favorited": !starred]
+                                )
+                            }
+                        } label: {
+                            Image(systemName: starred ? "star.fill" : "star")
+                                .foregroundStyle(starred ? .yellow : .secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(starred ? "Unstar" : "Star")
+                    }
+                    Spacer(minLength: 40)
+                }
             }
         }
     }

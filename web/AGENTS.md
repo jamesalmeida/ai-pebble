@@ -32,6 +32,8 @@ Convex agent skills for common tasks can be installed by running
 
 `settings.voiceProvider` (`xai` | `openai`, unset = xAI) + `settings.voiceModel` + existing `voiceId`, clamped by `convex/voiceCatalog.ts` on every save. The provider choice rides the settings row already loaded for `/v1/utter` — no extra query. `speechToSpeech` / `realtimeTarget` in `xai.ts` builds the per-provider Realtime session; OpenAI is 24 kHz PCM only, so `pcmResample.ts` converts on the server and the puck stays 16 kHz. Keys are Convex env only (`XAI_API_KEY`, `OPENAI_API_KEY`); `settings.availableVoiceProviders` hides providers without a key. Fallback STT→chat→TTS and favorites replay stay on xAI (`xaiVoiceFor`). Server latency rows carry `voiceEngine`.
 
+`settings.voiceEngines` (owner-auth query) returns the same catalog filtered by configured keys for the iOS app (#111); keep it in step with `voiceCatalog.ts` by deriving from it, never a second list.
+
 ## Battery life (small cell)
 
 **Battery life is a top priority** (pair with **Latency**). The cell is small; pocket standby that stays warm is already too fast. Do **not** add Convex or parent-desk work that forces the pebble to stay awake — no device heartbeat, long-lived Wi-Fi keep-alive, or chatty poll loop so the desk feels live. The pebble POSTs on hold-to-talk; the desk reads Convex. If a feature needs the puck online while idle, redesign or drop it. Details: root `AGENTS.md` **Battery life**.

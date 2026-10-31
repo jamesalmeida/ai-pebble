@@ -33,7 +33,7 @@ struct HomeView: View {
             }
             Tab("Settings", systemImage: "gearshape") {
                 NavigationStack {
-                    AccountView(pebble: selected)
+                    SettingsView(pebble: selected)
                         .toolbar { pebbleMenu }
                 }
             }

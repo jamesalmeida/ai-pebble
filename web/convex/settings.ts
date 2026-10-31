@@ -159,3 +159,41 @@ export const availableVoiceProviders = query({
     );
   },
 });
+
+const voiceOption = v.object({ id: v.string(), label: v.string() });
+
+/**
+ * #106 / #111: the voice catalog for native clients, limited to providers
+ * whose key is set (same rule as `availableVoiceProviders`). The web desk
+ * imports `voiceCatalog.ts` directly; iOS reads this so it never keeps its
+ * own copy of the model / voice lists.
+ */
+export const voiceEngines = query({
+  args: {},
+  returns: v.array(
+    v.object({
+      id: v.string(),
+      label: v.string(),
+      models: v.array(
+        v.object({ id: v.string(), label: v.string(), note: v.string() }),
+      ),
+      defaultModel: v.string(),
+      voices: v.array(voiceOption),
+      defaultVoice: v.string(),
+    }),
+  ),
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    return VOICE_PROVIDERS.filter((p) => Boolean(process.env[p.envKey])).map(
+      (p) => ({
+        id: p.id,
+        label: p.label,
+        models: p.models,
+        defaultModel: p.defaultModel,
+        voices: p.voices,
+        defaultVoice: p.defaultVoice,
+      }),
+    );
+  },
+});
