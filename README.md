@@ -1,5 +1,7 @@
 # grok-pebble
 
+**Firmware 55 — fewer `net?` dead ends:** if a question can't reach the server (Wi-Fi or secure connection failed), the pebble rejoins Wi-Fi and tries once more by itself. If it still fails, the red screen shows **tap to try again**; tapping resends the same question (no need to ask again), and pressing BOOT starts a new one. While charging asleep, the battery % now updates every minute instead of jumping after wake. Reply text uses plain punctuation, so "I'm" no longer shows junk characters.
+
 **Firmware 54 — volume + speed diagnostics:** 100% volume is back to the old 80% loudness (+6 dB), still well below the old 100% (+32 dB) that distorted. With **Admin: response timer** on, each reply now reports where the pebble spent its time (Wi-Fi, secure connection, upload, waiting for the reply, first audio) in the Latency log.
 
 **Firmware 53 — clean volume, pause screen, smoother speech:** 100% volume is now the loudest *clean* level (older firmware added up to +32 dB of digital boost and clipped above ~75%); low settings are louder than before. A paused pebble or quiet hours shows **paused** / **quiet time** instead of red `net?`. The screen stays still while a reply plays (the moving talking animation is off for now to keep audio smooth). Install: **BOOT+PWR → Device → Firmware → Check for updates → Yes**.
