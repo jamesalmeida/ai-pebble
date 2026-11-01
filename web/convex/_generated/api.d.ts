@@ -25,6 +25,7 @@ import type * as flagNotifyLib from "../flagNotifyLib.js";
 import type * as historyExport from "../historyExport.js";
 import type * as historyFilter from "../historyFilter.js";
 import type * as http from "../http.js";
+import type * as imaAdpcm from "../imaAdpcm.js";
 import type * as latency from "../latency.js";
 import type * as latencyLib from "../latencyLib.js";
 import type * as lib from "../lib.js";
@@ -67,6 +68,7 @@ declare const fullApi: ApiFromModules<{
   historyExport: typeof historyExport;
   historyFilter: typeof historyFilter;
   http: typeof http;
+  imaAdpcm: typeof imaAdpcm;
   latency: typeof latency;
   latencyLib: typeof latencyLib;
   lib: typeof lib;

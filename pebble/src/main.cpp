@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "volume_curve.h"
+#include "ima_adpcm.h"
 #include <atomic>
 #include <memory>
 #include <new>
@@ -4581,9 +4582,10 @@ static void noteSendFailure() {
 
 // One automatic resend when the failure happened before the server had the
 // request (never after — AGENTS: do not replay a possibly accepted POST).
-// Kicks the saved-network join first if Wi-Fi dropped. Skipped when the
-// turn has already used 12 s so a dead network fails fast to the retry face.
-static const uint32_t kAutoRetryBudgetMs = 12000;
+// Kicks the saved-network join first if Wi-Fi dropped. fw 56: only when the
+// first try failed within 6 s — a slow failure means a weak link, and a
+// second slow try is what made fw 55 sit ~20 s before the retry face.
+static const uint32_t kAutoRetryBudgetMs = 6000;
 
 static UtterStatus sendWithAutoRetry(const uint8_t *wav, size_t len, bool newThread,
                                      uint32_t startedAt) {
@@ -4670,6 +4672,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   }
 
   timing.stage = "wifi";
+  static const uint32_t kTlsQuickFailMs = 2500;
   uint32_t stageAt = millis();
   const bool wifiReady = waitWifiReady(kWifiReadyMs);
   timing.wifi = millis() - stageAt;
@@ -4683,7 +4686,9 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   if (!host.length()) return UtterStatus::Fail;
 
   gUtterTls.setInsecure();
-  gUtterTls.setHandshakeTimeout(8);
+  // fw 56: 6 s (was 8). Healthy handshakes are 0.7-0.85 s; the slowest
+  // success seen at -88 dBm was 3.1 s.
+  gUtterTls.setHandshakeTimeout(6);
   gUtterTls.setConnectionTimeout(2000);
   gUtterTls.setTimeout(400);
   gUtterTls.stop();
@@ -4702,9 +4707,15 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   if (!connectTimed(timing.tls1)) {
     // Fresh DHCP after WIFI_OFF can lose the first handshake. One
     // immediate retry — do not wait for Wi-Fi again (fw 32 added 4 s
-    // and stacked with the 12+8 s ready wait toward ~40 s).
-    Serial.println("utter tls retry");
+    // and stacked with the 12+8 s ready wait toward ~40 s). fw 56: only
+    // after a quick failure; a handshake that timed out on a weak link
+    // would just time out again, so go straight to the retry face.
     gUtterTls.stop();
+    if (gCancelUtter || timing.tls1 >= (int)kTlsQuickFailMs) {
+      utterTeardown();
+      return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+    }
+    Serial.println("utter tls retry");
     if (gCancelUtter || !connectTimed(timing.tls2)) {
       utterTeardown();
       return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
@@ -5071,8 +5082,22 @@ void loop() {
     return;
   }
   startOrb(OrbMode::Thinking);
+  // fw 56: upload IMA ADPCM (4x smaller; Convex decodes back to PCM16)
+  // so a weak link spends a quarter of the time on the air. Plain PCM
+  // WAV if that buffer cannot be allocated.
   uint32_t dataBytes = samples * 2;
-  uint8_t *wav = (uint8_t *)ps_malloc(44 + dataBytes);
+  size_t wavLen = pebble_adpcm::encodedWavBytes(samples);
+  uint8_t *wav = (uint8_t *)ps_malloc(wavLen);
+  if (wav) {
+    pebble_adpcm::encodeWav((const int16_t *)pcm, samples, SAMPLE_RATE, wav);
+  } else {
+    wavLen = 44 + dataBytes;
+    wav = (uint8_t *)ps_malloc(wavLen);
+    if (wav) {
+      writeWavHeader(wav, dataBytes);
+      memcpy(wav + 44, pcm, dataBytes);
+    }
+  }
   if (!wav) {
     stopCancelWatch();
     stopOrb();
@@ -5081,10 +5106,6 @@ void loop() {
     discardPwrEvents();
     return;
   }
-  writeWavHeader(wav, dataBytes);
-  memcpy(wav + 44, pcm, dataBytes);
-
-  const size_t wavLen = 44 + dataBytes;
   const uint32_t sendStart = millis();
   UtterStatus utter = sendWithAutoRetry(wav, wavLen, newThread, sendStart);
   stopCancelWatch();

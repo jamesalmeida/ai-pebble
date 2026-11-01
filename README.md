@@ -1,5 +1,7 @@
 # grok-pebble
 
+**Firmware 56 — faster on weak Wi-Fi:** the pebble now sends your question compressed (about 4x smaller), so a weak connection spends a quarter of the time uploading. When the network really is down, the red **tap to try again** screen comes in roughly 8 s instead of about 20 s. For best results keep the pebble where Wi-Fi is stronger than about -70 dBm (shown on the parent desk latency cards with the response timer on).
+
 **Firmware 55 — fewer `net?` dead ends:** if a question can't reach the server (Wi-Fi or secure connection failed), the pebble rejoins Wi-Fi and tries once more by itself. If it still fails, the red screen shows **tap to try again**; tapping resends the same question (no need to ask again), and pressing BOOT starts a new one. While charging asleep, the battery % now updates every minute instead of jumping after wake. Reply text uses plain punctuation, so "I'm" no longer shows junk characters.
 
 **Firmware 54 — volume + speed diagnostics:** 100% volume is back to the old 80% loudness (+6 dB), still well below the old 100% (+32 dB) that distorted. With **Admin: response timer** on, each reply now reports where the pebble spent its time (Wi-Fi, secure connection, upload, waiting for the reply, first audio) in the Latency log.

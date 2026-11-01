@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure /v1/utter delivery without changing firmware. One real History turn.
 
-Input: 16 kHz mono PCM16 WAV. Credentials come from local secrets.h, never argv.
+Input: 16 kHz mono PCM16 or IMA ADPCM WAV. Credentials come from local secrets.h, never argv.
 Output: timing/byte counts, with optional private response WAV for listening.
 The fluid playback model excludes ESP scheduling, DMA, and receiver backpressure.
 """
@@ -145,11 +145,15 @@ def main():
         if path and (path.exists() or path.resolve().is_relative_to(ROOT)):
             parser.error("output must be a new path outside the repository")
     wav = args.wav.read_bytes()
-    with wave.open(io.BytesIO(wav)) as source:
-        if (source.getnchannels(), source.getsampwidth(), source.getframerate(), source.getcomptype()) != (1, 2, 16000, "NONE"):
-            parser.error("input must be 16 kHz mono PCM16 WAV")
-        if not 0 < source.getnframes() <= 16000 * 15:
-            parser.error("input must be 0–15 seconds")
+    # fw 56 uploads IMA ADPCM (fmt 0x11, mono); `wave` cannot open it, so
+    # accept it by header (Convex decodes it back to PCM16).
+    ima = len(wav) > 64 and wav[:4] == b"RIFF" and wav[12:16] == b"fmt " and wav[20:24] == bytes((0x11, 0, 1, 0))
+    if not ima:
+        with wave.open(io.BytesIO(wav)) as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate(), source.getcomptype()) != (1, 2, 16000, "NONE"):
+                parser.error("input must be 16 kHz mono PCM16 WAV (or IMA ADPCM)")
+            if not 0 < source.getnframes() <= 16000 * 15:
+                parser.error("input must be 0–15 seconds")
     settings = config(args.secrets)
     request = urllib.request.Request(settings["CONVEX_SITE_URL"].rstrip("/") + "/v1/utter",
         data=wav, headers={"Authorization": "Bearer " + settings["DEVICE_TOKEN"],

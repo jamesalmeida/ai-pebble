@@ -1,4 +1,5 @@
 import { httpRouter } from "convex/server";
+import { toPcmWav } from "./imaAdpcm";
 import { parseWifiReport } from "./wifiReport";
 import { encodeWifiPriority, wifiPriorityHmacMessage } from "./wifiPriority";
 import { httpAction, type ActionCtx } from "./_generated/server";
@@ -96,13 +97,16 @@ http.route({
     const wantNew = threadHeader === "new";
     // #103: read thread recap + memories while the WAV body is still arriving,
     // in one query instead of three serial round trips.
-    const [wav, context] = await Promise.all([
+    const [uploaded, context] = await Promise.all([
       request.arrayBuffer(),
       ctx.runQuery(internal.deviceInternal.utterContext, {
         deviceId: found.device._id,
         wantNew,
       }),
     ]);
+    // fw 56 uploads IMA ADPCM (4x smaller on weak Wi-Fi); everything
+    // downstream reads plain PCM16. PCM uploads pass through unchanged.
+    const wav = toPcmWav(uploaded);
     if (wav.byteLength < 100) {
       return new Response("empty audio", { status: 400 });
     }
