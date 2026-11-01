@@ -1673,10 +1673,17 @@ function formatDeviceStages(stages: DeviceStages): string {
     ["reply starts", stages.tHeadersMs],
     ["first audio in", stages.tFirstFrameMs],
   ];
-  return parts
+  const line = parts
     .filter(([, ms]) => ms !== undefined)
-    .map(([label, ms]) => `${label} ${((ms ?? 0) / 1000).toFixed(2)}s`)
-    .join(" · ");
+    .map(([label, ms]) => `${label} ${((ms ?? 0) / 1000).toFixed(2)}s`);
+  if (stages.rssiDbm !== undefined) line.push(`signal ${stages.rssiDbm} dBm`);
+  if (stages.failedAttempts) {
+    line.push(
+      `${stages.failedAttempts} failed before this` +
+        (stages.lastFailStage ? ` (last at ${stages.lastFailStage})` : ""),
+    );
+  }
+  return line.join(" · ");
 }
 
 function MemoriesSection({ deviceId }: { deviceId: Id<"devices"> }) {

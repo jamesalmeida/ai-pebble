@@ -1476,10 +1476,23 @@ static void sleepCpuUntilEvent() {
   if (err != ESP_OK) delay(50);
 }
 
+// fw 55: while asleep AND charging, re-read the battery once a minute so
+// the shown % follows the charge. Before, it only refreshed on USB plug /
+// unplug, so hours on the charger showed no change and the gap then
+// raced up ~1%/s after wake. Charging means USB power, so this costs no
+// battery; unplugged sleep still never polls.
+static const uint32_t kSleepChgRefreshMs = 60000;
+
 static void pollSleepChrome() {
-  if (!gAsleep || !gSleepVbusEdge) return;
-  gSleepVbusEdge = false;
-  applySleepFace(true);
+  if (!gAsleep) return;
+  if (gSleepVbusEdge) {
+    gSleepVbusEdge = false;
+    applySleepFace(true);
+    return;
+  }
+  if (gSleepChg && millis() - gSleepBatMs >= kSleepChgRefreshMs) {
+    applySleepFace(false);
+  }
 }
 
 // #61 — short BOOT while asleep wakes the previous face (same as PWR
@@ -2927,8 +2940,17 @@ static bool hmacKeyOk() {
 // / poll / heartbeat. Skip if Wi-Fi is already down.
 // fw 54: per-stage timings of the last turn (ms; -1 = not reached), sent
 // with the existing latency report after playback — never on the utter path.
-struct TurnStages { int wifi = -1, tls = -1, upload = -1, headers = -1, firstFrame = -1; };
+struct TurnStages {
+  int wifi = -1, tls = -1, upload = -1, headers = -1, firstFrame = -1;
+  int rssi = 0;  // dBm when the request went out; 0 = unknown
+  int failedAttempts = 0;           // net? failures since the last report
+  const char *lastFailStage = nullptr;
+};
 static TurnStages gTurnStages, gLatencyPendingStages;
+// fw 55: failures never reach the server, so count them here and send
+// them with the next successful turn's latency report.
+static int gFailsSinceReport = 0;
+static const char *gLastFailStageSinceReport = nullptr;
 
 static void appendStage(String &body, const char *key, int ms) {
   if (ms < 0) return;
@@ -2974,6 +2996,19 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
   appendStage(body, "tUploadMs", gLatencyPendingStages.upload);
   appendStage(body, "tHeadersMs", gLatencyPendingStages.headers);
   appendStage(body, "tFirstFrameMs", gLatencyPendingStages.firstFrame);
+  if (gLatencyPendingStages.rssi < 0) {
+    body += ",\"rssiDbm\":";
+    body += String(gLatencyPendingStages.rssi);
+  }
+  if (gLatencyPendingStages.failedAttempts > 0) {
+    body += ",\"failedAttempts\":";
+    body += String(gLatencyPendingStages.failedAttempts);
+    if (gLatencyPendingStages.lastFailStage) {
+      body += ",\"lastFailStage\":\"";
+      body += gLatencyPendingStages.lastFailStage;
+      body += "\"";
+    }
+  }
   body += "}";
   const int code = http.POST(body);
   http.end();
@@ -2986,6 +3021,10 @@ static void queueLatencyReport() {
   if (!gRttThisUtter || !gRttHaveMs) return;
   gLatencyPendingMs = gRttLastMs;
   gLatencyPendingStages = gTurnStages;
+  gLatencyPendingStages.failedAttempts = gFailsSinceReport;
+  gLatencyPendingStages.lastFailStage = gLastFailStageSinceReport;
+  gFailsSinceReport = 0;
+  gLastFailStageSinceReport = nullptr;
   memcpy(gLatencyPendingTid, gRttTid, sizeof(gLatencyPendingTid));
   gLatencyPending = true;
 }
@@ -4524,6 +4563,101 @@ struct UtterTimings {
   }
 };
 
+static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread);
+
+// fw 55: stages where the server never got the whole request (no Wi-Fi,
+// TLS failed, upload cut off), so a resend cannot create a duplicate turn.
+static bool lastFailBeforeServer() {
+  const char *st = gLastRequestFailure.stage;
+  if (!st) return false;
+  return !strcmp(st, "wifi") || !strcmp(st, "config") || !strcmp(st, "tls") ||
+         !strcmp(st, "upload");
+}
+
+static void noteSendFailure() {
+  gFailsSinceReport++;
+  gLastFailStageSinceReport = gLastRequestFailure.stage;
+}
+
+// One automatic resend when the failure happened before the server had the
+// request (never after — AGENTS: do not replay a possibly accepted POST).
+// Kicks the saved-network join first if Wi-Fi dropped. Skipped when the
+// turn has already used 12 s so a dead network fails fast to the retry face.
+static const uint32_t kAutoRetryBudgetMs = 12000;
+
+static UtterStatus sendWithAutoRetry(const uint8_t *wav, size_t len, bool newThread,
+                                     uint32_t startedAt) {
+  UtterStatus st = postUtterance(wav, len, newThread);
+  if (st != UtterStatus::Fail || gCancelUtter) return st;
+  noteSendFailure();
+  if (!lastFailBeforeServer() || millis() - startedAt > kAutoRetryBudgetMs) return st;
+  Serial.printf("utter auto retry after %s\n", gLastRequestFailure.stage);
+  kickWifiJoin();
+  st = postUtterance(wav, len, newThread);
+  if (st == UtterStatus::Fail && !gCancelUtter) noteSendFailure();
+  return st;
+}
+
+// Red net? face with a "try again" disc (same spot/hit area as Replay).
+// Returns true when the disc is tapped; false on BOOT press, PWR, or 15 s.
+// Also starts the saved-network rejoin in the background meanwhile.
+static const uint32_t kRetryOfferMs = 15000;
+
+static void paintRetryFace() {
+  gfx->fillScreen(RGB565_MAROON);
+  gfx->setTextColor(RGB565_WHITE);
+  gfx->setTextSize(4);
+  int16_t x1, y1;
+  uint16_t tw, th;
+  gfx->getTextBounds("net?", 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 180);
+  gfx->print("net?");
+  gfx->setTextSize(2);
+  const char *hint = "tap to try again";
+  gfx->getTextBounds(hint, 0, 0, &x1, &y1, &tw, &th);
+  gfx->setCursor(((LCD_WIDTH - (int16_t)tw) / 2) & ~1, 300);
+  gfx->print(hint);
+  fillEvenDisc(kBtnCx, kBtnCy, kBtnR, RGB565_WHITE);
+  drawPlayTriangle(kBtnCx, kBtnCy, RGB565_MAROON);
+  present();
+}
+
+static bool offerRetry() {
+  paintRetryFace();
+  kickWifiJoin();
+  discardPwrEvents();
+  noteIdleActivity();
+  const uint32_t t0 = millis();
+  bool finger = false, moved = false;
+  int16_t x0 = 0, y0 = 0;
+  uint8_t gone = 0;
+  while (millis() - t0 < kRetryOfferMs) {
+    if (digitalRead(BOOT_PIN) == LOW) return false;  // loop() handles the press
+    if (pollPwrEvent() != PwrAct::None) return false;
+    int16_t nx, ny, lx, ly;
+    if (readRawTouch(&nx, &ny)) {
+      nativeToLogical(nx, ny, &lx, &ly);
+      gone = 0;
+      if (!finger) {
+        finger = true;
+        moved = false;
+        x0 = lx;
+        y0 = ly;
+      } else if (abs((int)lx - (int)x0) > 12 || abs((int)ly - (int)y0) > 12) {
+        moved = true;
+      }
+    } else if (finger && ++gone >= 2) {
+      finger = false;
+      if (!moved && inRepeatHit(x0, y0)) {
+        Serial.println("utter retry tap");
+        return true;
+      }
+    }
+    delay(20);
+  }
+  return false;
+}
+
 static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread) {
   UtterTimings timing;
   gRttThisUtter = false;
@@ -4581,6 +4715,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     utterTeardown();
     return UtterStatus::Canceled;
   }
+  gTurnStages.rssi = WiFi.RSSI();
 
   String req;
   req.reserve(360 + gToken.length());
@@ -4949,10 +5084,24 @@ void loop() {
   writeWavHeader(wav, dataBytes);
   memcpy(wav + 44, pcm, dataBytes);
 
-  UtterStatus utter = postUtterance(wav, 44 + dataBytes, newThread);
+  const size_t wavLen = 44 + dataBytes;
+  const uint32_t sendStart = millis();
+  UtterStatus utter = sendWithAutoRetry(wav, wavLen, newThread, sendStart);
+  stopCancelWatch();
+  // fw 55: a network failure keeps the recording and offers "tap to try
+  // again" (resends the same question — the kid does not repeat it).
+  while (utter == UtterStatus::Fail && !gCancelUtter) {
+    stopOrb();
+    if (!offerRetry()) break;  // BOOT, timeout or sleep → leave
+    if (!startCancelWatch(true)) break;
+    clearRttClock();
+    startRttClock();
+    startOrb(OrbMode::Thinking);
+    utter = sendWithAutoRetry(wav, wavLen, newThread, millis());
+    stopCancelWatch();
+  }
   free(wav);
   wav = nullptr;
-  stopCancelWatch();
   if (utter == UtterStatus::Canceled || gCancelUtter) {
     Serial.println("utter canceled");
     restoreAfterCancel();
@@ -4971,12 +5120,21 @@ void loop() {
     }
     return;
   }
+  if (utter == UtterStatus::Fail) {
+    // Left the retry screen (BOOT / timeout). Restore without the 1.2 s
+    // flash; a held BOOT goes straight to a new recording in loop().
+    discardPwrEvents();
+    if (gLastReply.length()) {
+      showLastReply();
+    } else {
+      goIdle();
+    }
+    return;
+  }
   if (utter != UtterStatus::Ok) {
     // StreamError: S2S died after AUDIO (or fallback died). Partial karaoke
     // is not gLastReply — show a brief face, then the previous last reply.
-    show(Face::Error, utter == UtterStatus::StreamError
-                         ? "sorry"
-                         : (utter == UtterStatus::TooLong ? "long?" : "net?"));
+    show(Face::Error, utter == UtterStatus::StreamError ? "sorry" : "long?");
     delay(1200);
     discardPwrEvents();
     if (gLastReply.length()) {

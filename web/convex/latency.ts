@@ -31,6 +31,9 @@ const deviceStagesValidator = v.optional(
     tUploadMs: v.optional(v.number()),
     tHeadersMs: v.optional(v.number()),
     tFirstFrameMs: v.optional(v.number()),
+    rssiDbm: v.optional(v.number()),
+    failedAttempts: v.optional(v.number()),
+    lastFailStage: v.optional(v.string()),
   }),
 );
 

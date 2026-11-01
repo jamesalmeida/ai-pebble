@@ -46,7 +46,16 @@ export const DEVICE_STAGE_KEYS = [
   "tFirstFrameMs",
 ] as const;
 export type DeviceStageKey = (typeof DEVICE_STAGE_KEYS)[number];
-export type DeviceStages = Partial<Record<DeviceStageKey, number>>;
+export type DeviceStages = Partial<Record<DeviceStageKey, number>> & {
+  /** fw 55: Wi-Fi signal (dBm, negative) when the request went out. */
+  rssiDbm?: number;
+  /** fw 55: net? failures on the puck since the previous report. */
+  failedAttempts?: number;
+  /** fw 55: step the last of those failures died in. */
+  lastFailStage?: string;
+};
+
+const FAIL_STAGES = new Set(["wifi", "config", "tls", "upload", "headers", "http", "body", "body-error"]);
 
 export type DeviceLatencyBody = {
   tFirstAudioMs?: number;
@@ -60,6 +69,17 @@ export function parseDeviceStages(obj: Record<string, unknown>): DeviceStages | 
   for (const key of DEVICE_STAGE_KEYS) {
     const v = clampLatencyMs(asMaybeNumber(obj[key]));
     if (v !== undefined) stages[key] = v;
+  }
+  const rssi = asMaybeNumber(obj.rssiDbm);
+  if (rssi !== undefined && Number.isInteger(rssi) && rssi < 0 && rssi >= -127) {
+    stages.rssiDbm = rssi;
+  }
+  const fails = asMaybeNumber(obj.failedAttempts);
+  if (fails !== undefined && Number.isInteger(fails) && fails > 0 && fails <= 1000) {
+    stages.failedAttempts = fails;
+    if (typeof obj.lastFailStage === "string" && FAIL_STAGES.has(obj.lastFailStage)) {
+      stages.lastFailStage = obj.lastFailStage;
+    }
   }
   return Object.keys(stages).length ? stages : undefined;
 }

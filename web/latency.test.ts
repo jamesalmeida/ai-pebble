@@ -241,3 +241,25 @@ test("fw 54 stage timings parse from the latency body and pass through merge", a
   assert.deepEqual(mergeDeviceLatencyReport({}, body).stages, body.stages);
   assert.equal(parseDeviceLatencyBody({ tFirstAudioMs: 5, tUploadMs: -1 }).stages, undefined);
 });
+
+test("fw 55 signal + failure fields parse with bounds", async () => {
+  const { parseDeviceLatencyBody } = await import("./convex/latencyLib.ts");
+  const ok = parseDeviceLatencyBody({
+    tFirstAudioMs: 4000,
+    rssiDbm: -71,
+    failedAttempts: 3,
+    lastFailStage: "tls",
+  });
+  assert.equal(ok.stages?.rssiDbm, -71);
+  assert.equal(ok.stages?.failedAttempts, 3);
+  assert.equal(ok.stages?.lastFailStage, "tls");
+  const bad = parseDeviceLatencyBody({
+    tFirstAudioMs: 4000,
+    rssiDbm: 12,
+    failedAttempts: 2,
+    lastFailStage: "<script>",
+  });
+  assert.equal(bad.stages?.rssiDbm, undefined);
+  assert.equal(bad.stages?.lastFailStage, undefined);
+  assert.equal(bad.stages?.failedAttempts, 2);
+});

@@ -33,6 +33,7 @@ import {
   wantsPebbleMute,
   wantsPebbleStream,
   type UtterPumpState,
+  puckText,
 } from "./utterStream";
 import {
   deviceLatencyReportHasMarks,
@@ -471,7 +472,7 @@ async function wavFallbackUtter(
     headers: {
       "Content-Type": "audio/wav",
       "X-Transcript": encodeURIComponent(fold.transcript),
-      "X-Reply": encodeURIComponent(fold.reply),
+      "X-Reply": encodeURIComponent(puckText(fold.reply)),
     },
   });
 }

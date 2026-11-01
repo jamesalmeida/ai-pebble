@@ -206,6 +206,40 @@ function parseMetaTid(raw: string | null | undefined): string | undefined {
   return trimmed;
 }
 
+const PUCK_PUNCT: Record<string, string> = {
+  "\u2018": "'", "\u2019": "'", "\u201A": "'", "\u2032": "'",
+  "\u201C": '"', "\u201D": '"', "\u201E": '"', "\u2033": '"',
+  "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-",
+  "\u2026": "...", "\u00A0": " ", "\u2009": " ", "\u202F": " ",
+  "\u00D7": "x", "\u00F7": "/", "\u2022": "*", "\u00B0": " deg",
+};
+
+/**
+ * Reply text for the puck's on-glass font, which is plain ASCII (the GFX
+ * font renders UTF-8 bytes as junk — OpenAI's curly ’ in "I’m" showed as
+ * "IrÇÖm"). Curly quotes / dashes / ellipsis become ASCII, accents are
+ * stripped (é → e), anything else non-ASCII (emoji, other scripts) is
+ * dropped. Only for frames sent to the puck; History keeps the original.
+ */
+export function puckText(text: string): string {
+  let out = "";
+  for (const ch of text.normalize("NFC")) {
+    const mapped = PUCK_PUNCT[ch];
+    if (mapped !== undefined) {
+      out += mapped;
+      continue;
+    }
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0x0a || code === 0x09 || (code >= 0x20 && code < 0x7f)) {
+      out += ch;
+      continue;
+    }
+    const base = ch.normalize("NFD").replace(/\p{M}/gu, "");
+    if (/^[\x20-\x7e]+$/.test(base)) out += base;
+  }
+  return out;
+}
+
 export function encodeMetaFrame(levels?: StreamMetaLevels): Uint8Array {
   return encodeJsonFrame(FRAME.META, streamMetaPayload(levels));
 }
@@ -315,8 +349,9 @@ export function streamWriter(push: StreamPush): StreamWriter {
       enqueueText(FRAME.USER_TRANSCRIPT, bytesToArrayBuffer(utf8Bytes(text)));
     },
     replyDelta: (text) => {
-      if (!text) return;
-      enqueueText(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(text)));
+      const shown = puckText(text);
+      if (!shown) return;
+      enqueueText(FRAME.REPLY_DELTA, bytesToArrayBuffer(utf8Bytes(shown)));
     },
     audio: (pcm) => {
       const slice = clipPcmToCap(pcm, pcmWritten, STREAM_PCM_SOFT_CAP_BYTES);
@@ -334,7 +369,9 @@ export function streamWriter(push: StreamPush): StreamWriter {
       await push(
         FRAME.END,
         bytesToArrayBuffer(
-          utf8Bytes(JSON.stringify({ reply, transcript, ok: true })),
+          utf8Bytes(
+            JSON.stringify({ reply: puckText(reply), transcript, ok: true }),
+          ),
         ),
       );
     },
