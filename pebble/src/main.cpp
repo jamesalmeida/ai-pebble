@@ -115,10 +115,19 @@ static uint8_t panelBright() {
   return v > 255 ? 255 : (uint8_t)v;
 }
 
+static TaskHandle_t gOrbTask = nullptr;
+static std::atomic<bool> gBrightPending{false};
+
 // Awake faces only. Sleep-off and #52 charge chrome set their own
 // levels. Serial BRT while asleep still persists NVS.
+// The orb task owns the panel bus while it runs: a write from any other task
+// lands inside its frame flush and panics in spi_master, so hand the change over.
 static void applyBright() {
   if (gAsleep) return;
+  if (gOrbTask != nullptr && xTaskGetCurrentTaskHandle() != gOrbTask) {
+    gBrightPending = true;
+    return;
+  }
   panel->setBrightness(panelBright());
 }
 
@@ -272,7 +281,6 @@ static void applyMetaTid(const String &json, bool rttOn);
 
 enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup, Talking };
 static volatile OrbMode gOrb = OrbMode::Off;
-static TaskHandle_t gOrbTask = nullptr;
 
 // Motion and last-presented state have one owner: the existing core0 orb task.
 // No main-task animation waits; Idle→Listening→Thinking preserves phase/speed.
@@ -305,6 +313,7 @@ static void orbTask(void *) {
     gOrbMotion.settle(visualState(gOrb)); gOrbMotionInitialized=true;
   }
   while(gOrb!=OrbMode::Off) {
+    if(gBrightPending.exchange(false)) applyBright();
     const uint32_t frameStart=millis(),elapsedMs=frameStart-previous;
     previous=frameStart;
     const OrbMode mode=gOrb;

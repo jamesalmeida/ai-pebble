@@ -4,6 +4,8 @@ from pathlib import Path
 import re, subprocess, tempfile
 root = Path(__file__).parents[1]
 source = root.joinpath('src/main.cpp').read_text()
+# A linked phone reconnects by itself: pairing on connect would prompt it every time.
+assert 'BLESecurity::setForceAuthentication(false);' in root.joinpath('src/ble_wifi_setup.cpp').read_text()
 state = re.search(r'^enum class PhoneRadio.*?^static std::atomic<bool> gPhoneRetired[^\n]*\n', source, re.M | re.S)
 assert state
 names = ['phoneRadioTask', 'phoneRadioRequest', 'phoneRadioHold', 'phoneRadioQuiesce', 'phoneRadioOffNow',

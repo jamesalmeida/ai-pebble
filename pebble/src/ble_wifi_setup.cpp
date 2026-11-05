@@ -57,6 +57,7 @@ class ServerEvents : public BLEServerCallbacks {
 };
 
 class Security : public BLESecurityCallbacks {
+  void onPassKeyNotify(uint32_t) override {}  // The default prints the code to serial.
   void onAuthenticationComplete(ble_gap_conn_desc *desc) override {
     if (desc->sec_state.encrypted && desc->sec_state.authenticated) gLink.store(Link::Paired);
     else gAuthFailed.store(true);
@@ -158,6 +159,10 @@ bool start(const char *name, uint32_t code) {
   security.setRespEncryptionKey(0);
   security.setPassKey(true, code);
   security.setAuthenticationMode(false, true, true);
+  // The library's default pairs on every connection. A linked phone reconnects
+  // on its own, and it would get a code prompt nobody can answer. Only the
+  // protected characteristics, read from the Add Wi-Fi page, should ask.
+  BLESecurity::setForceAuthentication(false);
   ble_hs_cfg.sm_sc_only = 1;
   BLEDevice::setSecurityCallbacks(&gSecurity);
 
