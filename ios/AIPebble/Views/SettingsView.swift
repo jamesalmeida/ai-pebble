@@ -110,15 +110,29 @@ struct SettingsView: View {
         Section {
             LevelRow(title: "Brightness", value: Int(s.brightness ?? 70), range: 10...100) { v in
                 save { $0.brightness = Double(v) }
+                session.link.send(brightness: v)
             }
             LevelRow(title: "Volume", value: Int(s.volume ?? 80), range: 0...100) { v in
                 save { $0.volume = Double(v) }
+                session.link.send(volume: v)
             }
             NavigationLink("Saved Wi-Fi networks") { WifiView(pebble: pebble) }
+            PebbleLinkRow(pebbleId: pebble.id)
         } header: {
             Text("Device")
         } footer: {
-            Text("Brightness and volume apply the next time the pebble talks — there's no always-on sync.")
+            Text(levelsFooter)
+        }
+    }
+
+    private var levelsFooter: String {
+        switch session.link.status {
+        case .connected:
+            "Brightness and volume change on the pebble right away."
+        case .waiting:
+            "Brightness and volume reach the pebble when it next wakes nearby, or the next time it talks."
+        case .notLinked, .unavailable, .needsLinking:
+            "Brightness and volume apply the next time the pebble talks. Link it over Bluetooth to change them right away."
         }
     }
 

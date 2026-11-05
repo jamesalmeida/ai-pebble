@@ -136,3 +136,35 @@ test("firmware manifest carries a separate token-bound priority signature", asyn
     expect(body.hmac).toBe(await sign(`50\n${'a'.repeat(64)}\n8`));
   } finally {vi.unstubAllEnvs();}
 });
+
+test("a Bluetooth-delivered order is confirmed at once, owner only, never backwards", async () => {
+  const { t, deviceId, asOwner, asOther } = await setup();
+  await t.mutation(internal.wifi.record, { deviceId, ssids: ["Phone", "Home"], connected: "Phone", reportedAt: 10 });
+  const revision = await asOwner.mutation(api.wifi.reorder, { deviceId, ssids: ["Home", "Phone"], expectedRevision: 0 });
+  await expect(asOther.mutation(api.wifi.confirmApplied, { deviceId, revision })).rejects.toThrow("Device not found");
+  await expect(asOwner.mutation(api.wifi.confirmApplied, { deviceId, revision: 0 })).rejects.toThrow("Invalid revision");
+  await asOwner.mutation(api.wifi.confirmApplied, { deviceId, revision });
+  expect((await asOwner.query(api.wifi.getForDevice, { deviceId }))?.appliedRevision).toBe(revision);
+  await t.run(async (ctx) => {
+    const row = await ctx.db.query("deviceWifi").unique();
+    await ctx.db.patch(row!._id, { appliedRevision: revision + 3 });
+  });
+  await asOwner.mutation(api.wifi.confirmApplied, { deviceId, revision });
+  expect((await asOwner.query(api.wifi.getForDevice, { deviceId }))?.appliedRevision).toBe(revision + 3);
+});
+
+test("forgetting a network removes it from the list and the order, owner only", async () => {
+  const { t, deviceId, asOwner, asOther } = await setup();
+  await t.mutation(internal.wifi.record, { deviceId, ssids: ["Phone", "Home", "Old"], connected: "Old", reportedAt: 10 });
+  await asOwner.mutation(api.wifi.reorder, { deviceId, ssids: ["Home", "Old", "Phone"], expectedRevision: 0 });
+  await expect(asOther.mutation(api.wifi.forget, { deviceId, ssid: "Old" })).rejects.toThrow("Device not found");
+  await asOwner.mutation(api.wifi.forget, { deviceId, ssid: "Old" });
+  const row = await asOwner.query(api.wifi.getForDevice, { deviceId });
+  expect(row?.ssids).toEqual(["Phone", "Home"]);
+  expect(row?.priority).toEqual(["Home", "Phone"]);
+  expect(row?.connected).toBeNull();
+  // A reorder after forgetting only needs the networks that are left.
+  await asOwner.mutation(api.wifi.reorder, { deviceId, ssids: ["Phone", "Home"], expectedRevision: row!.revision });
+  await asOwner.mutation(api.wifi.forget, { deviceId, ssid: "Missing" });
+  expect((await asOwner.query(api.wifi.getForDevice, { deviceId }))?.ssids).toEqual(["Phone", "Home"]);
+});

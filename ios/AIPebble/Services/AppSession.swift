@@ -18,6 +18,7 @@ final class AppSession {
     private(set) var signingIn = false
 
     @ObservationIgnored let auth = PebbleAuthProvider()
+    let link = PebbleLink()
     @ObservationIgnored let client: ConvexClientWithAuth<PebbleCredentials>
     @ObservationIgnored private var authWatch: AnyCancellable?
 
@@ -33,6 +34,20 @@ final class AppSession {
                 case .loading: break
                 }
             }
+        link.onApplied = { [weak self] pebbleId, applied in
+            await self?.recordApplied(pebbleId, applied)
+        }
+    }
+
+    /// The puck has it, so the account list should say so without waiting for
+    /// its next firmware check. Best effort: that check corrects any miss.
+    private func recordApplied(_ pebbleId: String, _ applied: PebbleLink.Applied) async {
+        switch applied {
+        case .order(let revision):
+            try? await mutate("wifi:confirmApplied", ["deviceId": pebbleId, "revision": Double(revision)])
+        case .forgot(let ssid):
+            try? await mutate("wifi:forget", ["deviceId": pebbleId, "ssid": ssid])
+        }
     }
 
     /// Silent sign-in with the Keychain refresh token, if any.
@@ -105,6 +120,7 @@ final class AppSession {
     }
 
     func signOut() async {
+        link.use(pebbleId: nil)
         await client.logout()
         phase = .signedOut
     }

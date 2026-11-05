@@ -42,6 +42,9 @@ struct HomeView: View {
                 }
             }
         }
+        .onChange(of: selected?.id, initial: true) { _, id in
+            session.link.use(pebbleId: id)
+        }
         .task {
             let feed = session.client
                 .subscribe(to: "devices:list", yielding: [Pebble].self)

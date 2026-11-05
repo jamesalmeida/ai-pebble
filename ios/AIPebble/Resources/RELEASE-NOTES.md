@@ -1,5 +1,10 @@
 # What's New
 
+## 1.0 (2026.11.5.3)
+
+- Brightness, volume and Wi-Fi changes now reach the pebble right away over Bluetooth. Link it once in Settings with the code on its screen. If the pebble is asleep, they arrive when it wakes. Needs firmware 58.
+- Saved Wi-Fi: touch and hold a network to drag it into a new order, and swipe left to delete one.
+
 ## 1.0 (2026.11.5.2)
 
 - Conversations now update live: new messages appear in the conversation you have open, with no need to go back to the list. If you've scrolled up to read, it stays where you are.

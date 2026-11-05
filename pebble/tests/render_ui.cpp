@@ -40,9 +40,9 @@ int main(int argc,char **argv) {
       ui::settings(c,ui::SettingsPage::Device,values);ui::batteryHeader(c,71,false,"71%");
       c.save(dir+"/wifi-"+states[i]+".ppm");
     }
-    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Saved Wi-Fi, then Add a network","AI Pebble 1F20"});
+    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Then choose this pebble","AI Pebble 1F20"});
     c.save(dir+"/wifi-add-pairing.ppm");
-    ui::wifiSetup(c,{nullptr,"Phone connected","Enter the network on your phone",nullptr});
+    ui::wifiSetup(c,{nullptr,"Phone connected","Finish on your phone",nullptr});
     c.save(dir+"/wifi-add-paired.ppm");
     ui::wifiSetup(c,{nullptr,"Connected","James's iPhone",nullptr});
     c.save(dir+"/wifi-add-connected.ppm");

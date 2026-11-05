@@ -346,9 +346,11 @@ static bool gSleepVbusEdge = false;
 // reset around 40–60 s (James). Wake begins the MRU join
 // (non-blocking, off the utter path).
 static bool gWifiSleeping = false;
-// fw 57: true only while the Add Wi-Fi page has Bluetooth up. Wi-Fi and BLE
-// share one radio, and IDF requires modem sleep while both run.
-static bool gBleRadioOn = false;
+// fw 57: Wi-Fi and BLE share one radio, and IDF requires modem sleep while both
+// run. fw 58: Bluetooth stays up while the puck is awake and not talking, so
+// this changes on the phone-radio task.
+static std::atomic<bool> gBleRadioOn{false};
+static bool gWifiAddOpen = false;
 static pebble_wifi::Fallback gWifiFallback;
 static bool gWifiPromotePending = false;
 static bool gWifiScanPending = false, gWifiUseScanOrder = false;
@@ -449,7 +451,7 @@ static void advanceWifiJoin() {
 }
 
 static void wakeWifiOn() {
-  WiFi.setSleep(false);
+  WiFi.setSleep(gBleRadioOn);
   if (wifiHasIp()) { gWifiSleeping = false; return; }
   if (gWifiN <= 0) { gWifiSleeping = false; return; }
   beginMruJoin();
@@ -627,6 +629,9 @@ static void drawFwPane();
 static void drawWifiAddPane();
 static void startWifiAdd();
 static void stopWifiAdd(bool rejoin);
+static void phoneRadioHold();
+static void phoneRadioQuiesce();
+static void phoneRadioOffNow();
 static void checkFwUpdate();
 static void confirmFwOta();
 static bool runOta(bool force);
@@ -1571,6 +1576,7 @@ static void runAsleepWait() {
 static void enterSleep() {
   if (gAsleep) return;
   stopWifiAdd(false);
+  phoneRadioOffNow();
   gStopPlay = true;
   stopOrb();
   gAsleep = true;
@@ -1670,7 +1676,7 @@ static void pollAwakeBattery() {
 // last-reply resets gIdleAt so they get a full window to read —
 // do not enterSleep when playback ends. 0 seconds = disabled.
 static bool canIdleSleep() {
-  if (!gIdleSec || gAsleep || gOtaBusy || gBleRadioOn) return false;
+  if (!gIdleSec || gAsleep || gOtaBusy || gWifiAddOpen) return false;
   if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
   if (gAudioPlaying || gReplaying || gTurnLive) return false;
   const uint32_t limitMs = (uint32_t)gIdleSec * 1000u;
@@ -2486,6 +2492,7 @@ static void playKeptPcm() {
     return;
   }
   noteIdleActivity();
+  phoneRadioHold();
   gReplaying = true;
   gStopPlay = false;
   gReplayBootStop = false;
@@ -2685,11 +2692,11 @@ static bool removeWifi(const String &ssid) {
   return true;
 }
 
-// fw 57: add a network from the iOS app. Bluetooth exists only on this page;
-// sleep, BOOT, Back and the timeout all shut the stack down. The screen code
-// proves the phone is in the same room as the puck.
+// fw 57: add a network from the iOS app. The screen code proves the phone is in
+// the same room as the puck. fw 58: this page is also the only place a phone
+// can pair and collect its link key; away from it the code is never shown.
 enum class WifiAddUi : uint8_t {
-  Unavailable, Waiting, Paired, Joining, Connected, Saved, JoinFailed, Refused, Full,
+  Unavailable, Waiting, Paired, Joining, Connected, Saved, JoinFailed, Refused, Full, Linked,
 };
 static const uint32_t kWifiAddSessionMs = 180000;  // Nobody came: radio off.
 static const uint32_t kWifiAddExtendMs = 120000;   // Typing a hotspot password.
@@ -2700,13 +2707,138 @@ static const size_t kWifiAddMinHeap = 64 * 1024;
 static WifiAddUi gWifiAddUi = WifiAddUi::Waiting;
 static uint32_t gWifiAddCode = 0, gWifiAddDeadline = 0, gWifiAddJoinAt = 0, gWifiAddDoneAt = 0;
 static uint8_t gWifiAddAuthFails = 0;
-static bool gWifiAddClosing = false, gWifiAddChanged = false;
+static bool gWifiAddClosing = false, gWifiAddChanged = false, gWifiAddKeyTaken = false;
 static pebble_ble::Link gWifiAddLink = pebble_ble::Link::Advertising;
 static pebble_ble::Reason gWifiAddReason = pebble_ble::Reason::None;
 static String gWifiAddSsid;
 static char gWifiAddName[24];
 
 static void reportWifiNames();
+
+// fw 58: Bluetooth comes up when the puck is awake and idle, and goes down the
+// moment BOOT is pressed, a reply plays, or it sleeps or updates. Start and stop
+// run on this short-lived task: both block for a while, and a blocked loop would
+// miss the start of a kid's question. The stack is never up beside voice.
+enum class PhoneRadio : uint8_t { Off, Starting, On, Stopping };
+static const uint32_t kPhoneQuietMs = 1500;      // After wake or a turn, before Bluetooth starts.
+static const uint32_t kPhoneRetryMs = 30000;     // After a start failed.
+static const uint32_t kPhoneQuiesceMs = 1000;    // Longest wait before opening TLS.
+static const uint32_t kPhoneProveMs = 10000;     // A connection that never says hello is dropped.
+static const size_t kPhoneLeakLimit = 24 * 1024; // Heap lost across restarts before giving up.
+static std::atomic<PhoneRadio> gPhoneRadio{PhoneRadio::Off};
+static std::atomic<bool> gPhoneWant{false}, gPhoneTaskLive{false}, gPhoneStartFailed{false};
+static bool gPhoneHold = true, gPhoneProven = false, gPhoneHaveKey = false;
+static uint32_t gPhoneQuietUntil = 0, gPhoneLinkedAt = 0;
+static uint8_t gPhoneKey[pebble_ble::kKeyBytes];
+// Voice needs internal heap for TLS more than the phone needs Bluetooth. If each
+// restart cost memory we'd run out mid-question, so stop restarting instead.
+static size_t gPhoneHeapBase = 0;
+static std::atomic<bool> gPhoneRetired{false};
+
+static void phoneRadioTask(void *) {
+  for (;;) {
+    const bool want = gPhoneWant.load();
+    const PhoneRadio state = gPhoneRadio.load();
+    if (want && state == PhoneRadio::Off) {
+      const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      Serial.printf("ble on heap %u\n", unsigned(heap));
+      if (heap < kWifiAddMinHeap) { gPhoneStartFailed = true; break; }
+      gPhoneRadio = PhoneRadio::Starting;
+      gBleRadioOn = true;
+      if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(true);
+      if (pebble_ble::start(gWifiAddName, esp_random() % 1000000u)) {
+        gPhoneRadio = PhoneRadio::On;
+      } else {
+        gBleRadioOn = false;
+        if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+        gPhoneRadio = PhoneRadio::Off;
+        gPhoneStartFailed = true;
+        break;
+      }
+    } else if (!want && state == PhoneRadio::On) {
+      const uint32_t t0 = millis();
+      gPhoneRadio = PhoneRadio::Stopping;
+      pebble_ble::stop();
+      gBleRadioOn = false;
+      if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+      gPhoneRadio = PhoneRadio::Off;
+      const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+      Serial.printf("ble off heap %u ms %lu\n", unsigned(heap), (unsigned long)(millis() - t0));
+      if (!gPhoneHeapBase) gPhoneHeapBase = heap;
+      else if (heap + kPhoneLeakLimit < gPhoneHeapBase && !gPhoneRetired.exchange(true)) {
+        Serial.println("ble retired until restart");
+      }
+    } else {
+      break;
+    }
+  }
+  gPhoneTaskLive = false;
+  vTaskDelete(nullptr);
+}
+
+static void phoneRadioRequest(bool want) {
+  gPhoneWant = want;
+  const PhoneRadio state = gPhoneRadio.load();
+  if (state == (want ? PhoneRadio::On : PhoneRadio::Off) || gPhoneTaskLive.exchange(true)) return;
+  if (!gWifiAddName[0]) {
+    const uint64_t mac = ESP.getEfuseMac();
+    snprintf(gWifiAddName, sizeof(gWifiAddName), "AI Pebble %02X%02X",
+             unsigned((mac >> 32) & 0xff), unsigned((mac >> 40) & 0xff));
+  }
+  if (xTaskCreatePinnedToCore(phoneRadioTask, "phone", 12288, nullptr, 1, nullptr, 0) != pdPASS) {
+    gPhoneTaskLive = false;
+  }
+}
+
+// Off at once, without waiting: capture starts while the stack shuts down on the
+// other core. Bluetooth stays off until kPhoneQuietMs after the loop is idle again.
+static void phoneRadioHold() {
+  gPhoneHold = true;
+  phoneRadioRequest(false);
+}
+
+// Before any TLS: nearly always a no-op, because stopping overlaps recording.
+static void phoneRadioQuiesce() {
+  phoneRadioHold();
+  const uint32_t t0 = millis();
+  while (gPhoneRadio.load() != PhoneRadio::Off && millis() - t0 < kPhoneQuiesceMs) {
+    phoneRadioRequest(false);
+    delay(5);
+  }
+  const uint32_t waited = millis() - t0;
+  if (waited) Serial.printf("ble wait %lu\n", (unsigned long)waited);
+  // A join that raced the shutdown may have put Wi-Fi back in modem sleep.
+  if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+}
+
+// The CPU cannot gate with the controller up.
+static void phoneRadioOffNow() {
+  phoneRadioHold();
+  const uint32_t t0 = millis();
+  while (gPhoneRadio.load() != PhoneRadio::Off && millis() - t0 < 2000) {
+    phoneRadioRequest(false);
+    delay(5);
+  }
+}
+
+// The Add Wi-Fi page needs the stack up before it can show a code. A tap, never voice.
+static bool phoneRadioReady() {
+  const uint32_t t0 = millis();
+  while (gPhoneRadio.load() != PhoneRadio::On && millis() - t0 < 3000) {
+    if (gPhoneStartFailed.load()) return false;
+    phoneRadioRequest(true);
+    delay(10);
+  }
+  return gPhoneRadio.load() == PhoneRadio::On;
+}
+
+static void ensurePhoneKey() {
+  if (gPhoneHaveKey) return;
+  esp_fill_random(gPhoneKey, sizeof(gPhoneKey));
+  if (prefs.putBytes("phoneKey", gPhoneKey, sizeof(gPhoneKey)) != sizeof(gPhoneKey)) return;
+  gPhoneHaveKey = true;
+  pebble_ble::setLinkKey(gPhoneKey);
+}
 
 static void drawWifiAddPane() {
   applyBright();
@@ -2729,12 +2861,16 @@ static void drawWifiAddPane() {
         v.detail = "Your phone will ask for it";
       } else {
         v.line = "Open AI Pebble on your phone";
-        v.detail = "Saved Wi-Fi, then Add a network";
+        v.detail = "Then choose this pebble";
       }
       break;
     case WifiAddUi::Paired:
       v.line = "Phone connected";
-      v.detail = "Enter the network on your phone";
+      v.detail = "Finish on your phone";
+      break;
+    case WifiAddUi::Linked:
+      v.line = "Phone linked";
+      v.detail = "Changes now arrive right away";
       break;
     case WifiAddUi::Joining:
       v.line = "Trying";
@@ -2769,26 +2905,20 @@ static void drawWifiAddPane() {
 }
 
 static void startWifiAdd() {
-  if (gBleRadioOn || gAsleep || gOtaBusy || gBatCrit) return;
+  if (gWifiAddOpen || gAsleep || gOtaBusy || gBatCrit) return;
   gSetPane = SetPane::WifiAdd;
   gWifiAddUi = WifiAddUi::Waiting;
   gWifiAddLink = pebble_ble::Link::Advertising;
   gWifiAddAuthFails = 0;
-  gWifiAddClosing = gWifiAddChanged = false;
+  gWifiAddClosing = gWifiAddChanged = gWifiAddKeyTaken = false;
   gWifiAddSsid = "";
   gWifiAddCode = esp_random() % 1000000u;
-  const uint64_t mac = ESP.getEfuseMac();
-  snprintf(gWifiAddName, sizeof(gWifiAddName), "AI Pebble %02X%02X",
-           unsigned((mac >> 32) & 0xff), unsigned((mac >> 40) & 0xff));
-  const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-  Serial.printf("ble on heap %u\n", unsigned(heap));
-  gBleRadioOn = heap >= kWifiAddMinHeap;
-  if (gBleRadioOn) {
-    if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(true);
-    gBleRadioOn = pebble_ble::start(gWifiAddName, gWifiAddCode);
-  }
-  if (!gBleRadioOn) {
-    if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+  gWifiAddOpen = true;
+  if (phoneRadioReady()) {
+    ensurePhoneKey();
+    pebble_ble::openPairing(gWifiAddCode, gPhoneKey);
+  } else {
+    gWifiAddOpen = false;
     gWifiAddUi = WifiAddUi::Unavailable;
     Serial.println("ble unavailable");
   }
@@ -2798,11 +2928,9 @@ static void startWifiAdd() {
 
 static void stopWifiAdd(bool rejoin) {
   if (gSetPane == SetPane::WifiAdd) gSetPane = SetPane::Device;
-  if (!gBleRadioOn) return;
-  pebble_ble::stop();
-  gBleRadioOn = false;
-  if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
-  Serial.printf("ble off heap %u\n", unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+  if (!gWifiAddOpen) return;
+  gWifiAddOpen = false;
+  if (gPhoneRadio.load() == PhoneRadio::On) pebble_ble::closePairing(esp_random() % 1000000u);
   noteIdleActivity();
   if (rejoin && !wifiHasIp() && !gWifiFallback.active() && !gWifiScanPending && gWifiN > 0) {
     beginMruJoin();
@@ -2879,12 +3007,13 @@ static void closeWifiAdd() {
 }
 
 static void pollWifiAdd() {
-  if (!gBleRadioOn) return;
+  if (!gWifiAddOpen) return;
   const WifiAddUi painted = gWifiAddUi;
   const pebble_ble::Link paintedLink = gWifiAddLink;
   const pebble_ble::Reason paintedReason = gWifiAddReason;
   const uint32_t now = millis();
   gWifiAddLink = pebble_ble::link();
+  if (pebble_ble::takeKeyRead()) gWifiAddKeyTaken = true;
   if (gWifiAddLink != paintedLink) {
     Serial.printf("ble link %d\n", int(gWifiAddLink));
     gWifiAddDeadline = now + kWifiAddExtendMs;
@@ -2893,7 +3022,10 @@ static void pollWifiAdd() {
       // A passkey is good for one pairing, and the phone keeps no bond.
       gWifiAddCode = esp_random() % 1000000u;
       pebble_ble::setCode(gWifiAddCode);
-      if (gWifiAddUi != WifiAddUi::Joining && !gWifiAddClosing) gWifiAddUi = WifiAddUi::Waiting;
+      if (gWifiAddUi != WifiAddUi::Joining && !gWifiAddClosing) {
+        gWifiAddUi = gWifiAddKeyTaken ? WifiAddUi::Linked : WifiAddUi::Waiting;
+        if (gWifiAddKeyTaken) { gWifiAddClosing = true; gWifiAddDoneAt = now + kWifiAddDoneMs; }
+      }
     }
   }
   if (pebble_ble::takeAuthFailed()) {
@@ -2938,6 +3070,110 @@ static void reorderSavedWifi(const pebble_wifi::Priority &order) {
   for (int i = 0; i < gWifiN; ++i) sorted[i] = gWifi[indices[i]];
   for (int i = 0; i < gWifiN; ++i) gWifi[i] = sorted[i];
   gWifiOrderRev = order.revision;
+}
+
+// A join pass holds indices into gWifi, so restart it after the list changes.
+static void restartWifiPassAfterEdit() {
+  if (wifiHasIp() || gWifiN <= 0 || (!gWifiFallback.active() && !gWifiScanPending)) return;
+  beginMruJoin();
+}
+
+static pebble_ble::Result phoneSetLevels(const pebble_ble::Incoming &in) {
+  uint8_t brightness = 0, volume = 0;
+  if (!pebble_ble::parseLevels(in.body, in.bodySize, brightness, volume)) return pebble_ble::Result::Bad;
+  if (brightness != pebble_ble::kKeepLevel && brightness != gBrt) {
+    // The panel shares its bus with the orb, which draws on the other core.
+    const OrbMode orb = gOrb;
+    if (orb != OrbMode::Off) stopOrb();
+    setBrt(brightness);
+    if (orb != OrbMode::Off) startOrb(orb);
+  }
+  if (volume != pebble_ble::kKeepLevel) setVol(volume);
+  if (gScreen == Screen::Settings && gSetPane != SetPane::Fw && gSetPane != SetPane::WifiAdd) {
+    paintSettingsMain(false);
+  }
+  Serial.printf("ble levels brt %d vol %d\n", int(gBrt), int(gVol));
+  return pebble_ble::Result::Ok;
+}
+
+static pebble_ble::Result phoneSetOrder(const pebble_ble::Incoming &in) {
+  pebble_wifi::Priority order;
+  if (!pebble_wifi::decodePriority(in.body, in.bodySize, order)) return pebble_ble::Result::Bad;
+  if (order.revision <= gWifiOrderRev) return pebble_ble::Result::Ok;  // Already have it.
+  unsigned char encoded[((pebble_wifi::kMaxOrderBytes + 2) / 3) * 4 + 1];
+  size_t size = 0;
+  if (mbedtls_base64_encode(encoded, sizeof(encoded), &size, in.body, in.bodySize) != 0) {
+    return pebble_ble::Result::Bad;
+  }
+  const String payload(reinterpret_cast<const char *>(encoded));
+  if (prefs.putString("wOrder", payload) != payload.length()) return pebble_ble::Result::Bad;
+  reorderSavedWifi(order);
+  restartWifiPassAfterEdit();
+  Serial.printf("ble wifi order %lu\n", (unsigned long)gWifiOrderRev);
+  return pebble_ble::Result::Ok;
+}
+
+static pebble_ble::Result phoneForgetWifi(const pebble_ble::Incoming &in) {
+  char ssid[pebble_ble::kMaxSsid + 1];
+  if (!pebble_ble::parseForget(in.body, in.bodySize, ssid)) return pebble_ble::Result::Bad;
+  bool saved = false;
+  for (int i = 0; i < gWifiN; ++i) saved = saved || gWifi[i].ssid == ssid;
+  if (!saved) return pebble_ble::Result::Ok;  // Already gone; a retry must not fail.
+  // With nothing saved the next startup would stop on the USB setup screen.
+  if (gWifiN <= 1) return pebble_ble::Result::LastNetwork;
+  removeWifi(String(ssid));
+  restartWifiPassAfterEdit();
+  Serial.printf("ble wifi forget n=%d\n", gWifiN);
+  return pebble_ble::Result::Ok;
+}
+
+static void pollPhoneCommands(uint32_t now) {
+  if (!gWifiAddOpen && pebble_ble::takeAuthFailed()) {
+    pebble_ble::setCode(esp_random() % 1000000u);  // Nobody can see this code anyway.
+  }
+  if (pebble_ble::link() == pebble_ble::Link::Advertising) {
+    gPhoneProven = false;
+    gPhoneLinkedAt = 0;
+  } else if (!gPhoneProven && !gWifiAddOpen) {
+    if (!gPhoneLinkedAt) gPhoneLinkedAt = now;
+    else if (now - gPhoneLinkedAt >= kPhoneProveMs) { pebble_ble::dropLink(); gPhoneLinkedAt = 0; }
+  }
+  static pebble_ble::Incoming incoming;
+  const pebble_ble::Take take = pebble_ble::takeCommand(incoming);
+  if (take == pebble_ble::Take::None) return;
+  pebble_ble::Result result = take == pebble_ble::Take::BadAuth ? pebble_ble::Result::BadAuth
+                                                                : pebble_ble::Result::Bad;
+  if (take == pebble_ble::Take::Ok) {
+    gPhoneProven = true;
+    switch (incoming.command) {
+      case pebble_ble::Command::Hello: result = pebble_ble::Result::Ok; break;
+      case pebble_ble::Command::Levels: result = phoneSetLevels(incoming); break;
+      case pebble_ble::Command::Order: result = phoneSetOrder(incoming); break;
+      case pebble_ble::Command::Forget: result = phoneForgetWifi(incoming); break;
+    }
+    noteIdleActivity();
+  }
+  pebble_ble::answer(take == pebble_ble::Take::Bad ? pebble_ble::Command::Hello : incoming.command, result);
+}
+
+static bool phoneRadioWanted(uint32_t now) {
+  if (gWifiAddOpen) return true;
+  if (gPhoneRetired || gAsleep || gOtaBusy || gBatCrit || gTurnLive || gAudioPlaying || gReplaying) return false;
+  if (digitalRead(BOOT_PIN) == LOW) return false;
+  return int32_t(now - gPhoneQuietUntil) >= 0;
+}
+
+// Runs only when the loop is idle: record, send and play all block it.
+static void pollPhoneRadio() {
+  const uint32_t now = millis();
+  if (gPhoneHold) {
+    gPhoneHold = false;
+    gPhoneQuietUntil = now + kPhoneQuietMs;
+  }
+  if (gPhoneStartFailed.exchange(false)) gPhoneQuietUntil = now + kPhoneRetryMs;
+  const bool want = phoneRadioWanted(now);
+  phoneRadioRequest(want);
+  if (want && gPhoneRadio.load() == PhoneRadio::On) pollPhoneCommands(now);
 }
 
 void loadConfig() {
@@ -2999,6 +3235,11 @@ void loadConfig() {
   const String savedOrder = prefs.getString("wOrder", "");
   pebble_wifi::Priority order;
   if (decodeWifiOrder(savedOrder, order)) reorderSavedWifi(order);
+  if (prefs.getBytesLength("phoneKey") == sizeof(gPhoneKey) &&
+      prefs.getBytes("phoneKey", gPhoneKey, sizeof(gPhoneKey)) == sizeof(gPhoneKey)) {
+    gPhoneHaveKey = true;
+    pebble_ble::setLinkKey(gPhoneKey);
+  }
 }
 
 bool configured() {
@@ -3227,6 +3468,7 @@ static void appendStage(String &body, const char *key, int ms) {
 
 static void postLatencySample(uint32_t tFirstAudioMs) {
   if (!looksReal(gToken) || !looksReal(gSite)) return;
+  phoneRadioQuiesce();
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("latency skip wifi");
     return;
@@ -3381,6 +3623,7 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   if (!looksReal(gToken) || !looksReal(gSite)) return ManSt::NotProv;
   if (!hmacKeyOk()) return ManSt::NoHmac;
   if (WiFi.status() != WL_CONNECTED) return ManSt::NoWifi;
+  phoneRadioQuiesce();
 
   WiFiClientSecure client;
   client.setInsecure();
@@ -4865,6 +5108,7 @@ static const uint32_t kAutoRetryBudgetMs = 6000;
 
 static UtterStatus sendWithAutoRetry(const uint8_t *wav, size_t len, bool newThread,
                                      uint32_t startedAt) {
+  phoneRadioQuiesce();
   UtterStatus st = postUtterance(wav, len, newThread);
   if (st != UtterStatus::Fail || gCancelUtter) return st;
   noteSendFailure();
@@ -5247,10 +5491,11 @@ void loop() {
     pollReplyTouch();
   }
   pollAutoRot();
-  if (gBleRadioOn) {
+  pollPhoneRadio();
+  if (gWifiAddOpen) {
     pollWifiAdd();
     // BOOT never talks from here: voice must not run beside Bluetooth.
-    if (gBleRadioOn && digitalRead(BOOT_PIN) == LOW) {
+    if (gWifiAddOpen && digitalRead(BOOT_PIN) == LOW) {
       stopWifiAdd(true);
       showSettings();
       waitBootReleased();
@@ -5289,6 +5534,7 @@ void loop() {
   // BOOT+PWR chord (PEK down while GPIO0 is low) opens settings and must
   // not become a tap-toggle or hold-to-talk.
   noteIdleActivity();
+  phoneRadioHold();
   armChordIfPwrHeld();
   const uint32_t t0 = millis();
   while (digitalRead(BOOT_PIN) == LOW && millis() - t0 < TAP_MS) {

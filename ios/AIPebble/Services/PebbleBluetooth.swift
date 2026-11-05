@@ -2,11 +2,14 @@ import CoreBluetooth
 import Foundation
 import Observation
 
-/// Finds a puck showing its Add Wi-Fi page and sends it one network.
+/// Finds a puck showing its Add Wi-Fi page, links this phone to it, and can
+/// send it one network.
 ///
 /// Reading the status characteristic needs an authenticated link, so iOS asks
 /// for the code on the puck's screen. There is no bond: every session pairs
-/// again with a fresh code. All delegate calls arrive on the main queue.
+/// again with a fresh code. The paired link also hands over the key that
+/// `PebbleLink` signs with from then on. All delegate calls arrive on the main
+/// queue.
 @Observable
 final class PebbleBluetooth: NSObject {
     struct Found: Identifiable, Equatable {
@@ -21,6 +24,7 @@ final class PebbleBluetooth: NSObject {
         case connecting(String)
         case pairing
         case ready
+        case linked
         case sending
         case joining(String)
         case connected(String)
@@ -38,12 +42,18 @@ final class PebbleBluetooth: NSObject {
     @ObservationIgnored private var peripheral: CBPeripheral?
     @ObservationIgnored private var credentials: CBCharacteristic?
     @ObservationIgnored private var status: CBCharacteristic?
+    @ObservationIgnored private var linkKey: CBCharacteristic?
     @ObservationIgnored private var paired = false
     @ObservationIgnored private var waitId = 0
+    /// Linking only: stop as soon as the key arrives instead of asking for a network.
+    @ObservationIgnored var linkOnly = false
+    /// Firmware 57 has no key to give, so this may never be called.
+    @ObservationIgnored var onLinked: ((_ peripheral: UUID, _ key: Data) -> Void)?
 
     private let serviceId = CBUUID(string: PebbleWifiProtocol.serviceUUID)
     private let credentialsId = CBUUID(string: PebbleWifiProtocol.credentialsUUID)
     private let statusId = CBUUID(string: PebbleWifiProtocol.statusUUID)
+    private let linkKeyId = CBUUID(string: PebbleWifiProtocol.linkKeyUUID)
 
     func start() {
         if central == nil {
@@ -92,6 +102,7 @@ final class PebbleBluetooth: NSObject {
         peripheral = nil
         credentials = nil
         status = nil
+        linkKey = nil
         paired = false
         sendError = nil
         found = []
@@ -152,6 +163,7 @@ extension PebbleBluetooth: CBCentralManagerDelegate {
         case .poweredOn:
             if case .connected = phase { return }
             if case .saved = phase { return }
+            if case .linked = phase { return }
             scan()
         case .poweredOff:
             reset()
@@ -192,8 +204,8 @@ extension PebbleBluetooth: CBCentralManagerDelegate {
     ) {
         guard peripheral.identifier == self.peripheral?.identifier else { return }
         switch phase {
-        case .connected, .saved, .failed, .idle:
-            break  // The puck closes Bluetooth itself once it's done.
+        case .connected, .saved, .linked, .failed, .idle:
+            break  // The puck closes the page itself once it's done.
         default:
             waitId += 1
             phase = .failed("The pebble disconnected. Open Add Wi-Fi on it and try again.")
@@ -207,12 +219,13 @@ extension PebbleBluetooth: CBPeripheralDelegate {
             fail("This pebble doesn't support adding Wi-Fi.")
             return
         }
-        peripheral.discoverCharacteristics([credentialsId, statusId], for: service)
+        peripheral.discoverCharacteristics([credentialsId, statusId, linkKeyId], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         credentials = service.characteristics?.first { $0.uuid == credentialsId }
         status = service.characteristics?.first { $0.uuid == statusId }
+        linkKey = service.characteristics?.first { $0.uuid == linkKeyId }
         guard error == nil, credentials != nil, let status else {
             fail("This pebble doesn't support adding Wi-Fi.")
             return
@@ -224,6 +237,10 @@ extension PebbleBluetooth: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        if characteristic.uuid == linkKeyId {
+            finishLinking(characteristic.value, error: error)
+            return
+        }
         guard characteristic.uuid == statusId else { return }
         if error != nil {
             if !paired { fail("Pairing didn't finish. The pebble shows a new code; try again with that one.") }
@@ -232,12 +249,28 @@ extension PebbleBluetooth: CBPeripheralDelegate {
         if !paired {
             paired = true
             peripheral.setNotifyValue(true, for: characteristic)
-            phase = .ready
+            if let linkKey {
+                peripheral.readValue(for: linkKey)
+            } else if linkOnly {
+                fail("Update the pebble to firmware 58 or later first.")
+            }
+            if !linkOnly { phase = .ready }
             return
         }
         if let value = characteristic.value, let update = PebbleWifiProtocol.status(value) {
             apply(update)
         }
+    }
+
+    private func finishLinking(_ value: Data?, error: Error?) {
+        guard error == nil, let value, value.count == PebbleWifiProtocol.keyBytes, let peripheral else {
+            if linkOnly { fail("The pebble didn't finish linking. Open Add Wi-Fi on it and try again.") }
+            return
+        }
+        onLinked?(peripheral.identifier, value)
+        guard linkOnly else { return }
+        phase = .linked
+        central?.cancelPeripheralConnection(peripheral)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

@@ -23,7 +23,11 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>AI Pebble uses Bluetooth to send a Wi-Fi network to your pebble.</string>
+	<string>AI Pebble uses Bluetooth to send Wi-Fi networks and settings straight to your pebble.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

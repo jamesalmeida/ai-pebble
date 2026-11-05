@@ -1056,7 +1056,7 @@ function WifiSection({ deviceId }: { deviceId: Id<"devices"> }) {
         </>
       )}
       {error ? <p role="alert" className="mt-2 text-sm text-red-300">{error}</p> : null}
-      <p className="mt-4 text-sm text-zinc-400">Priority requires firmware 50 or later. To apply changes, open BOOT+PWR → Device → Firmware → Check for updates on the puck while connected to Wi-Fi. Check once more to confirm the order here.</p>
+      <p className="mt-4 text-sm text-zinc-400">Priority requires firmware 50 or later. To apply changes, open BOOT+PWR → Device → Firmware → Check for updates on the puck while connected to Wi-Fi. Check once more to confirm the order here. The iOS app can also send the order straight to a linked puck.</p>
       <p className="mt-2 text-sm text-zinc-400">This list is a snapshot. Up to 16 networks can be saved. Add a network from the AI Pebble iOS app over Bluetooth, or through USB setup; passwords stay on the puck.</p>
     </section>
   );

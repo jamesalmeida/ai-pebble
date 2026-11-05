@@ -100,8 +100,9 @@ int main() {
   assert(!ui::wifiRetryTarget(233,250) && !ui::wifiAddTarget(233,250)); // Gap between the two buttons.
   assert(!ui::wifiRetryTarget(233,330) && !ui::wifiAddTarget(233,330) && ui::valueTarget(233,330));
   for(const char *ssid:{"Phone","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"}) {
-    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Saved Wi-Fi, then Add a network","AI Pebble 1F20"});c.roundSafe();
+    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Then choose this pebble","AI Pebble 1F20"});c.roundSafe();
     ui::wifiSetup(c,{nullptr,"Connected",ssid,nullptr});c.roundSafe();
+    ui::wifiSetup(c,{nullptr,"Phone linked","Changes now arrive right away",nullptr});c.roundSafe();
     ui::wifiSetup(c,{nullptr,ssid,"Staying on WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW for now",nullptr});c.roundSafe();
   }
   for(int transport=0;transport<=2;++transport) {

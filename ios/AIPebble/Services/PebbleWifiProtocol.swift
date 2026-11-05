@@ -1,12 +1,20 @@
+import CryptoKit
 import Foundation
 
-/// Wire format for adding a network to the puck over Bluetooth. Keep in step
+/// Wire format for talking to the puck over Bluetooth. Keep in step
 /// with `pebble/include/ble_wifi_protocol.h`; both sides test the same bytes.
 enum PebbleWifiProtocol {
     static let serviceUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D01"
     static let credentialsUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D02"
     static let statusUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D03"
+    static let commandUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D04"
+    static let resultUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D05"
+    static let linkKeyUUID = "7A1F0C10-5B2E-4F6A-9D3E-2C8A6E1B7D06"
+    static let keyBytes = 32
     private static let version: UInt8 = 1
+    private static let nonceBytes = 16
+    private static let maxChunk = 120
+    private static let keepLevel: UInt8 = 0xFF
 
     static func isValidName(_ ssid: String) -> Bool {
         (2...32).contains(ssid.utf8.count) && hasNoControlBytes(ssid)
@@ -43,6 +51,77 @@ enum PebbleWifiProtocol {
             ssid: String(decoding: bytes[4...], as: UTF8.self)
         )
     }
+
+    // MARK: Signed commands (firmware 58)
+
+    /// `[version][command][body][HMAC]`. The puck hands out a new nonce with
+    /// every result, so a recorded command can't be sent again.
+    static func signed(_ command: PebbleCommand, body: Data = Data(), key: Data, nonce: Data) -> Data {
+        var message = Data([version, command.rawValue])
+        message.append(body)
+        var input = Data("pebble-phone-v1".utf8)
+        input.append(nonce)
+        input.append(message)
+        message.append(contentsOf: HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key)))
+        return message
+    }
+
+    /// `[index][count][bytes]`, small enough for one Bluetooth write each.
+    static func chunks(_ message: Data) -> [Data] {
+        let bytes = [UInt8](message)
+        let count = (bytes.count + maxChunk - 1) / maxChunk
+        return (0..<count).map { index in
+            let start = index * maxChunk
+            return Data([UInt8(index), UInt8(count)] + bytes[start..<min(start + maxChunk, bytes.count)])
+        }
+    }
+
+    static func levels(brightness: Int?, volume: Int?) -> Data {
+        Data([brightness.map(UInt8.init) ?? keepLevel, volume.map(UInt8.init) ?? keepLevel])
+    }
+
+    /// `[1][u32 revision][count]([length][name])*`, the same bytes Convex signs.
+    static func order(ssids: [String], revision: Int) -> Data? {
+        guard (1...0x7FFF_FFFF).contains(revision), ssids.count <= 16,
+              ssids.allSatisfy({ (1...32).contains($0.utf8.count) }) else { return nil }
+        let value = UInt32(revision)
+        var data = Data([1, UInt8(value >> 24), UInt8(value >> 16 & 0xFF), UInt8(value >> 8 & 0xFF), UInt8(value & 0xFF)])
+        data.append(UInt8(ssids.count))
+        for ssid in ssids {
+            data.append(UInt8(ssid.utf8.count))
+            data.append(contentsOf: ssid.utf8)
+        }
+        return data
+    }
+
+    /// `[length][name]`
+    static func forget(ssid: String) -> Data? {
+        guard (1...32).contains(ssid.utf8.count), hasNoControlBytes(ssid) else { return nil }
+        return Data([UInt8(ssid.utf8.count)] + Array(ssid.utf8))
+    }
+
+    /// `[version][command][result][next nonce]`
+    static func result(_ data: Data) -> PebbleCommandResult? {
+        let bytes = [UInt8](data)
+        guard bytes.count == 3 + nonceBytes, bytes[0] == version,
+              let command = PebbleCommand(rawValue: bytes[1]),
+              let result = PebbleCommandResult.Outcome(rawValue: bytes[2]) else { return nil }
+        return PebbleCommandResult(command: command, outcome: result, nonce: Data(bytes[3...]))
+    }
+}
+
+enum PebbleCommand: UInt8 {
+    case hello = 0, levels, order, forget
+}
+
+struct PebbleCommandResult: Equatable {
+    enum Outcome: UInt8 {
+        case ok = 0, badAuth, bad, lastNetwork
+    }
+
+    let command: PebbleCommand
+    let outcome: Outcome
+    let nonce: Data
 }
 
 struct PebbleWifiStatus: Equatable {

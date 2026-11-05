@@ -1,8 +1,18 @@
 import SwiftUI
 
-/// Sends a Wi-Fi network straight to the puck over Bluetooth, so the password
-/// never reaches Convex. Works with the puck offline, which is the point.
+/// Links this phone to the puck, and sends it a Wi-Fi network straight over
+/// Bluetooth, so the password never reaches Convex. Works with the puck
+/// offline, which is the point.
 struct BluetoothWifiView: View {
+    enum Purpose {
+        case addNetwork
+        /// Stops once linked: the code is needed only this one time.
+        case link
+    }
+
+    let pebbleId: String
+    var purpose = Purpose.addNetwork
+    @Environment(AppSession.self) private var session
     @Environment(\.dismiss) private var dismiss
     @State private var bluetooth = PebbleBluetooth()
     @State private var ssid = ""
@@ -22,6 +32,8 @@ struct BluetoothWifiView: View {
                 progress("Enter the code shown on the pebble when your iPhone asks for it.")
             case .ready:
                 networkForm
+            case .linked:
+                finished("Linked. Changes in the app now reach the pebble right away while its screen is on, and when it next wakes otherwise.")
             case .sending:
                 progress("Sending…")
             case .joining(let name):
@@ -37,10 +49,22 @@ struct BluetoothWifiView: View {
                 }
             }
         }
-        .navigationTitle("Add a network")
+        .navigationTitle(purpose == .link ? "Link pebble" : "Add a network")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { bluetooth.start() }
-        .onDisappear { bluetooth.stop() }
+        .onAppear {
+            let link = session.link
+            let pebbleId = pebbleId
+            link.suspend()
+            bluetooth.linkOnly = purpose == .link
+            bluetooth.onLinked = { peripheral, key in
+                link.store(pebbleId: pebbleId, peripheral: peripheral, key: key)
+            }
+            bluetooth.start()
+        }
+        .onDisappear {
+            bluetooth.stop()
+            session.link.resume()
+        }
         .onChange(of: bluetooth.phase) { _, phase in
             switch phase {
             case .connected, .saved: password = ""
@@ -61,7 +85,7 @@ struct BluetoothWifiView: View {
                 Button(device.name) { bluetooth.connect(device) }
             }
         } footer: {
-            Text("On the pebble, press BOOT and PWR together, then tap Device → Add Wi-Fi. This needs firmware 57 or later.")
+            Text("On the pebble, press BOOT and PWR together, then tap Device → Add Wi-Fi.")
         }
     }
 

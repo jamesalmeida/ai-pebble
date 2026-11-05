@@ -51,6 +51,42 @@ export const reorder = mutation({
   },
 });
 
+// fw 58: a linked phone delivers an order straight to the puck over Bluetooth,
+// then records it here so the app doesn't wait for the next firmware check.
+export const confirmApplied = mutation({
+  args: { deviceId: v.id("devices"), revision: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { deviceId, revision }) => {
+    const userId = await getAuthUserId(ctx);
+    const device = await ctx.db.get(deviceId);
+    if (!userId || !device || device.ownerUserId !== userId) throw new Error("Device not found");
+    if (!Number.isInteger(revision) || revision < 1 || revision > MAX_WIFI_REVISION) throw new Error("Invalid revision");
+    const row = await ctx.db.query("deviceWifi").withIndex("by_deviceId", q => q.eq("deviceId", deviceId)).unique();
+    if (row && revision > (row.appliedRevision ?? 0)) await ctx.db.patch(row._id, { appliedRevision: revision });
+    return null;
+  },
+});
+
+// fw 58: called only after the puck confirms over Bluetooth that it dropped this
+// network, so a later report can't bring it back. Passwords never pass through here.
+export const forget = mutation({
+  args: { deviceId: v.id("devices"), ssid: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { deviceId, ssid }) => {
+    const userId = await getAuthUserId(ctx);
+    const device = await ctx.db.get(deviceId);
+    if (!userId || !device || device.ownerUserId !== userId) throw new Error("Device not found");
+    const row = await ctx.db.query("deviceWifi").withIndex("by_deviceId", q => q.eq("deviceId", deviceId)).unique();
+    if (!row) return null;
+    await ctx.db.patch(row._id, {
+      ssids: row.ssids.filter(s => s !== ssid),
+      priority: row.priority?.filter(s => s !== ssid),
+      connected: row.connected === ssid ? null : row.connected,
+    });
+    return null;
+  },
+});
+
 export const getPriority = internalQuery({
   args: { deviceId: v.id("devices") },
   returns: v.union(v.null(), v.object({ ssids: v.array(v.string()), revision: v.number() })),
