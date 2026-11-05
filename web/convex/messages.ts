@@ -155,11 +155,13 @@ async function loadHistoryScope(
 
   const threads: HistoryThread[] = [];
   for (const thread of threadRows) {
-    const msgs = await ctx.db
+    // Newest first so a long thread keeps showing what was just said.
+    const newest = await ctx.db
       .query("messages")
       .withIndex("by_thread", (q) => q.eq("threadId", thread._id))
-      .order("asc")
+      .order("desc")
       .take(HISTORY_THREAD_MSG_TAKE);
+    const msgs = newest.reverse();
     threads.push({
       _id: thread._id,
       startedAt: thread.startedAt,

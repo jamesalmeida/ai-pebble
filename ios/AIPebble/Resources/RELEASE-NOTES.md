@@ -1,5 +1,12 @@
 # What's New
 
+## 1.0 (2026.11.5.2)
+
+- Conversations now update live: new messages appear in the conversation you have open, with no need to go back to the list. If you've scrolled up to read, it stays where you are.
+- Conversations open at the latest message.
+- On iPad, iPhone Duo and other wide screens, conversations sit in a sidebar next to the one you're reading.
+- Long conversations now show their newest 40 messages instead of stopping at the first 40 (also on the web app).
+
 ## 1.0 (2026.11.5.1)
 
 - Add a Wi-Fi network from the app over Bluetooth: Settings → Saved Wi-Fi networks → Add a network. It works even when the pebble is offline, so you can set up a new hotspot anywhere. Needs firmware 57 on the pebble.

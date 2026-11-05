@@ -40,6 +40,22 @@ If a change would burn more idle power, do not ship it as-is — skip it, gate i
 
 A clone does **not** include `web/.env.local` or `pebble/secrets.h` (both gitignored). Copy from the templates and fill from Convex env / another trusted machine — see README **After cloning / new machine**. Without them: `publish-firmware.py` dies (missing `FIRMWARE_PUBLISH_SECRET`), and a firmware build falls through to `secrets.example.h` (pink `usb`, placeholder Wi-Fi). Never print or commit the real values. On a machine that already has those files, do not ask the human to paste them.
 
+## Handoff — iOS live conversations + sidebar, app 2026.11.5.2 (2026-11-05)
+
+James: a new thread appeared live but messages in an open thread did not until he went back and re-entered it; he also wanted the list in a sidebar on his iPhone Duo and iPads. No firmware change.
+
+**Root cause (proved with a lifecycle log, two bugs):** the `messages:listHistory` subscription was a `.task` on the list, and SwiftUI cancels that when a conversation is pushed over it, so all updates stopped while a thread was open and restarted on Back. Separately, `ThreadView` got its data as a value through `navigationDestination`, which stays frozen on a pushed screen. **Rules:** `ActivityView` owns the subscriptions **above** the `NavigationStack`; views read the `@Observable` `ActivityStore` by reference. Do not move a live feed onto a view that can be covered by a push, and do not pass live data through `navigationDestination` as a value.
+
+**Layout:** sidebar when the Activity area is **>= 600 pt wide** (`sidebarMinScreenWidth`), else a pushed list. Measured width on purpose, not `NavigationSplitView`: the iPhone Duo simulator reports compact width and phone idiom, so a split view would stay one column. `store.path` is the single open-conversation state: navigation path when narrow, selection when wide, so rotating keeps it. iPhones in landscape also get the sidebar. The open conversation reads `store.all` (unfiltered); search has its own subscription in `store.matches`, so filtering the list can't blank or freeze it.
+
+**Scrolling:** opens at the latest message; follows new messages only if the reader was at the bottom. `followsLatest` is set from `onScrollPhaseChange`, not the offset (a new message also moves the bottom edge). Do not use `.defaultScrollAnchor(.bottom, for: .sizeChanges)`: it keeps a fixed distance from the bottom, dragging someone reading older messages.
+
+**Convex (`loadHistoryScope`):** a thread now returns its **newest** 40 messages, not its first 40, which hid everything new past message 40. Affects web desk and export too. In a thread over 40 messages, the row preview and the thread-level `flagged` badge only see those newest 40; `unreadFlagCount` is unaffected.
+
+**Live means the History write:** both rows land together when the turn is persisted (around the end of the reply), so a turn does not stream in word by word.
+
+**Verified:** repro and fix on simulators with a throwaway fake-feed build (no account access, nothing committed): iPhone Duo iOS 27.1 (382 pt usable, narrow), iPhone 18 Pro landscape (compact class + wide), iPad Pro 11 iOS 26.5. **Not verified:** real Convex data on device, or the physical Duo: the simulator exposes one 466x678 pt screen and ignores rotation, while James's screenshots suggest about 660 pt in portrait, so which layout each Duo posture gets needs checking on the device. agent-device taps can land wrong after `orientation`, and its `scroll` helper can produce no drag at all; use `swipe x1 y1 x2 y2` and log `onScrollPhaseChange` when testing scroll behaviour.
+
 ## Handoff — firmware 57: add Wi-Fi from the iOS app over Bluetooth (2026-11-05, published; not hardware-tested)
 
 James got a new iPhone and asked to send its hotspot to the puck from the app. **Puck:** **BOOT+PWR → Device → Add Wi-Fi** opens `SetPane::WifiAdd`. **App (build 2026.11.5.1):** Settings → Saved Wi-Fi networks → **Add a network** (`BluetoothWifiView`, `PebbleBluetooth`). The password goes phone → puck only, never Convex, and works with the puck offline. USB `--wifi-only` stays as the fallback.

@@ -174,3 +174,34 @@ test("exportHistory optional date range uses listHistory scope", async () => {
     "old hello from earlier",
   ]);
 });
+
+test("a long thread shows its newest messages, oldest of those first", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, deviceId } = await seedHistory(t);
+  const total = 45;
+  await t.run(async (ctx) => {
+    const threadId = await ctx.db.insert("threads", {
+      deviceId,
+      startedAt: 9_000,
+      title: "Long chat",
+    });
+    for (let i = 1; i <= total; i++) {
+      await ctx.db.insert("messages", {
+        deviceId,
+        threadId,
+        role: i % 2 === 1 ? "user" : "assistant",
+        text: `message ${i}`,
+        createdAt: 9_000 + i,
+      });
+    }
+  });
+
+  const history = await t
+    .withIdentity(identity(ownerId))
+    .query(api.messages.listHistory, { deviceId });
+  const long = history.threads.find((thread) => thread.title === "Long chat");
+
+  expect(long?.messages).toHaveLength(40);
+  expect(long?.messages[0].text).toBe("message 6");
+  expect(long?.messages.at(-1)?.text).toBe(`message ${total}`);
+});

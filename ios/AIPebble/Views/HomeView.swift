@@ -14,21 +14,25 @@ struct HomeView: View {
     var body: some View {
         TabView {
             Tab("Activity", systemImage: "bubble.left.and.bubble.right") {
-                NavigationStack {
-                    Group {
-                        if let pebble = selected {
-                            HistoryView(pebble: pebble)
-                        } else if pebbles == nil {
-                            ProgressView()
-                        } else {
-                            ContentUnavailableView(
-                                "No pebbles yet",
-                                systemImage: "circle.dashed",
-                                description: Text("Add a pebble in the parent web app first.")
-                            )
+                if let pebble = selected {
+                    // New identity per pebble: its search and open conversation start fresh.
+                    ActivityView(pebble: pebble) { pebbleMenu }
+                        .id(pebble.id)
+                } else {
+                    NavigationStack {
+                        Group {
+                            if pebbles == nil {
+                                ProgressView()
+                            } else {
+                                ContentUnavailableView(
+                                    "No pebbles yet",
+                                    systemImage: "circle.dashed",
+                                    description: Text("Add a pebble in the parent web app first.")
+                                )
+                            }
                         }
+                        .toolbar { pebbleMenu }
                     }
-                    .toolbar { pebbleMenu }
                 }
             }
             Tab("Settings", systemImage: "gearshape") {

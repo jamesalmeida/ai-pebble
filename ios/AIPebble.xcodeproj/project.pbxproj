@@ -18,6 +18,7 @@
 		3A25A084F09CB236B2DE62D8 /* AIPebbleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74357BE5DA43EEC0FA44A668 /* AIPebbleApp.swift */; };
 		529B1C67DA4E2D808B1094E1 /* HistoryExportFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA8412E4F495FD4CCE39CACC /* HistoryExportFormat.swift */; };
 		67AF267B65D6BA1AC9C272EA /* PebblesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65AD416417C71A94B23A8E16 /* PebblesView.swift */; };
+		757B94CAA8AC8C19BA935779 /* ActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7404B5315205B19C53AB434 /* ActivityView.swift */; };
 		7997C21AE1A8204C1850C00E /* ConvexMobile in Frameworks */ = {isa = PBXBuildFile; productRef = 22DD5BEFFEE7C9C64B23AB02 /* ConvexMobile */; };
 		87A07346A926DECD65792F94 /* PebbleBluetooth.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC0B72EA533972B827724C9A /* PebbleBluetooth.swift */; };
 		A9E8C37F67BB0933DB258EAC /* ReplayPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B299E6554D7E4F152559B16 /* ReplayPlayer.swift */; };
@@ -63,6 +64,7 @@
 		AAEAE76CC51D83F051053252 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		B1BCB2E284E036C7B4BAF3A2 /* MemoriesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoriesView.swift; sourceTree = "<group>"; };
 		B6064FF14383EFD1D375A226 /* PebbleWifiProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PebbleWifiProtocol.swift; sourceTree = "<group>"; };
+		C7404B5315205B19C53AB434 /* ActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityView.swift; sourceTree = "<group>"; };
 		C8CB4AECC54D2DFA0F6B3F7A /* RELEASE-NOTES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "RELEASE-NOTES.md"; sourceTree = "<group>"; };
 		CFFD73F98589CE182E416211 /* SystemPromptView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemPromptView.swift; sourceTree = "<group>"; };
 		D04682C3F85C836345B50A51 /* FavoritesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesView.swift; sourceTree = "<group>"; };
@@ -97,6 +99,7 @@
 		3ACC3184B1AB259A20F74636 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				C7404B5315205B19C53AB434 /* ActivityView.swift */,
 				0EDE350FEE5E8EFE47EF7337 /* AddPebbleView.swift */,
 				56098421918B2DA5F47E76A5 /* BluetoothWifiView.swift */,
 				5F84BFFE01948E6B440F3E93 /* Components.swift */,
@@ -259,6 +262,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				3A25A084F09CB236B2DE62D8 /* AIPebbleApp.swift in Sources */,
+				757B94CAA8AC8C19BA935779 /* ActivityView.swift in Sources */,
 				E6918E5A5BE8DF600D8913D3 /* AddPebbleView.swift in Sources */,
 				350AC01E1612C40570E71044 /* AppSession.swift in Sources */,
 				B2097CCE500A703CE19F3C44 /* BluetoothWifiView.swift in Sources */,
@@ -297,7 +301,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = AIPebble/Resources/AIPebble.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2026.11.5.1;
+				CURRENT_PROJECT_VERSION = 2026.11.5.2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AIPebble/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -320,7 +324,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = AIPebble/Resources/AIPebble.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2026.11.5.1;
+				CURRENT_PROJECT_VERSION = 2026.11.5.2;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AIPebble/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -372,7 +376,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026.11.5.1;
+				CURRENT_PROJECT_VERSION = 2026.11.5.2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = WZRRA4NFBY;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -437,7 +441,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2026.11.5.1;
+				CURRENT_PROJECT_VERSION = 2026.11.5.2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = WZRRA4NFBY;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

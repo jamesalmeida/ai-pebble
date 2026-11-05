@@ -1,21 +1,23 @@
 import ConvexMobile
 import SwiftUI
 
-/// History for one pebble (`messages:listHistory`): search, unread flags,
-/// favorites and export — same as the web desk Activity.
+/// Conversation list for one pebble: search, unread flags, favorites and
+/// export — same as the web desk Activity. `ActivityView` owns the live data.
 struct HistoryView: View {
     let pebble: Pebble
+    let store: ActivityStore
+    /// Rows select in place beside the conversation instead of pushing it.
+    let selectsInPlace: Bool
     @Environment(AppSession.self) private var session
-    @State private var bundle: HistoryBundle?
-    @State private var search = ""
-    @State private var query = ""
     @State private var marking = false
     @State private var exportFile: ExportFile?
     @State private var exporting = false
 
     var body: some View {
+        @Bindable var store = store
+        let query = store.query
         List {
-            if let bundle {
+            if let bundle = store.listed {
                 let unread = Int(bundle.unreadFlagCount)
                 if unread > 0 {
                     Section {
@@ -37,8 +39,12 @@ struct HistoryView: View {
                             .foregroundStyle(.secondary)
                     }
                     ForEach(bundle.threads) { thread in
-                        NavigationLink(value: thread.id) {
-                            ThreadRow(thread: thread)
+                        if selectsInPlace {
+                            selectableRow(thread)
+                        } else {
+                            NavigationLink(value: thread.id) {
+                                ThreadRow(thread: thread)
+                            }
                         }
                     }
                 }
@@ -53,10 +59,7 @@ struct HistoryView: View {
             }
         }
         .navigationTitle(pebble.name)
-        .searchable(text: $search, prompt: "Search conversations")
-        .navigationDestination(for: String.self) { threadId in
-            ThreadView(threadId: threadId, bundle: bundle)
-        }
+        .searchable(text: $store.search, prompt: "Search conversations")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 NavigationLink {
@@ -76,18 +79,20 @@ struct HistoryView: View {
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url])
         }
-        .task(id: search) {
-            // Debounce typing before re-subscribing with the new query.
-            try? await Task.sleep(for: .milliseconds(300))
-            if !Task.isCancelled { query = search.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private func selectableRow(_ thread: HistoryThread) -> some View {
+        let isOpen = store.openThreadId == thread.id
+        return Button {
+            store.path = [thread.id]
+        } label: {
+            ThreadRow(thread: thread)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
         }
-        .task(id: "\(pebble.id)|\(query)") {
-            var args: [String: ConvexEncodable?] = ["deviceId": pebble.id]
-            if !query.isEmpty { args["q"] = query }
-            for await value in session.feed("messages:listHistory", args, as: HistoryBundle.self) {
-                bundle = value
-            }
-        }
+        .buttonStyle(.plain)
+        .listRowBackground(isOpen ? Color.accentColor.opacity(0.25) : nil)
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 
     private func markSeen() async {
