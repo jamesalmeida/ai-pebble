@@ -56,6 +56,8 @@ James: a new thread appeared live but messages in an open thread did not until h
 
 **Verified:** repro and fix on simulators with a throwaway fake-feed build (no account access, nothing committed): iPhone Duo iOS 27.1 (382 pt usable, narrow), iPhone 18 Pro landscape (compact class + wide), iPad Pro 11 iOS 26.5. **Not verified:** real Convex data on device, or the physical Duo: the simulator exposes one 466x678 pt screen and ignores rotation, while James's screenshots suggest about 660 pt in portrait, so which layout each Duo posture gets needs checking on the device. agent-device taps can land wrong after `orientation`, and its `scroll` helper can produce no drag at all; use `swipe x1 y1 x2 y2` and log `onScrollPhaseChange` when testing scroll behaviour.
 
+**Release:** Convex dev deployed; `--archive-only` rehearsal of 2026.11.5.2 passed; **not uploaded to TestFlight**, which needs James's approval first (`archive-testflight.sh` header: announce **and** get approval). From a worktree the upload also needs the temporary gitignored `ios/.env.local` noted in the firmware 57 handoff. Until it's uploaded, the web desk has the newest-40 change and the app does not have the rest.
+
 ## Handoff — firmware 57: add Wi-Fi from the iOS app over Bluetooth (2026-11-05, published; not hardware-tested)
 
 James got a new iPhone and asked to send its hotspot to the puck from the app. **Puck:** **BOOT+PWR → Device → Add Wi-Fi** opens `SetPane::WifiAdd`. **App (build 2026.11.5.1):** Settings → Saved Wi-Fi networks → **Add a network** (`BluetoothWifiView`, `PebbleBluetooth`). The password goes phone → puck only, never Convex, and works with the puck offline. USB `--wifi-only` stays as the fallback.
