@@ -1343,10 +1343,19 @@ static bool initTouch() {
 }
 
 static bool initPmu() {
-  if (!gPmu.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL)) {
+  // The first write sometimes fails after a reset. Without this chip there is no
+  // PWR button and no battery reading until the next restart, so try again.
+  int attempts = 0;
+  bool found = false;
+  while (!found && attempts < 5) {
+    if (attempts++) delay(20);
+    found = gPmu.begin(Wire, AXP2101_SLAVE_ADDRESS, IIC_SDA, IIC_SCL);
+  }
+  if (!found) {
     Serial.println("AXP2101 missing");
     return false;
   }
+  if (attempts > 1) Serial.printf("AXP2101 found on try %d\n", attempts);
   // Fuel gauge for the settings meter. Do not retune rails or charge
   // voltage. Cap CC at 200 mA (cell max on this puck). Leave PEK
   // long-press off-time at the chip default (~4 s).
