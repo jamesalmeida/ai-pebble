@@ -639,6 +639,7 @@ static void drawWifiAddPane();
 static void startWifiAdd();
 static void stopWifiAdd(bool rejoin);
 static void phoneRadioHold();
+static bool phoneConnected();
 static void phoneRadioQuiesce();
 static void phoneRadioOffNow();
 static void checkFwUpdate();
@@ -1036,11 +1037,13 @@ static void drawBatteryIcon(int16_t x, int16_t y, int16_t scale,
 
 // Settings strip: label + icon + percent. Not a row — redraw this
 // alone when the snap changes so settings does not flash.
+static bool gHeaderWifi = false, gHeaderPhone = false;  // As painted.
 static void drawBatteryMeter(const BatSnap &s) {
   char value[12];
   batLabel(s, value, sizeof(value));
-  ui::batteryHeader(*gfx, s.pct, s.chg, value);
-
+  gHeaderWifi = wifiHasIp();
+  gHeaderPhone = phoneConnected();
+  ui::batteryHeader(*gfx, s.pct, s.chg, value, gHeaderWifi, gHeaderPhone);
 }
 
 static bool settingsShowsBattery() {
@@ -1049,7 +1052,7 @@ static bool settingsShowsBattery() {
 
 static void presentSettingsBat(const BatSnap &s) {
   if (!settingsShowsBattery()) return;
-  if (batSame(s, gBat)) return;
+  if (batSame(s, gBat) && gHeaderWifi == wifiHasIp() && gHeaderPhone == phoneConnected()) return;
   gBat = s;
   drawBatteryMeter(s);
   present();
@@ -1738,6 +1741,23 @@ static void persistRotPref() { prefs.putUChar("rot", gRotPref); }
 static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
 static void persistBrt() { prefs.putUChar("brt", gBrt); }
+
+// A restart would otherwise lose the thread: tapping BOOT brings this back, and
+// holding from there continues it. Runs after playback, once per turn. Wi-Fi
+// passwords share this small partition, so they always win the space.
+static const size_t kSavedReplyMax = 2000;
+static const size_t kNvsSpareEntries = 140;
+static String gSavedReply;
+static void saveLastReply() {
+  String reply = gLastReply;
+  if (reply.length() > kSavedReplyMax) {
+    size_t cut = kSavedReplyMax;
+    while (cut && (uint8_t(reply[cut]) & 0xC0) == 0x80) --cut;  // Whole UTF-8 characters.
+    reply = reply.substring(0, cut);
+  }
+  if (reply == gSavedReply || prefs.freeEntries() < kNvsSpareEntries) return;
+  if (prefs.putString("lastReply", reply) == reply.length()) gSavedReply = reply;
+}
 static void persistVol() { prefs.putUChar("vol", gVol); }
 static uint16_t snapIdleSec(uint32_t sec) {
   if (sec == 0) return 0;
@@ -2737,6 +2757,7 @@ static const size_t kPhoneLeakLimit = 24 * 1024; // Heap lost across restarts be
 static std::atomic<PhoneRadio> gPhoneRadio{PhoneRadio::Off};
 static std::atomic<bool> gPhoneWant{false}, gPhoneTaskLive{false}, gPhoneStartFailed{false};
 static bool gPhoneHold = true, gPhoneProven = false, gPhoneHaveKey = false;
+static bool gWifiAddShownAsked = false, gWifiAddShownPhone = false;  // As painted.
 static uint32_t gPhoneQuietUntil = 0, gPhoneLinkedAt = 0;
 static uint8_t gPhoneKey[pebble_ble::kKeyBytes];
 // Voice needs internal heap for TLS more than the phone needs Bluetooth. If each
@@ -2830,7 +2851,13 @@ static void phoneRadioOffNow() {
   }
 }
 
-// The Add Wi-Fi page needs the stack up before it can show a code. A tap, never voice.
+// A phone that proved its key, not just anything connected. Stale once the radio stops.
+static bool phoneConnected() {
+  return gPhoneProven && gPhoneRadio.load() == PhoneRadio::On &&
+         pebble_ble::link() != pebble_ble::Link::Advertising;
+}
+
+// The Bluetooth page needs the stack up before it can show a code. A tap, never voice.
 static bool phoneRadioReady() {
   const uint32_t t0 = millis();
   while (gPhoneRadio.load() != PhoneRadio::On && millis() - t0 < 3000) {
@@ -2851,6 +2878,8 @@ static void ensurePhoneKey() {
 
 static void drawWifiAddPane() {
   applyBright();
+  gWifiAddShownAsked = pebble_ble::pairingAsked();
+  gWifiAddShownPhone = phoneConnected();
   char code[8];
   snprintf(code, sizeof(code), "%03lu %03lu", (unsigned long)(gWifiAddCode / 1000),
            (unsigned long)(gWifiAddCode % 1000));
@@ -2863,11 +2892,14 @@ static void drawWifiAddPane() {
       v.detail = "Go back and try again";
       break;
     case WifiAddUi::Waiting:
-      v.code = code;
       v.name = gWifiAddName;
-      if (gWifiAddLink == pebble_ble::Link::Connected) {
+      if (gWifiAddShownAsked) {
+        v.code = code;
         v.line = "Enter this code on your phone";
         v.detail = "Your phone will ask for it";
+      } else if (gWifiAddShownPhone) {
+        v.line = "Phone connected";
+        v.detail = "Changes arrive right away";
       } else {
         v.line = "Open AI Pebble on your phone";
         v.detail = "Then choose this pebble";
@@ -3056,7 +3088,8 @@ static void pollWifiAdd() {
   if (gWifiAddUi == WifiAddUi::Joining) pollWifiAddJoin(now);
   const bool done = gWifiAddClosing && int32_t(now - gWifiAddDoneAt) >= 0;
   if (done || int32_t(now - gWifiAddDeadline) >= 0) { closeWifiAdd(); return; }
-  if (gWifiAddUi != painted || gWifiAddLink != paintedLink || gWifiAddReason != paintedReason) {
+  if (gWifiAddUi != painted || gWifiAddLink != paintedLink || gWifiAddReason != paintedReason ||
+      gWifiAddShownAsked != pebble_ble::pairingAsked() || gWifiAddShownPhone != phoneConnected()) {
     drawWifiAddPane();
   }
 }
@@ -3209,6 +3242,8 @@ void loadConfig() {
   } else {
     gIdleSec = kIdleDefaultSec;
   }
+  gSavedReply = prefs.isKey("lastReply") ? prefs.getString("lastReply", "") : "";
+  gLastReply = gSavedReply;
   gToken = prefs.isKey("token") ? prefs.getString("token", "") : "";
   gSite = prefs.isKey("site") ? prefs.getString("site", "") : "";
   gWifiN = prefs.getUChar("nWifi", 0);
@@ -5710,4 +5745,5 @@ void loop() {
   gSpeechBody = "";
   showLastReply();
   discardPwrEvents();
+  saveLastReply();
 }

@@ -20,7 +20,7 @@ def main():
                         "-o", str(binary)], check=True)
         if "--wifi-only" in sys.argv:
             subprocess.run([str(binary), str(temp), "--wifi-only"], check=True)
-            for state in ("connected", "disconnected", "searching", "trying", "add-pairing", "add-paired", "add-connected"):
+            for state in ("connected", "disconnected", "searching", "trying", "add-waiting", "add-linked", "add-pairing", "add-paired", "add-connected"):
                 Image.open(temp / f"wifi-{state}.ppm").save(OUT / f"wifi-{state}.png")
             print(f"Wi-Fi preview: {OUT / 'index.html'}#device-wifi")
             return
@@ -38,6 +38,8 @@ def main():
             draw.text((x+233, y-38), name, fill=(157, 177, 185), font=font, anchor="mt")
             image.save(OUT / f"{filename}.png")
         sheet.save(OUT / "overview.png")
+        for name in ("settings-links-wifi", "settings-links-none"):
+            Image.open(temp / f"{name}.ppm").save(OUT / f"{name}.png")
         update_panels = ("0", "42", "100", "checking", "restarting", "failed")
         for stage in update_panels:
             Image.open(temp / f"update-{stage}.ppm").save(OUT / f"update-{stage}.png")

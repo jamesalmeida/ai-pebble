@@ -258,13 +258,32 @@ template<class Canvas> void backButton(Canvas &c) {
   chevron(c,backX-4,backY,-1,accent);
   rect(c,backX-4,backY-2,16,4,accent);
 }
-template<class Canvas> void batteryHeader(Canvas &c,int pct,bool charging,const char *value) {
-  rect(c,158,80,218,32,black);
+template<class Canvas> void iconLine(Canvas &c,int x0,int y0,int x1,int y1,uint16_t color) {
+  const int steps=std::max(std::abs(x1-x0),std::abs(y1-y0))/2;
+  for(int i=0;i<=steps;++i)
+    rect(c,(x0+(x1-x0)*i/steps)&~1,(y0+(y1-y0)*i/steps)&~1,4,2,color);
+}
+template<class Canvas> void wifiIcon(Canvas &c,int x,int y,uint16_t color) {
+  rect(c,x-2,y+20,4,4,color);
+  for(int r:{11,20}) for(int i=124;i<=164;++i)
+    rect(c,(x-2+sine(i+48)*r/1024)&~1,(y+22+sine(i)*r/1024)&~1,4,4,color);
+}
+template<class Canvas> void bluetoothIcon(Canvas &c,int x,int y,uint16_t color) {
+  rect(c,x-2,y,4,26,color);
+  iconLine(c,x,y,x+8,y+6,color); iconLine(c,x+8,y+6,x-10,y+20,color);
+  iconLine(c,x,y+24,x+8,y+18,color); iconLine(c,x+8,y+18,x-10,y+4,color);
+}
+// Lit only for a working link: an IP address, and a phone that proved its key.
+template<class Canvas> void batteryHeader(Canvas &c,int pct,bool charging,const char *value,bool wifi=false,bool phone=false) {
+  rect(c,120,80,246,32,black);
   const uint16_t color=pct>=0 && pct<=15 ? amber : muted;
-  rect(c,174,88,36,18,color); rect(c,210,94,4,6,color);
-  rect(c,178,92,28,10,black);
-  if(pct>=0) rect(c,178,92,(pct*28/100)&~1,10,charging?accent:color);
-  text(c,value,228,80,label,charging?accent:muted);
+  rect(c,130,88,36,18,color); rect(c,166,94,4,6,color);
+  rect(c,134,92,28,10,black);
+  if(pct>=0) rect(c,134,92,(pct*28/100)&~1,10,charging?accent:color);
+  text(c,value,184,80,label,charging?accent:muted);
+  const uint16_t off=fade(muted,0.5f);
+  wifiIcon(c,320,84,wifi?accent:off);
+  bluetoothIcon(c,354,84,phone?accent:off);
 }
 template<class Canvas> void settingsIcon(Canvas &c,int x,int y,int kind) {
   disc(c,x,y,44,surface);
@@ -334,20 +353,20 @@ template<class Canvas> void settings(Canvas &c,SettingsPage page,const SettingsV
     pill(c,82,228,144,44,surface);
     center(c,"Retry",238,small,v.wifiRetryEnabled?accent:muted,surface,154);
     pill(c,238,228,144,44,surface);
-    center(c,"Add Wi-Fi",238,small,accent,surface,310);
+    center(c,"Bluetooth",238,small,accent,surface,310);
     center(c,"Firmware",284,label,muted);
     pill(c,162,316,140,56,surface);
     center(c,v.firmware,323,body,accent,surface);
     center(c,"Tap for updates",392,small,muted);
   }
 }
-// fw 57: Add Wi-Fi from the phone. With a code the page is the pairing step.
+// fw 57: the phone's way in. A code appears only once a phone asks to pair.
 struct WifiSetupValues {
   const char *code, *line, *detail, *name;
 };
 template<class Canvas> void wifiSetup(Canvas &c,const WifiSetupValues &v) {
   c.fillScreen(black);
-  center(c,"Add Wi-Fi",38,title);
+  center(c,"Bluetooth",38,title);
   backButton(c);
   if(v.code) {
     center(c,"Pairing code",136,label,muted);

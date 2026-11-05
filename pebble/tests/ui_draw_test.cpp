@@ -88,7 +88,8 @@ int main() {
   for(const char *level:{"0%","10%","100%"}) for(const char *idle:{"off","30s","1m","2m","5m","10m","15m"}) {
     const ui::SettingsValues v{level,level,idle,"auto","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW","41",true,true,true,true,true,true,true};
     for(auto page:{ui::SettingsPage::Home,ui::SettingsPage::Sound,ui::SettingsPage::Display,ui::SettingsPage::Sleep,ui::SettingsPage::Device}) {
-      ui::settings(c,page,v);ui::batteryHeader(c,100,true,"100% chg");c.roundSafe();
+      ui::settings(c,page,v);ui::batteryHeader(c,100,true,"100% chg",true,true);c.roundSafe();
+      assert(ui::width("100% chg",ui::label)+184<=294);  // Clear of the Wi-Fi icon.
     }
   }
   for(const char *detail:{"Connected","Searching...","No saved networks found","Trying WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"}) {
@@ -103,6 +104,7 @@ int main() {
     ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Then choose this pebble","AI Pebble 1F20"});c.roundSafe();
     ui::wifiSetup(c,{nullptr,"Connected",ssid,nullptr});c.roundSafe();
     ui::wifiSetup(c,{nullptr,"Phone linked","Changes now arrive right away",nullptr});c.roundSafe();
+    ui::wifiSetup(c,{nullptr,"Phone connected","Changes arrive right away","AI Pebble 1F20"});c.roundSafe();
     ui::wifiSetup(c,{nullptr,ssid,"Staying on WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW for now",nullptr});c.roundSafe();
   }
   for(int transport=0;transport<=2;++transport) {

@@ -85,7 +85,7 @@ struct BluetoothWifiView: View {
                 Button(device.name) { bluetooth.connect(device) }
             }
         } footer: {
-            Text("On the pebble, press BOOT and PWR together, then tap Device → Add Wi-Fi.")
+            Text("On the pebble, press BOOT and PWR together, then tap Device → Bluetooth.")
         }
     }
 

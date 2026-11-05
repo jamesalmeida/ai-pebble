@@ -26,6 +26,8 @@ void dropLink();
 void openPairing(uint32_t code, const uint8_t *key);
 void closePairing(uint32_t hiddenCode);
 bool takeKeyRead();
+// A phone has started pairing, so its code needs to be on screen.
+bool pairingAsked();
 
 bool takeCredentials(Credentials &out);
 bool takeBadWrite();

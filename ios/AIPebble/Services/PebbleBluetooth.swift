@@ -2,7 +2,7 @@ import CoreBluetooth
 import Foundation
 import Observation
 
-/// Finds a puck showing its Add Wi-Fi page, links this phone to it, and can
+/// Finds a puck showing its Bluetooth page, links this phone to it, and can
 /// send it one network.
 ///
 /// Reading the status characteristic needs an authenticated link, so iOS asks
@@ -208,7 +208,7 @@ extension PebbleBluetooth: CBCentralManagerDelegate {
             break  // The puck closes the page itself once it's done.
         default:
             waitId += 1
-            phase = .failed("The pebble disconnected. Open Add Wi-Fi on it and try again.")
+            phase = .failed("The pebble disconnected. Open its Bluetooth page and try again.")
         }
     }
 }
@@ -264,7 +264,7 @@ extension PebbleBluetooth: CBPeripheralDelegate {
 
     private func finishLinking(_ value: Data?, error: Error?) {
         guard error == nil, let value, value.count == PebbleWifiProtocol.keyBytes, let peripheral else {
-            if linkOnly { fail("The pebble didn't finish linking. Open Add Wi-Fi on it and try again.") }
+            if linkOnly { fail("The pebble didn't finish linking. Open its Bluetooth page and try again.") }
             return
         }
         onLinked?(peripheral.identifier, value)

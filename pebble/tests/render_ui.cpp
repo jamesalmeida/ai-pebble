@@ -37,10 +37,14 @@ int main(int argc,char **argv) {
     for(int i=0;i<4;++i) {
       const ui::SettingsValues values{"80%","80%","5m","90°",i==0?"Home Wi-Fi":"Not connected","57",
         false,true,true,true,true,true,true,details[i],i==1 || i==3};
-      ui::settings(c,ui::SettingsPage::Device,values);ui::batteryHeader(c,71,false,"71%");
+      ui::settings(c,ui::SettingsPage::Device,values);ui::batteryHeader(c,71,false,"71%",i==0,i==0);
       c.save(dir+"/wifi-"+states[i]+".ppm");
     }
-    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Then choose this pebble","AI Pebble 1F20"});
+    ui::wifiSetup(c,{nullptr,"Open AI Pebble on your phone","Then choose this pebble","AI Pebble 1F20"});
+    c.save(dir+"/wifi-add-waiting.ppm");
+    ui::wifiSetup(c,{nullptr,"Phone connected","Changes arrive right away","AI Pebble 1F20"});
+    c.save(dir+"/wifi-add-linked.ppm");
+    ui::wifiSetup(c,{"482 913","Enter this code on your phone","Your phone will ask for it","AI Pebble 1F20"});
     c.save(dir+"/wifi-add-pairing.ppm");
     ui::wifiSetup(c,{nullptr,"Phone connected","Finish on your phone",nullptr});
     c.save(dir+"/wifi-add-paired.ppm");
@@ -86,9 +90,15 @@ int main(int argc,char **argv) {
   for(auto page:{ui::SettingsPage::Home,ui::SettingsPage::Sound,ui::SettingsPage::Display,
                  ui::SettingsPage::Sleep,ui::SettingsPage::Device}) {
     ui::settings(c,page,values);
-    ui::batteryHeader(c,71,false,"71%");
+    ui::batteryHeader(c,71,false,"71%",true,true);
     c.save(dir+"/settings-"+std::to_string(index++)+".ppm");
   }
+  ui::settings(c,ui::SettingsPage::Home,values);
+  ui::batteryHeader(c,71,false,"71%",true,false);
+  c.save(dir+"/settings-links-wifi.ppm");
+  ui::settings(c,ui::SettingsPage::Home,values);
+  ui::batteryHeader(c,100,true,"100% chg",false,false);
+  c.save(dir+"/settings-links-none.ppm");
   c.fillScreen(0);
   const char *lines[]={"Carrots are bright","orange. They're crunchy","and sweet when you eat","them raw. Rabbits love","them too!"};
   for(int i=0;i<5;++i) ui::text(c,lines[i],ui::replyLeft,124+i*ui::replyLineH,ui::body);

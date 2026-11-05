@@ -29,7 +29,7 @@ namespace {
 // NVS, Wi-Fi and the panel stay on the loop task.
 std::atomic<Link> gLink{Link::Advertising};
 std::atomic<bool> gCredentialsReady{false}, gBadWrite{false}, gAuthFailed{false};
-std::atomic<bool> gPairingOpen{false}, gKeyRead{false};
+std::atomic<bool> gPairingOpen{false}, gKeyRead{false}, gPairingAsked{false};
 std::atomic<bool> gCommandReady{false}, gCommandBad{false};
 Credentials gCredentials;
 Assembler gAssembler;
@@ -53,12 +53,17 @@ void wipe(Credentials &c) {
 
 class ServerEvents : public BLEServerCallbacks {
   void onConnect(BLEServer *) override { gLink.store(Link::Connected); }
-  void onDisconnect(BLEServer *) override { gLink.store(Link::Advertising); }
+  void onDisconnect(BLEServer *) override {
+    gPairingAsked.store(false);
+    gLink.store(Link::Advertising);
+  }
 };
 
 class Security : public BLESecurityCallbacks {
-  void onPassKeyNotify(uint32_t) override {}  // The default prints the code to serial.
+  // The default prints the code to serial.
+  void onPassKeyNotify(uint32_t) override { gPairingAsked.store(true); }
   void onAuthenticationComplete(ble_gap_conn_desc *desc) override {
+    gPairingAsked.store(false);
     if (desc->sec_state.encrypted && desc->sec_state.authenticated) gLink.store(Link::Paired);
     else gAuthFailed.store(true);
   }
@@ -146,6 +151,7 @@ bool start(const char *name, uint32_t code) {
   gAuthFailed.store(false);
   gPairingOpen.store(false);
   gKeyRead.store(false);
+  gPairingAsked.store(false);
   gCommandReady.store(false);
   gCommandBad.store(false);
   esp_fill_random(gNonce, sizeof(gNonce));
@@ -255,6 +261,7 @@ void closePairing(uint32_t hiddenCode) {
 }
 
 bool takeKeyRead() { return gKeyRead.exchange(false); }
+bool pairingAsked() { return gPairingAsked.load(); }
 
 bool takeCredentials(Credentials &out) {
   if (!gCredentialsReady.load(std::memory_order_acquire)) return false;
