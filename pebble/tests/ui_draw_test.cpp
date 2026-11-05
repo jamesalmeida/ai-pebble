@@ -95,8 +95,15 @@ int main() {
     const ui::SettingsValues v{"80%","80%","5m","90°","Not connected","52",false,true,true,true,true,true,true,detail,true};
     ui::settings(c,ui::SettingsPage::Device,v);c.roundSafe();
   }
-  assert(ui::wifiRetryTarget(233,250) && !ui::valueTarget(233,250));
-  assert(!ui::wifiRetryTarget(233,330) && ui::valueTarget(233,330));
+  assert(ui::wifiRetryTarget(154,250) && !ui::wifiAddTarget(154,250) && !ui::valueTarget(154,250));
+  assert(ui::wifiAddTarget(310,250) && !ui::wifiRetryTarget(310,250) && !ui::valueTarget(310,250));
+  assert(!ui::wifiRetryTarget(233,250) && !ui::wifiAddTarget(233,250)); // Gap between the two buttons.
+  assert(!ui::wifiRetryTarget(233,330) && !ui::wifiAddTarget(233,330) && ui::valueTarget(233,330));
+  for(const char *ssid:{"Phone","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"}) {
+    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Saved Wi-Fi, then Add a network","AI Pebble 1F20"});c.roundSafe();
+    ui::wifiSetup(c,{nullptr,"Connected",ssid,nullptr});c.roundSafe();
+    ui::wifiSetup(c,{nullptr,ssid,"Staying on WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW for now",nullptr});c.roundSafe();
+  }
   for(int transport=0;transport<=2;++transport) {
     c.fillScreen(0);
     for(int line=0;line<ui::replyVisible;++line)

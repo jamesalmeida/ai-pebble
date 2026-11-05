@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0 (2026.11.5.1)
+
+- Add a Wi-Fi network from the app over Bluetooth: Settings → Saved Wi-Fi networks → Add a network. It works even when the pebble is offline, so you can set up a new hotspot anywhere. Needs firmware 57 on the pebble.
+
 ## 1.0 (2026.10.31.2)
 
 - Fixed “Couldn't save” on every settings change: changes were saving on the server, but the app misread the server's reply. Starring replies, renaming and memory changes had the same problem.

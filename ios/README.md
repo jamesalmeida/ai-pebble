@@ -26,7 +26,7 @@ ConvexMobile ships arm64-only simulator binaries, so x86_64 simulators are exclu
 | `AIPebble/Services/PebbleAuthProvider.swift` | Email + password sign-in via Convex Auth `auth:signIn` (same Password provider as the web desk). Refresh token in the Keychain; refreshes are serialized because Convex Auth refresh tokens are single-use. |
 | `AIPebble/Services/AppSession.swift` | `ConvexClientWithAuth` + signed-in state. |
 | `AIPebble/Models/Models.swift` | Decodable mirrors of `devices:list` / `messages:listHistory`. |
-| `AIPebble/Views/` | Sign in, pebble picker, Activity (search, flags, export, favorites + replay, stars), Settings (all desk settings, memories, Wi-Fi order, latency log, system prompt, add pebble). |
+| `AIPebble/Views/` | Sign in, pebble picker, Activity (search, flags, export, favorites + replay, stars), Settings (all desk settings, memories, Wi-Fi order, add Wi-Fi over Bluetooth, latency log, system prompt, add pebble). |
 | `scripts/archive-testflight.sh` | Archive + upload (template from `template-ios-docs`). |
 | `docs/TESTFLIGHT-RELEASE.md` | One-time App Store Connect setup and release steps. |
 

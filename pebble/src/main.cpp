@@ -15,6 +15,7 @@ namespace ui = pebble_ui;
 #include "utter_tls.h"
 #include "wifi_fallback.h"
 #include "wifi_priority.h"
+#include "ble_wifi_setup.h"
 #include "mbedtls/base64.h"
 #include <base64.h>
 #include <math.h>
@@ -26,6 +27,8 @@ namespace ui = pebble_ui;
 #include <esp_ota_ops.h>
 #include <esp_sleep.h>
 #include <esp_wifi.h>
+#include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <driver/gpio.h>
 #include "mbedtls/md.h"
 #include "mbedtls/sha256.h"
@@ -343,6 +346,9 @@ static bool gSleepVbusEdge = false;
 // reset around 40–60 s (James). Wake begins the MRU join
 // (non-blocking, off the utter path).
 static bool gWifiSleeping = false;
+// fw 57: true only while the Add Wi-Fi page has Bluetooth up. Wi-Fi and BLE
+// share one radio, and IDF requires modem sleep while both run.
+static bool gBleRadioOn = false;
 static pebble_wifi::Fallback gWifiFallback;
 static bool gWifiPromotePending = false;
 static bool gWifiScanPending = false, gWifiUseScanOrder = false;
@@ -392,7 +398,7 @@ static void beginSavedJoin(int index) {
   if (gWifiUseScanOrder) index = gWifiCandidates[index];
   gWifiTrying = index;
   gWifiDisconnectReason.store(0, std::memory_order_relaxed);
-  WiFi.setSleep(false);
+  WiFi.setSleep(gBleRadioOn);
   WiFi.setAutoReconnect(false);
   if (WiFi.getMode() == WIFI_OFF) {
     WiFi.mode(WIFI_STA);
@@ -573,7 +579,7 @@ static String gSpeechBody;
 static bool gSpeechEyebrow = false;
 
 enum class Screen : uint8_t { Idle, Reply, Settings };
-enum class SetPane : uint8_t { Main, Sound, Display, Sleep, Device, Fw };
+enum class SetPane : uint8_t { Main, Sound, Display, Sleep, Device, Fw, WifiAdd };
 static Screen gScreen = Screen::Idle;
 static Screen gSettingsFrom = Screen::Idle;
 static SetPane gSetPane = SetPane::Main;
@@ -618,6 +624,9 @@ static void resetSettingsTouch();
 static void waitBootReleased();
 static bool readRawTouch(int16_t *nx, int16_t *ny);
 static void drawFwPane();
+static void drawWifiAddPane();
+static void startWifiAdd();
+static void stopWifiAdd(bool rejoin);
 static void checkFwUpdate();
 static void confirmFwOta();
 static bool runOta(bool force);
@@ -1020,8 +1029,12 @@ static void drawBatteryMeter(const BatSnap &s) {
 
 }
 
+static bool settingsShowsBattery() {
+  return gScreen == Screen::Settings && gSetPane != SetPane::Fw && gSetPane != SetPane::WifiAdd;
+}
+
 static void presentSettingsBat(const BatSnap &s) {
-  if (gScreen != Screen::Settings || gSetPane == SetPane::Fw) return;
+  if (!settingsShowsBattery()) return;
   if (batSame(s, gBat)) return;
   gBat = s;
   drawBatteryMeter(s);
@@ -1057,7 +1070,7 @@ static bool startWifiSearch() {
   gWifiScanMatched = -1;
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
+  WiFi.setSleep(gBleRadioOn);
   WiFi.disconnect(false, false);
   WiFi.scanDelete();
   gWifiSleeping = false;
@@ -1148,6 +1161,10 @@ static void showSettings() {
   applyBright();
   if (gSetPane == SetPane::Fw) {
     drawFwPane();
+    return;
+  }
+  if (gSetPane == SetPane::WifiAdd) {
+    drawWifiAddPane();
     return;
   }
   paintSettingsMain(true);
@@ -1271,6 +1288,7 @@ static void drawFwPane() {
 }
 
 static void hideSettings() {
+  stopWifiAdd(true);
   gSetPane = SetPane::Main;
   gFwUi = FwUi::Idle;
   gFwRemote = 0;
@@ -1552,6 +1570,7 @@ static void runAsleepWait() {
 // begins the MRU join off the utter path.
 static void enterSleep() {
   if (gAsleep) return;
+  stopWifiAdd(false);
   gStopPlay = true;
   stopOrb();
   gAsleep = true;
@@ -1629,7 +1648,7 @@ static void pollAwakeBattery() {
   const BatSnap s = readBattery();
   const bool wasWarn = gBatWarn;
   applyBatFlags(s);
-  if (gScreen == Screen::Settings && gSetPane != SetPane::Fw) {
+  if (settingsShowsBattery()) {
     presentSettingsBat(s);
     gBat = s;
   } else {
@@ -1651,7 +1670,7 @@ static void pollAwakeBattery() {
 // last-reply resets gIdleAt so they get a full window to read —
 // do not enterSleep when playback ends. 0 seconds = disabled.
 static bool canIdleSleep() {
-  if (!gIdleSec || gAsleep || gOtaBusy) return false;
+  if (!gIdleSec || gAsleep || gOtaBusy || gBleRadioOn) return false;
   if (gOrb == OrbMode::Listening || gOrb == OrbMode::Thinking) return false;
   if (gAudioPlaying || gReplaying || gTurnLive) return false;
   const uint32_t limitMs = (uint32_t)gIdleSec * 1000u;
@@ -2093,6 +2112,14 @@ static void handleFwTap(int16_t x, int16_t y) {
 static void handleSettingsTap(int16_t x, int16_t y) {
   noteIdleActivity();
   if (gSetPane == SetPane::Fw) { handleFwTap(x, y); return; }
+  if (gSetPane == SetPane::WifiAdd) {
+    if (ui::hit(x, y, ui::backX, ui::backY, ui::backR+6)) {
+      stopWifiAdd(true);
+      gSetPane = SetPane::Device;
+      showSettings();
+    }
+    return;
+  }
   if (ui::hit(x, y, ui::backX, ui::backY, ui::backR+6)) {
     if (gSetPane == SetPane::Main) hideSettings();
     else { gSetPane = SetPane::Main; showSettings(); }
@@ -2128,6 +2155,8 @@ static void handleSettingsTap(int16_t x, int16_t y) {
     if (direction) { bumpIdle(direction); changed = true; }
   } else if (gSetPane == SetPane::Device && ui::wifiRetryTarget(x, y)) {
     if (startWifiSearch()) changed = true;
+  } else if (gSetPane == SetPane::Device && ui::wifiAddTarget(x, y)) {
+    startWifiAdd();
   } else if (gSetPane == SetPane::Device && ui::valueTarget(x, y)) {
     gSetPane = SetPane::Fw; gFwUi = FwUi::Idle; gFwRemote = 0;
     changed = true;
@@ -2656,6 +2685,241 @@ static bool removeWifi(const String &ssid) {
   return true;
 }
 
+// fw 57: add a network from the iOS app. Bluetooth exists only on this page;
+// sleep, BOOT, Back and the timeout all shut the stack down. The screen code
+// proves the phone is in the same room as the puck.
+enum class WifiAddUi : uint8_t {
+  Unavailable, Waiting, Paired, Joining, Connected, Saved, JoinFailed, Refused, Full,
+};
+static const uint32_t kWifiAddSessionMs = 180000;  // Nobody came: radio off.
+static const uint32_t kWifiAddExtendMs = 120000;   // Typing a hotspot password.
+static const uint32_t kWifiAddJoinMs = 20000;
+static const uint32_t kWifiAddDoneMs = 3000;       // Let the phone read the result.
+static const uint8_t kWifiAddMaxAuthFails = 3;
+static const size_t kWifiAddMinHeap = 64 * 1024;
+static WifiAddUi gWifiAddUi = WifiAddUi::Waiting;
+static uint32_t gWifiAddCode = 0, gWifiAddDeadline = 0, gWifiAddJoinAt = 0, gWifiAddDoneAt = 0;
+static uint8_t gWifiAddAuthFails = 0;
+static bool gWifiAddClosing = false, gWifiAddChanged = false;
+static pebble_ble::Link gWifiAddLink = pebble_ble::Link::Advertising;
+static pebble_ble::Reason gWifiAddReason = pebble_ble::Reason::None;
+static String gWifiAddSsid;
+static char gWifiAddName[24];
+
+static void reportWifiNames();
+
+static void drawWifiAddPane() {
+  applyBright();
+  char code[8];
+  snprintf(code, sizeof(code), "%03lu %03lu", (unsigned long)(gWifiAddCode / 1000),
+           (unsigned long)(gWifiAddCode % 1000));
+  const char *ssid = gWifiAddSsid.c_str();
+  String stay;
+  ui::WifiSetupValues v{nullptr, "", "", nullptr};
+  switch (gWifiAddUi) {
+    case WifiAddUi::Unavailable:
+      v.line = "Bluetooth isn't available";
+      v.detail = "Go back and try again";
+      break;
+    case WifiAddUi::Waiting:
+      v.code = code;
+      v.name = gWifiAddName;
+      if (gWifiAddLink == pebble_ble::Link::Connected) {
+        v.line = "Enter this code on your phone";
+        v.detail = "Your phone will ask for it";
+      } else {
+        v.line = "Open AI Pebble on your phone";
+        v.detail = "Saved Wi-Fi, then Add a network";
+      }
+      break;
+    case WifiAddUi::Paired:
+      v.line = "Phone connected";
+      v.detail = "Enter the network on your phone";
+      break;
+    case WifiAddUi::Joining:
+      v.line = "Trying";
+      v.detail = ssid;
+      break;
+    case WifiAddUi::Connected:
+      v.line = "Connected";
+      v.detail = ssid;
+      break;
+    case WifiAddUi::Saved:
+      stay = "Staying on " + WiFi.SSID() + " for now";
+      v.line = "Saved";
+      v.detail = stay.c_str();
+      break;
+    case WifiAddUi::JoinFailed:
+      v.line = gWifiAddReason == pebble_ble::Reason::NotFound ? "Can't find it"
+        : gWifiAddReason == pebble_ble::Reason::Password ? "Check the password" : "Couldn't join";
+      v.detail = ssid;
+      break;
+    case WifiAddUi::Refused:
+      v.line = "Couldn't save that";
+      v.detail = "Check the name and password";
+      break;
+    case WifiAddUi::Full:
+      v.line = "Wi-Fi list is full";
+      v.detail = "Remove a network first";
+      break;
+  }
+  ui::wifiSetup(*gfx, v);
+  present();
+  gScreen = Screen::Settings;
+}
+
+static void startWifiAdd() {
+  if (gBleRadioOn || gAsleep || gOtaBusy || gBatCrit) return;
+  gSetPane = SetPane::WifiAdd;
+  gWifiAddUi = WifiAddUi::Waiting;
+  gWifiAddLink = pebble_ble::Link::Advertising;
+  gWifiAddAuthFails = 0;
+  gWifiAddClosing = gWifiAddChanged = false;
+  gWifiAddSsid = "";
+  gWifiAddCode = esp_random() % 1000000u;
+  const uint64_t mac = ESP.getEfuseMac();
+  snprintf(gWifiAddName, sizeof(gWifiAddName), "AI Pebble %02X%02X",
+           unsigned((mac >> 32) & 0xff), unsigned((mac >> 40) & 0xff));
+  const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  Serial.printf("ble on heap %u\n", unsigned(heap));
+  gBleRadioOn = heap >= kWifiAddMinHeap;
+  if (gBleRadioOn) {
+    if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(true);
+    gBleRadioOn = pebble_ble::start(gWifiAddName, gWifiAddCode);
+  }
+  if (!gBleRadioOn) {
+    if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+    gWifiAddUi = WifiAddUi::Unavailable;
+    Serial.println("ble unavailable");
+  }
+  gWifiAddDeadline = millis() + kWifiAddSessionMs;
+  drawWifiAddPane();
+}
+
+static void stopWifiAdd(bool rejoin) {
+  if (gSetPane == SetPane::WifiAdd) gSetPane = SetPane::Device;
+  if (!gBleRadioOn) return;
+  pebble_ble::stop();
+  gBleRadioOn = false;
+  if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
+  Serial.printf("ble off heap %u\n", unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+  noteIdleActivity();
+  if (rejoin && !wifiHasIp() && !gWifiFallback.active() && !gWifiScanPending && gWifiN > 0) {
+    beginMruJoin();
+  }
+}
+
+static void wifiAddFinish(WifiAddUi face, pebble_ble::State state, pebble_ble::Reason reason,
+                          const char *ssid) {
+  gWifiAddUi = face;
+  gWifiAddReason = reason;
+  pebble_ble::publish(state, reason, ssid);
+  const uint32_t now = millis();
+  if (face == WifiAddUi::Connected || face == WifiAddUi::Saved) {
+    gWifiAddClosing = true;
+    gWifiAddDoneAt = now + kWifiAddDoneMs;
+  } else {
+    gWifiAddDeadline = now + kWifiAddExtendMs;  // Let them fix it and resend.
+  }
+}
+
+static void wifiAddTakeCredentials(const pebble_ble::Credentials &c) {
+  const String ssid(c.ssid);
+  gWifiAddSsid = ssid;
+  if (!upsertWifi(ssid, String(c.pass))) {
+    const bool full = gWifiOrderRev > 0 && gWifiN >= MAX_WIFI;
+    Serial.println("ble wifi refused");
+    wifiAddFinish(full ? WifiAddUi::Full : WifiAddUi::Refused,
+                  full ? pebble_ble::State::Full : pebble_ble::State::Rejected,
+                  pebble_ble::Reason::None, c.ssid);
+    return;
+  }
+  gWifiAddChanged = true;
+  Serial.printf("ble wifi saved n=%d\n", gWifiN);
+  if (wifiHasIp()) {
+    // Never drop a working link to test a new one; it is used on the next join.
+    wifiAddFinish(WifiAddUi::Saved, pebble_ble::State::Saved, pebble_ble::Reason::None,
+                  WiFi.SSID().c_str());
+    return;
+  }
+  int index = -1;
+  for (int i = 0; i < gWifiN; ++i) if (gWifi[i].ssid == ssid) index = i;
+  cancelWifiSearch();
+  gWifiFallback.sleep();
+  gWifiScanMatched = -1;
+  gWifiAddUi = WifiAddUi::Joining;
+  gWifiAddJoinAt = millis();
+  gWifiAddDeadline = gWifiAddJoinAt + kWifiAddExtendMs;
+  beginSavedJoin(index);
+  pebble_ble::publish(pebble_ble::State::Joining, pebble_ble::Reason::None, c.ssid);
+}
+
+static void pollWifiAddJoin(uint32_t now) {
+  if (wifiHasIp()) {
+    WiFi.setAutoReconnect(true);
+    Serial.println("ble wifi connected");
+    wifiAddFinish(WifiAddUi::Connected, pebble_ble::State::Connected, pebble_ble::Reason::None,
+                  gWifiAddSsid.c_str());
+    return;
+  }
+  const unsigned reason = gWifiDisconnectReason.load(std::memory_order_relaxed);
+  const bool failed = reason && reason != WIFI_REASON_ASSOC_LEAVE;
+  if (!failed && now - gWifiAddJoinAt < kWifiAddJoinMs) return;
+  Serial.printf("ble wifi join failed reason %u\n", reason);
+  WiFi.disconnect(false, false);
+  wifiAddFinish(WifiAddUi::JoinFailed, pebble_ble::State::JoinFailed,
+                pebble_ble::reasonForDisconnect(reason), gWifiAddSsid.c_str());
+}
+
+static void closeWifiAdd() {
+  stopWifiAdd(true);
+  gSetPane = SetPane::Device;
+  showSettings();
+  if (gWifiAddChanged && wifiHasIp()) reportWifiNames();
+}
+
+static void pollWifiAdd() {
+  if (!gBleRadioOn) return;
+  const WifiAddUi painted = gWifiAddUi;
+  const pebble_ble::Link paintedLink = gWifiAddLink;
+  const pebble_ble::Reason paintedReason = gWifiAddReason;
+  const uint32_t now = millis();
+  gWifiAddLink = pebble_ble::link();
+  if (gWifiAddLink != paintedLink) {
+    Serial.printf("ble link %d\n", int(gWifiAddLink));
+    gWifiAddDeadline = now + kWifiAddExtendMs;
+    if (gWifiAddLink == pebble_ble::Link::Paired) gWifiAddUi = WifiAddUi::Paired;
+    if (gWifiAddLink == pebble_ble::Link::Advertising) {
+      // A passkey is good for one pairing, and the phone keeps no bond.
+      gWifiAddCode = esp_random() % 1000000u;
+      pebble_ble::setCode(gWifiAddCode);
+      if (gWifiAddUi != WifiAddUi::Joining && !gWifiAddClosing) gWifiAddUi = WifiAddUi::Waiting;
+    }
+  }
+  if (pebble_ble::takeAuthFailed()) {
+    // A passkey is only safe once: a failed attempt can leak bits of it.
+    Serial.println("ble pairing failed");
+    if (++gWifiAddAuthFails >= kWifiAddMaxAuthFails) { closeWifiAdd(); return; }
+    gWifiAddCode = esp_random() % 1000000u;
+    pebble_ble::setCode(gWifiAddCode);
+    drawWifiAddPane();
+  }
+  if (pebble_ble::takeBadWrite()) {
+    wifiAddFinish(WifiAddUi::Refused, pebble_ble::State::Rejected, pebble_ble::Reason::None, nullptr);
+  }
+  pebble_ble::Credentials credentials;
+  if (gWifiAddUi != WifiAddUi::Joining && !gWifiAddClosing && pebble_ble::takeCredentials(credentials)) {
+    wifiAddTakeCredentials(credentials);
+    memset(&credentials, 0, sizeof(credentials));
+  }
+  if (gWifiAddUi == WifiAddUi::Joining) pollWifiAddJoin(now);
+  const bool done = gWifiAddClosing && int32_t(now - gWifiAddDoneAt) >= 0;
+  if (done || int32_t(now - gWifiAddDeadline) >= 0) { closeWifiAdd(); return; }
+  if (gWifiAddUi != painted || gWifiAddLink != paintedLink || gWifiAddReason != paintedReason) {
+    drawWifiAddPane();
+  }
+}
+
 static bool decodeWifiOrder(const String &payload, pebble_wifi::Priority &order) {
   if (payload.length() > 712) return false;
   uint8_t bytes[pebble_wifi::kMaxOrderBytes];
@@ -3098,6 +3362,18 @@ static void applyRemoteWifiOrder(const String &body) {
   if (prefs.putString("wOrder", payload) != payload.length()) return;
   reorderSavedWifi(order);
   Serial.printf("wifi priority applied %lu\n", (unsigned long)gWifiOrderRev);
+}
+
+static ManSt fetchManifest(OtaMan *out, int *httpOut);
+
+// fw 57: one manifest GET after a parent adds a network, so the saved list in
+// the app updates now. Not a poll: it runs once per Add Wi-Fi session.
+static void reportWifiNames() {
+  OtaMan manifest;
+  int http = 0;
+  const ManSt status = fetchManifest(&manifest, &http);
+  Serial.printf("wifi report %d http %d\n", int(status), http);
+  discardPwrEvents();
 }
 
 static ManSt fetchManifest(OtaMan *out, int *httpOut) {
@@ -4971,6 +5247,17 @@ void loop() {
     pollReplyTouch();
   }
   pollAutoRot();
+  if (gBleRadioOn) {
+    pollWifiAdd();
+    // BOOT never talks from here: voice must not run beside Bluetooth.
+    if (gBleRadioOn && digitalRead(BOOT_PIN) == LOW) {
+      stopWifiAdd(true);
+      showSettings();
+      waitBootReleased();
+      discardPwrEvents();
+      return;
+    }
+  }
   if (digitalRead(BOOT_PIN) != LOW) {
     advanceWifiJoin();
     if (gScreen == Screen::Settings && gSetPane == SetPane::Device &&

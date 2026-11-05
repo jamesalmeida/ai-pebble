@@ -2,7 +2,7 @@ import ConvexMobile
 import SwiftUI
 
 /// Saved networks the puck last reported, in join priority (#11 / fw 50).
-/// Names only — passwords stay on the puck; adding a network is still USB.
+/// Names only: passwords stay on the puck. New networks go over Bluetooth.
 struct WifiView: View {
     let pebble: Pebble
     @Environment(AppSession.self) private var session
@@ -39,6 +39,11 @@ struct WifiView: View {
                 } footer: {
                     Text(status(r) + " Reported \(Date(timeIntervalSince1970: r.reportedAt / 1000).formatted(date: .abbreviated, time: .shortened)); “Connected” is as of that report.")
                 }
+            }
+            Section {
+                NavigationLink("Add a network") { BluetoothWifiView() }
+            } footer: {
+                Text("Connects straight to the pebble over Bluetooth, so it works even when the pebble is offline.")
             }
             if let error {
                 Text(error).foregroundStyle(.red)

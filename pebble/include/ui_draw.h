@@ -250,7 +250,8 @@ inline int stepTarget(int x,int y,int cy) {
   if(hit(x,y,plusX,cy,36)) return 1;
   return 0;
 }
-inline bool wifiRetryTarget(int x,int y) { return x>=82 && x<382 && y>=228 && y<272; }
+inline bool wifiRetryTarget(int x,int y) { return x>=82 && x<226 && y>=228 && y<272; }
+inline bool wifiAddTarget(int x,int y) { return x>=238 && x<382 && y>=228 && y<272; }
 inline bool valueTarget(int x,int y) { return x>=144 && x<322 && y>=310 && y<382; }
 template<class Canvas> void backButton(Canvas &c) {
   disc(c,backX,backY,24,surface);
@@ -330,13 +331,34 @@ template<class Canvas> void settings(Canvas &c,SettingsPage page,const SettingsV
     else fit(c,v.wifi,82,164,300,label);
     if(width(v.wifiDetail,small)<=300) center(c,v.wifiDetail,198,small,muted);
     else fit(c,v.wifiDetail,82,198,300,small,muted);
-    pill(c,82,228,300,44,surface);
-    center(c,"Retry saved networks",238,small,v.wifiRetryEnabled?accent:muted,surface);
+    pill(c,82,228,144,44,surface);
+    center(c,"Retry",238,small,v.wifiRetryEnabled?accent:muted,surface,154);
+    pill(c,238,228,144,44,surface);
+    center(c,"Add Wi-Fi",238,small,accent,surface,310);
     center(c,"Firmware",284,label,muted);
     pill(c,162,316,140,56,surface);
     center(c,v.firmware,323,body,accent,surface);
     center(c,"Tap for updates",392,small,muted);
   }
+}
+// fw 57: Add Wi-Fi from the phone. With a code the page is the pairing step.
+struct WifiSetupValues {
+  const char *code, *line, *detail, *name;
+};
+template<class Canvas> void wifiSetup(Canvas &c,const WifiSetupValues &v) {
+  c.fillScreen(black);
+  center(c,"Add Wi-Fi",38,title);
+  backButton(c);
+  if(v.code) {
+    center(c,"Pairing code",136,label,muted);
+    center(c,v.code,170,title,accent);
+  }
+  const int y=v.code?248:190;
+  if(width(v.line,label)<=320) center(c,v.line,y,label);
+  else fit(c,v.line,72,y,320,label);
+  if(width(v.detail,small)<=320) center(c,v.detail,y+36,small,muted);
+  else fit(c,v.detail,72,y+36,320,small,muted);
+  if(v.name) center(c,v.name,346,small,muted);
 }
 // Gallery reply prototype; firmware 41 keeps its original reply renderer.
 template<class Canvas> void replyChrome(Canvas &c,bool moreAbove,bool moreBelow,int transport,bool lowBattery=false) {

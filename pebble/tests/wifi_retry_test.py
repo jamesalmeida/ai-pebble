@@ -35,7 +35,7 @@ struct Wifi {
 }WiFi;
 int stops=0;void esp_wifi_scan_stop(){++stops;}
 struct Net {String ssid,pass;};Net gWifi[MAX_WIFI];int gWifiN=3;
-bool gAsleep=false,gOtaBusy=false,gTurnLive=false,gAudioPlaying=false,gReplaying=false,gWifiSleeping=false;
+bool gAsleep=false,gOtaBusy=false,gTurnLive=false,gAudioPlaying=false,gReplaying=false,gWifiSleeping=false,gBleRadioOn=false;
 enum class OrbMode{Idle,Listening,Thinking};OrbMode gOrb=OrbMode::Idle;
 bool gWifiPromotePending=false,gWifiScanPending=false,gWifiUseScanOrder=false;
 uint32_t gWifiScanStarted=0;int gWifiScanMatched=-1,gWifiTrying=-1,gWifiCandidates[MAX_WIFI];

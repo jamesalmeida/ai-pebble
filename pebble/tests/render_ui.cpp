@@ -35,11 +35,17 @@ int main(int argc,char **argv) {
     const char* states[]={"connected","disconnected","searching","trying"};
     const char* details[]={"Connected","Tap below to retry","Searching...","Trying iPhone hotspot"};
     for(int i=0;i<4;++i) {
-      const ui::SettingsValues values{"80%","80%","5m","90°",i==0?"Home Wi-Fi":"Not connected","52",
+      const ui::SettingsValues values{"80%","80%","5m","90°",i==0?"Home Wi-Fi":"Not connected","57",
         false,true,true,true,true,true,true,details[i],i==1 || i==3};
       ui::settings(c,ui::SettingsPage::Device,values);ui::batteryHeader(c,71,false,"71%");
       c.save(dir+"/wifi-"+states[i]+".ppm");
     }
+    ui::wifiSetup(c,{"482 913","Open AI Pebble on your phone","Saved Wi-Fi, then Add a network","AI Pebble 1F20"});
+    c.save(dir+"/wifi-add-pairing.ppm");
+    ui::wifiSetup(c,{nullptr,"Phone connected","Enter the network on your phone",nullptr});
+    c.save(dir+"/wifi-add-paired.ppm");
+    ui::wifiSetup(c,{nullptr,"Connected","James's iPhone",nullptr});
+    c.save(dir+"/wifi-add-connected.ppm");
     return 0;
   }
 
