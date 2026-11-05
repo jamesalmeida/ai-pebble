@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0 (2026.11.5.4)
+
+- Linking steps now point to Device → Bluetooth on the pebble, to match firmware 58.
+
 ## 1.0 (2026.11.5.3)
 
 - Brightness, volume and Wi-Fi changes now reach the pebble right away over Bluetooth. Link it once in Settings with the code on its screen. If the pebble is asleep, they arrive when it wakes. Needs firmware 58.
