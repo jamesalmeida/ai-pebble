@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the actual firmware 58 Bluetooth rules with a fake radio and clock."""
+"""Exercise the actual firmware 58/59 Bluetooth rules with a fake radio and clock."""
 from pathlib import Path
 import re, subprocess, tempfile
 root = Path(__file__).parents[1]
@@ -10,6 +10,7 @@ state = re.search(r'^enum class PhoneRadio.*?^static std::atomic<bool> gPhoneRet
 assert state
 names = ['phoneRadioTask', 'phoneRadioRequest', 'phoneRadioHold', 'phoneRadioQuiesce', 'phoneRadioOffNow',
          'phoneRadioReady', 'restartWifiPassAfterEdit', 'phoneSetLevels', 'phoneSetOrder', 'phoneForgetWifi',
+         'phoneSetTheme',
          'pollPhoneCommands', 'phoneRadioWanted', 'pollPhoneRadio']
 functions = []
 for name in names:
@@ -57,6 +58,16 @@ int xTaskCreatePinnedToCore(void (*body)(void *), const char *, int, void *, int
 void vTaskDelete(void *) {}
 void runTask() { if (taskPending) { taskPending = false; taskBody(nullptr); } }
 
+#include "ui_ribbon.h"
+// fw 59: the real setRibbonTheme persists and hands over to the orb task; here
+// it only checks the bytes the same way and counts what would be applied.
+int themesApplied = 0;
+static bool setRibbonTheme(const uint8_t *b, size_t n, const char *) {
+  pebble_ribbon::Theme t;
+  if (!pebble_ribbon::decode(b, n, t)) return false;
+  ++themesApplied;
+  return true;
+}
 enum class OrbMode { Off, Idle, Listening, Thinking };
 enum class Screen { Idle, Reply, Settings };
 enum class SetPane { Main, Device, Fw, WifiAdd };
@@ -345,6 +356,16 @@ int main() {
   command(Command::Forget, {9, 'x'});
   assert(answers.back() == Result::Bad);
 
+  // Theme (fw 59): valid bytes apply, anything else is refused whole.
+  reset();
+  bringUp();
+  command(Command::Theme, {1, 2, 255, 0, 0, 0, 0, 255, 50, 50, 50, 50, 50, 50, 50});
+  assert(answers.back() == Result::Ok && themesApplied == 1);
+  command(Command::Theme, {1, 1, 0, 0, 0});
+  assert(answers.back() == Result::Bad && themesApplied == 1);
+  command(Command::Theme, {1, 2, 255, 0, 0, 0, 0, 255, 50, 50, 50, 50, 50, 50, 101});
+  assert(answers.back() == Result::Bad && themesApplied == 1);
+
   // Commands wait for the radio to be fully up.
   reset();
   pollPhoneRadio();
@@ -354,7 +375,7 @@ int main() {
   pollPhoneRadio();
   assert(answers.empty());
 
-  puts("Actual phone radio: quiet windows, voice/OTA/sleep exclusion, bounded TLS wait, backoff, proof, levels, order and forget passed");
+  puts("Actual phone radio: quiet windows, voice/OTA/sleep exclusion, bounded TLS wait, backoff, proof, levels, order, forget and theme passed");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='pebble-phone-') as tmp:

@@ -9,7 +9,7 @@
 #include "ui_startup.h"
 #include "ui_update.h"
 #include "ui_talking.h"
-#include "ui_talking_tiles.h"
+#include "ui_ribbon.h"
 #include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
@@ -76,6 +76,11 @@ static bool gMute = false; // NVS `mute`; skip I2S after a successful utter
 // fw 39: no live unmuted drawing; show text after playback.
 // Scoped by postUtterance, including failure/cancel. No NVS or protocol change.
 static bool gHoldStreamDisplay = false;
+// fw 59 (James: "we never really get to see the thinking animation"): the
+// stream starts well before the reply is audible, so Thinking keeps moving
+// until the first successful I2S write, then the Talking text takes over.
+// False only from stream start to first audio; set by the PCM worker.
+static std::atomic<bool> gReplyAudible{true};
 // #57 — NVS `brt` 10–100 → CO5300 0–255. `vol` 0–100 → ES8311 DAC.
 // Independent of mute. Defaults match the old hardcoded awake ~180 /
 // speaker 80. Apply at boot, settings/serial, and once from utter
@@ -287,19 +292,130 @@ static volatile OrbMode gOrb = OrbMode::Off;
 static pebble_motion::Motion gOrbMotion, gPresentedMotion;
 static bool gOrbMotionInitialized=false, gPresentedOrb=false;
 static OrbMode gRenderingMode=OrbMode::Off;
-static bool orbitalFrameActive() { return gOrb==gRenderingMode && !gHoldStreamDisplay; }
+static bool orbitalFrameActive() {
+  if (gHoldStreamDisplay) {
+    return gRenderingMode==OrbMode::Thinking && (gOrb==OrbMode::Thinking || gOrb==OrbMode::Talking) &&
+           !gReplyAudible.load();
+  }
+  return gOrb==gRenderingMode;
+}
+
+// fw 59 ribbon orb (James: the look from his reference video, themed from the
+// app). Only the orb task reads gRibbonTheme/gRibbonMotion. The loop task (BLE,
+// META, NVS) hands over a new theme through gRibbonNext under a tiny critical
+// section; the orb picks it up at the start of its next frame. The capture
+// loop publishes one loudness number (gMicLevel, 0..1000) and never waits.
+static pebble_ribbon::Theme gRibbonTheme, gRibbonNext, gRibbonSaved;
+static std::atomic<bool> gRibbonPending{false};
+static portMUX_TYPE gRibbonMux = portMUX_INITIALIZER_UNLOCKED;
+static pebble_ribbon::Renderer *gRibbonRenderer = nullptr;
+static bool gRibbonUnavailable = false;
+static pebble_ribbon::Motion gRibbonMotion;
+static std::atomic<uint16_t> gMicLevel{0};
+static std::atomic<uint32_t> gRibbonMaxUs{0}, gRibbonSumMs{0}, gRibbonFrames{0};
+static uint32_t gProfClear = 0, gProfCaption = 0, gProfFlush = 0;  // TEMP
+static int gRibExp = 0;  // TEMP 0 normal, 1 skip fillScreen
+
+static void queueRibbonTheme(const pebble_ribbon::Theme &t) {
+  portENTER_CRITICAL(&gRibbonMux);
+  gRibbonNext = t;
+  portEXIT_CRITICAL(&gRibbonMux);
+  gRibbonPending.store(true);
+}
+static void takeRibbonTheme() {
+  if (!gRibbonPending.exchange(false)) return;
+  portENTER_CRITICAL(&gRibbonMux);
+  gRibbonTheme = gRibbonNext;
+  portEXIT_CRITICAL(&gRibbonMux);
+}
+// ~15 KB of tables and one column of scratch, kept in PSRAM so internal RAM
+// stays free for TLS and Bluetooth. Allocation failure falls back to the orbit.
+static pebble_ribbon::Renderer *ribbonRenderer() {
+  if (gRibbonRenderer || gRibbonUnavailable) return gRibbonRenderer;
+  void *mem = heap_caps_malloc(sizeof(pebble_ribbon::Renderer), MALLOC_CAP_SPIRAM);
+  if (!mem) {
+    gRibbonUnavailable = true;
+    Serial.println("ribbon renderer alloc failed; orbit instead");
+    return nullptr;
+  }
+  gRibbonRenderer = new (mem) pebble_ribbon::Renderer();
+  gRibbonRenderer->clock = [] { return (uint32_t)esp_cpu_get_cycle_count(); };
+  return gRibbonRenderer;
+}
 static pebble_motion::State visualState(OrbMode mode) {
   using S=pebble_motion::State;
   return mode==OrbMode::Startup?S::Startup:mode==OrbMode::Listening?S::Listening:
          mode==OrbMode::Thinking?S::Thinking:mode==OrbMode::Talking?S::Talking:S::Idle;
 }
-static void drawOrbitalFrame(OrbMode mode) {
-  gRenderingMode=mode;
-  if(!orbitalFrameActive() || !ui::orbital(*gfx,gOrbMotion,orbitalFrameActive)) return;
-  if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
-  if(orbitalFrameActive()) {
-    present(); gPresentedMotion=gOrbMotion; gPresentedOrb=true;
+// Send only logical rows [top, bottom) of the canvas to the panel. With a 90°
+// or 270° rotation those rows are native columns, so open one address window
+// over them and stream each native row's slice (no copy, no extra buffer).
+static void flushRows(int top, int bottom) {
+  top = std::max(0, top) & ~1;
+  bottom = std::min<int>(LCD_HEIGHT, (bottom + 1) & ~1);
+  if (bottom <= top) return;
+  const pebble_talking::Patch r(nullptr, 0, top, LCD_WIDTH, bottom - top, gRot);
+  uint16_t *fb = gfx->getFramebuffer();
+  if (r.nw == LCD_WIDTH) {
+    panel->draw16bitRGBBitmap(0, r.ny, fb + r.ny * LCD_WIDTH, LCD_WIDTH, r.nh);
+    return;
   }
+  panel->startWrite();
+  panel->writeAddrWindow(r.nx, r.ny, r.nw, r.nh);
+  for (int y = 0; y < r.nh; ++y) bus->writePixels(fb + (r.ny + y) * LCD_WIDTH + r.nx, r.nw);
+  panel->endWrite();
+}
+
+static int orbChromeKey(OrbMode mode);
+// fw 59: the ribbon covers a band of rows. When nothing else on the face is
+// changing, clear and resend just last frame's band plus this one's (about a
+// third of the screen) instead of all 434 KB, which took 58 ms per frame over
+// QSPI. Fades, the startup reveal, the debug timer, a battery-pill change or
+// a fresh face (anything drew over the canvas) take the full path.
+static int gRibbonPrevTop = 0, gRibbonPrevBottom = 0, gRibbonChromeKey = -2;
+static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
+  gRenderingMode=mode;
+  if(!orbitalFrameActive()) return;
+  pebble_ribbon::Renderer *ribbon=ribbonRenderer();
+  if(!ribbon) {
+    if(!ui::orbital(*gfx,gOrbMotion,orbitalFrameActive)) return;
+    if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
+    if(orbitalFrameActive()) { present(); gPresentedMotion=gOrbMotion; gPresentedOrb=true; }
+    return;
+  }
+  using RS=pebble_ribbon::State;
+  const RS rs=mode==OrbMode::Listening?RS::Listening:mode==OrbMode::Thinking?RS::Thinking:RS::Idle;
+  gRibbonMotion.advance(elapsedMs,rs,gRibbonTheme,gMicLevel.load()/1000.0f);
+  bool settled=gOrbMotion.reveal()>0.999f;
+  for(float w:gOrbMotion.labels) settled=settled && (w<0.002f || w>0.998f);
+  const int chromeKey=orbChromeKey(mode);
+  const bool full=!gPresentedOrb || !settled || chromeKey!=gRibbonChromeKey || chromeKey>=1000;
+  uint16_t *fb=gfx->getFramebuffer();
+  const uint32_t c0=micros();
+  if(full) gfx->fillScreen(RGB565_BLACK);
+  else pebble_ribbon::Renderer::clearRows(fb,gRot,gRibbonPrevTop,gRibbonPrevBottom);
+  gProfClear+=micros()-c0;
+  const uint32_t started=micros();
+  if(!ribbon->render(fb,gRot,gRibbonTheme,gRibbonMotion,gOrbMotion.reveal(),orbitalFrameActive)) {
+    gPresentedOrb=false;  // canvas is half-drawn; next frame starts clean
+    return;
+  }
+  const uint32_t us=micros()-started;
+  if(us>gRibbonMaxUs.load()) gRibbonMaxUs.store(us);
+  gRibbonSumMs.fetch_add(us/1000); gRibbonFrames.fetch_add(1);
+  const uint32_t k0=micros();
+  // Captions and chrome sit over the ribbon; redraw them every frame (they are
+  // identical when settled, and the band clear may have cut into them).
+  if(!ui::orbitalCaptions(*gfx,gOrbMotion,orbitalFrameActive)) { gPresentedOrb=false; return; }
+  if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
+  gProfCaption+=micros()-k0;
+  if(!orbitalFrameActive()) { gPresentedOrb=false; return; }
+  const uint32_t f0=micros();
+  if(full) present();
+  else flushRows(std::min(gRibbonPrevTop,ribbon->top),std::max(gRibbonPrevBottom,ribbon->bottom));
+  gProfFlush+=micros()-f0;
+  gRibbonPrevTop=ribbon->top; gRibbonPrevBottom=ribbon->bottom; gRibbonChromeKey=chromeKey;
+  gPresentedMotion=gOrbMotion; gPresentedOrb=true;
 }
 // Initial boot fallback before task creation; no animation wait or readiness timer.
 static void drawStartupFrame(uint32_t ms) {
@@ -314,26 +430,30 @@ static void orbTask(void *) {
   }
   while(gOrb!=OrbMode::Off) {
     if(gBrightPending.exchange(false)) applyBright();
+    takeRibbonTheme();
     const uint32_t frameStart=millis(),elapsedMs=frameStart-previous;
     previous=frameStart;
     const OrbMode mode=gOrb;
     if(mode==OrbMode::Off) break;
     uint32_t talkingPause=125;
-    if(mode==OrbMode::Talking) {
+    // Until the reply is audible, a Talking turn still shows Thinking.
+    const bool talking=mode==OrbMode::Talking && gReplyAudible.load();
+    const OrbMode visual=mode==OrbMode::Talking && !talking?OrbMode::Thinking:mode;
+    if(talking) {
       talkingPause=drawTalkingFrame(); // small batches, independently paced visual frames
     } else {
-      gOrbMotion.request(visualState(mode));
+      gOrbMotion.request(visualState(visual));
       gOrbMotion.advance(elapsedMs);
       if(gOrbMotion.state==pebble_motion::State::Startup) {
         pebble_startup::ignition(*gfx,uint32_t(gOrbMotion.age*1000),false,
             gOrbMotion.scale,gOrbMotion.reveal(),int(gOrbMotion.phase));
         if(gOrb==mode && !gHoldStreamDisplay) { present(); gPresentedOrb=false; }
-      } else drawOrbitalFrame(mode);
+      } else drawOrbitalFrame(visual,elapsedMs);
     }
     // Preserve fw44 idle/active cadence, with drawing included and no catch-up.
-    const uint32_t budgetMs=mode==OrbMode::Talking?125:mode==OrbMode::Idle?80:40;
+    const uint32_t budgetMs=talking?125:visual==OrbMode::Idle?80:40;
     const uint32_t elapsed=millis()-frameStart;
-    const uint32_t pauseMs=gOrb!=mode?1:mode==OrbMode::Talking?talkingPause:(elapsed<budgetMs?budgetMs-elapsed:1);
+    const uint32_t pauseMs=gOrb!=mode?1:talking?talkingPause:(elapsed<budgetMs?budgetMs-elapsed:1);
     const TickType_t ticks=pdMS_TO_TICKS(pauseMs);
     vTaskDelay(ticks?ticks:1);
   }
@@ -969,6 +1089,13 @@ static_assert((kLowPillX & 1) == 0 && (kLowPillY & 1) == 0 &&
 
 // Compact even pill on idle + last-reply. Settings already paints
 // the meter red at ≤15%. Core 0 (orb) only reads the flag.
+// What the chrome over the ribbon currently shows: 0 nothing, 1 the low pill,
+// 1000+ the debug response timer (changes every frame, so always full).
+static int orbChromeKey(OrbMode mode) {
+  if (mode == OrbMode::Idle) return gBatWarn ? 1 : 0;
+  return (gRtt && gRttStartMs) ? 1000 : 0;
+}
+
 static void drawLowWarnChrome() {
   if (!gBatWarn) return;
   fillEvenPill(kLowPillX, kLowPillY, kLowPillW, kLowPillH,
@@ -1751,6 +1878,20 @@ static void persistRotSnap() { prefs.putUChar("rotSnap", gRot); }
 static void persistMute() { prefs.putBool("mute", gMute); }
 static void persistBrt() { prefs.putUChar("brt", gBrt); }
 
+// fw 59: NVS `ribbon` holds the theme bytes (pebble_ribbon::decode format,
+// the same bytes the gallery and the app encode). From the app over Bluetooth
+// or from utter META. Loop task only. Unchanged theme = no NVS write.
+static bool setRibbonTheme(const uint8_t *bytes, size_t size, const char *source) {
+  pebble_ribbon::Theme t;
+  if (!pebble_ribbon::decode(bytes, size, t)) return false;
+  if (t == gRibbonSaved) return true;
+  gRibbonSaved = t;
+  prefs.putBytes("ribbon", bytes, size);
+  queueRibbonTheme(t);
+  Serial.printf("%s ribbon n=%d\n", source, int(t.n));
+  return true;
+}
+
 // A restart would otherwise lose the thread: tapping BOOT brings this back, and
 // holding from there continues it. Runs after playback, once per turn. Wi-Fi
 // passwords share this small partition, so they always win the space.
@@ -2420,6 +2561,18 @@ static void drawStopSquare(int16_t cx, int16_t cy, uint16_t color) {
   fillEven(cx - 10, cy - 10, 20, 20, color);
 }
 
+// Top of the reply text: centred on the glass when it fits on one page, kept
+// above the Replay button, otherwise the top of the page. Shared by the
+// finished-reply screen and the live Talking text so they line up exactly.
+static int16_t speechTopFor(int lines, bool transport) {
+  if (lines > kSpeechVis) return kSpeechTop;
+  const int16_t totalH = (int16_t)(lines * kSpeechLineH);
+  int16_t y0 = ((LCD_HEIGHT - totalH) / 2) & ~1;
+  if (transport && y0 + totalH > kRepeatY - 8) y0 = (kRepeatY - 8 - totalH) & ~1;
+  if (y0 < kSpeechTop) y0 = kSpeechTop;
+  return y0;
+}
+
 static void paintSpeech(bool followEnd, bool showRepeat) {
   // Touch/Stop can request a repaint from playPcm too. Keep those handlers
   // running, but do not blit while testing stream audio without display work.
@@ -2440,15 +2593,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
   int last = first + kSpeechVis;
   if (last > gSpeechN) last = gSpeechN;
 
-  int16_t y0 = kSpeechTop;
-  if (gSpeechN <= kSpeechVis) {
-    const int16_t totalH = (int16_t)(gSpeechN * kSpeechLineH);
-    y0 = ((LCD_HEIGHT - totalH) / 2) & ~1;
-    if (showRepeat && showTransport() && y0 + totalH > kRepeatY - 8) {
-      y0 = (kRepeatY - 8 - totalH) & ~1;
-    }
-    if (y0 < kSpeechTop) y0 = kSpeechTop;
-  }
+  const int16_t y0 = speechTopFor(gSpeechN, showRepeat && showTransport());
 
   int16_t y = y0;
   for (int i = first; i < last; i++) {
@@ -3178,6 +3323,10 @@ static pebble_ble::Result phoneForgetWifi(const pebble_ble::Incoming &in) {
   return pebble_ble::Result::Ok;
 }
 
+static pebble_ble::Result phoneSetTheme(const pebble_ble::Incoming &in) {
+  return setRibbonTheme(in.body, in.bodySize, "ble") ? pebble_ble::Result::Ok : pebble_ble::Result::Bad;
+}
+
 static void pollPhoneCommands(uint32_t now) {
   if (!gWifiAddOpen && pebble_ble::takeAuthFailed()) {
     pebble_ble::setCode(esp_random() % 1000000u);  // Nobody can see this code anyway.
@@ -3201,6 +3350,7 @@ static void pollPhoneCommands(uint32_t now) {
       case pebble_ble::Command::Levels: result = phoneSetLevels(incoming); break;
       case pebble_ble::Command::Order: result = phoneSetOrder(incoming); break;
       case pebble_ble::Command::Forget: result = phoneForgetWifi(incoming); break;
+      case pebble_ble::Command::Theme: result = phoneSetTheme(incoming); break;
     }
     noteIdleActivity();
   }
@@ -3250,6 +3400,13 @@ void loadConfig() {
     persistIdle();
   } else {
     gIdleSec = kIdleDefaultSec;
+  }
+  {
+    uint8_t bytes[pebble_ribbon::kMaxBytes];
+    const size_t size = prefs.isKey("ribbon") ? prefs.getBytes("ribbon", bytes, sizeof(bytes)) : 0;
+    pebble_ribbon::Theme t;
+    if (size && pebble_ribbon::decode(bytes, size, t)) gRibbonSaved = t;
+    queueRibbonTheme(gRibbonSaved);
   }
   gSavedReply = prefs.isKey("lastReply") ? prefs.getString("lastReply", "") : "";
   gLastReply = gSavedReply;
@@ -3359,7 +3516,19 @@ static bool jsonLong(const String &j, const char *key, long *out) {
 // #58 desk sync — optional META ints. Absent key keeps NVS. Clamp
 // then persist + apply only when the value changed (one NVS write +
 // one I2C/panel set). Call from META only, before first AUDIO.
+static bool jsonQuoted(const String &j, const char *key, String *out);
 static void applyMetaLevels(const String &json) {
+  // fw 59: optional `rib` (base64 theme bytes) when the parent picked a theme
+  // in the app. Decode + compare only; NVS writes only when it changed.
+  String rib;
+  if (jsonQuoted(json, "rib", &rib) && rib.length() && rib.length() <= 48) {
+    uint8_t bytes[pebble_ribbon::kMaxBytes];
+    size_t size = 0;
+    if (mbedtls_base64_decode(bytes, sizeof(bytes), &size,
+                              (const unsigned char *)rib.c_str(), rib.length()) == 0) {
+      setRibbonTheme(bytes, size, "utter meta");
+    }
+  }
   long n = 0;
   if (jsonLong(json, "brt", &n)) {
     const uint8_t v = clampBrt((int)n);
@@ -3991,6 +4160,7 @@ bool pollProvisionLine() {
     Serial.println(wifiSnapshotHeader());
     return false;
   }
+  if (line.startsWith("RIBEXP ")) { gRibExp = line.substring(7).toInt(); Serial.printf("OK ribexp %d\n", gRibExp); return false; }
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
     const BatSnap bat = readBattery();
@@ -4002,6 +4172,21 @@ bool pollProvisionLine() {
         FW_VERSION, p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0,
         (int)gBrt, (int)gVol, (int)gIdleSec, batTxt, gAsleep ? 1 : 0,
         (int)batLowLevel());
+    // Draw time (render only, not the flush) since the last VER, then reset.
+    const uint32_t frames = gRibbonFrames.exchange(0), sumMs = gRibbonSumMs.exchange(0);
+    Serial.printf("OK ribbon n %d frames %lu avg_ms %lu max_us %lu\n", int(gRibbonSaved.n),
+                  (unsigned long)frames, (unsigned long)(frames ? sumMs / frames : 0),
+                  (unsigned long)gRibbonMaxUs.exchange(0));
+    if (gRibbonRenderer && frames) {
+      Serial.printf("OK ribbon accum_ms %lu pack_ms %lu per frame\n",
+          (unsigned long)(gRibbonRenderer->cyclesAccum / 240000 / frames),
+          (unsigned long)(gRibbonRenderer->cyclesPack / 240000 / frames));
+      gRibbonRenderer->cyclesAccum = gRibbonRenderer->cyclesPack = 0;
+      Serial.printf("OK ribbon clear_ms %lu caption_ms %lu flush_ms %lu exp %d\n",
+          (unsigned long)(gProfClear/1000/frames), (unsigned long)(gProfCaption/1000/frames),
+          (unsigned long)(gProfFlush/1000/frames), gRibExp);
+      gProfClear = gProfCaption = gProfFlush = 0;
+    }
     return false;
   }
   if (line == "ROT") {
@@ -4759,10 +4944,22 @@ struct StreamSession {
   uint32_t maxEmptyWaitMs = 0; // PCM owner; read only after joining
   uint32_t zeroWrites = 0;
   const uint32_t started = millis();
+  // fw 59: reply text so far, for the Talking screen. Append-only: the loop
+  // writes bytes then publishes the length; the orb task copies up to it.
+  char *const text;
+  std::atomic<uint32_t> textLen{0};
 
   explicit StreamSession(bool mute)
       : muted(mute), storage(mute ? nullptr : (uint8_t *)ps_malloc(kStreamQueueBytes)),
-        queue(storage) {}
+        queue(storage), text(mute ? nullptr : (char *)ps_malloc(kReplyMax)) {}
+
+  void appendText(const uint8_t *p, size_t n) {
+    if (!text) return;
+    const uint32_t len = textLen.load(std::memory_order_relaxed);
+    const size_t add = std::min<size_t>(n, kReplyMax - len);
+    memcpy(text + len, p, add);
+    textLen.store(len + add, std::memory_order_release);
+  }
 
   void join(bool cancel) {
     if (cancel) {
@@ -4779,6 +4976,7 @@ struct StreamSession {
 
   ~StreamSession() {
     join(true);
+    free(text);
     free(storage);
   }
 };
@@ -4788,11 +4986,7 @@ struct StreamSession {
 static uint16_t gTalkingPixels[64 * 64];
 static SessionView<StreamSession> gTalkingView;
 static std::atomic<uint32_t> gTalkingSeenId{0};
-static int gTalkingCaptionRow=0;
 static bool gTalkingDisabled=false;
-static bool gTalkingInitialized=false;
-static uint32_t gTalkingLastFrameMs=0;
-static pebble_talking::Tiles gTalkingTiles;
 static std::atomic<uint32_t> gTalkingFrames{0}, gTalkingMaxUs{0};
 
 struct TalkingSnapshot { uint32_t id=0; bool ready=false; };
@@ -4824,62 +5018,137 @@ static bool presentTalkingPatch(pebble_talking::Patch &patch,uint32_t id) {
   return !gTalkingDisabled;
 }
 
-// fw 53: live replies were choppy on fw 52 (first install of fw 47's
-// full Talking motion; tile transfers never audio-validated on hardware).
-// Same as fw 36/39 (user-confirmed smooth): keep the frame frozen while the
-// reply plays. Flip to true only after a hardware A/B shows clean audio.
-static constexpr bool kLiveTalkingMotion = false;
+
+// fw 59 (James): while it speaks, show the reply text with nothing animating.
+// Lines are added as text arrives and never move; the finished-reply screen
+// (paintSpeech, top-aligned) draws the same lines in the same places, so the
+// end of speech changes nothing but the Replay button. Same guards as the old
+// Talking motion: no transfer before first audio or under 8000 queued bytes,
+// one transfer at a time with a yield, any transfer over 6 ms stops painting
+// for the rest of the turn (the final screen still shows everything).
+static char gTalkText[kReplyMax + 1];
+static uint32_t gTalkTextLen = 0, gTalkScanned = 0;
+static int gTalkClearRow = 0, gTalkLinesDone = 0;
+// Current on-glass layout and the strip-by-strip transfer of a new one.
+static int gTalkLaidN = 0, gTalkLaidTop = 0, gTalkBlitRow = -1, gTalkBlitTo = 0;
+static String gTalkLine, gTalkWord;
+static String gTalkLines[kSpeechVis];
+static constexpr int kTalkLineX = 76, kTalkLineW = 314, kTalkStripH = 12;
+static_assert(kTalkLineW * kTalkStripH <= 4096, "a text strip must fit the 8 KiB scratch");
+static_assert((kTalkLineX & 1) == 0 && (kTalkLineW & 1) == 0 && (kTalkStripH & 1) == 0 &&
+              (kSpeechTop & 1) == 0 && (kSpeechLineH & 1) == 0, "every panel window must be even");
+
+static void talkCompleteLine(const String &line) {
+  if (!line.length()) return;
+  if (gTalkLinesDone < kSpeechVis) gTalkLines[gTalkLinesDone] = line;
+  ++gTalkLinesDone;
+}
+
+// Same greedy wrap as wrapSpeech, but a word only counts once a space or
+// newline ends it (deltas can split a word), and only finished lines paint.
+static void talkWrapNewText() {
+  // Keeps counting past the first page: more lines than fit means the final
+  // screen is top-aligned, so the live layout must be too.
+  for (; gTalkScanned < gTalkTextLen && gTalkLinesDone <= kSpeechVis; ++gTalkScanned) {
+    const char ch = gTalkText[gTalkScanned];
+    if (ch != ' ' && ch != '\n') { gTalkWord += ch; continue; }
+    const String trial = gTalkLine.length() ? gTalkLine + " " + gTalkWord : gTalkWord;
+    int16_t x1, y1;
+    uint16_t tw, th;
+    gfx->getTextBounds(trial.c_str(), 0, 0, &x1, &y1, &tw, &th);
+    if (tw > kSpeechMaxW && gTalkLine.length()) {
+      talkCompleteLine(gTalkLine);
+      gTalkLine = gTalkWord;
+    } else {
+      gTalkLine = trial;
+    }
+    gTalkWord = "";
+    if (ch == '\n' && gTalkLine.length()) {
+      talkCompleteLine(gTalkLine);
+      gTalkLine = "";
+    }
+  }
+}
+
+static bool talkFillLogical(int x, int y, int w, int h, uint32_t id) {
+  if (!talkingReady(id)) return false;
+  const pebble_talking::Patch rect(nullptr, x, y, w, h, gRot);
+  const uint32_t started = micros();
+  panel->fillRect(rect.nx, rect.ny, rect.nw, rect.nh, RGB565_BLACK);
+  const uint32_t us = micros() - started;
+  if (us > gTalkingMaxUs.load()) gTalkingMaxUs.store(us);
+  if (us > 6000) gTalkingDisabled = true;
+  return !gTalkingDisabled;
+}
+
+// Copy one logical rectangle of the canvas (native order) into the internal
+// scratch and send just that. The canvas is only drawn by this task now.
+static bool talkBlitFromCanvas(int x, int y, int w, int h, uint32_t id) {
+  pebble_talking::Patch patch(gTalkingPixels, x, y, w, h, gRot);
+  const uint16_t *fb = gfx->getFramebuffer();
+  for (int row = 0; row < patch.nh; ++row) {
+    memcpy(patch.pixels + row * patch.nw, fb + (patch.ny + row) * LCD_WIDTH + patch.nx,
+           size_t(patch.nw) * sizeof(uint16_t));
+  }
+  return presentTalkingPatch(patch, id);
+}
 
 static uint32_t drawTalkingFrame() {
   const auto snap=talkingSnapshot();
   if(!snap.id) return 20;
   if(snap.id!=gTalkingSeenId) {
-    gTalkingSeenId=snap.id; gTalkingCaptionRow=0; gTalkingInitialized=false;
-    gTalkingDisabled=!kLiveTalkingMotion || !gPresentedOrb || gPresentedMotion.scale<0.999f;
-    gTalkingFrames=0; gTalkingMaxUs=0;
-    gOrbMotion=gPresentedMotion;
-    gOrbMotion.request(pebble_motion::State::Talking);
+    gTalkingSeenId=snap.id;
+    gTalkTextLen=gTalkScanned=0; gTalkClearRow=gTalkLinesDone=0;
+    gTalkLaidN=gTalkLaidTop=0; gTalkBlitRow=-1; gTalkBlitTo=0;
+    gTalkLine=""; gTalkWord="";
+    gTalkingDisabled=false; gTalkingFrames=0; gTalkingMaxUs=0;
+    gfx->setTextSize(2);
+    gfx->setTextWrap(false);
   }
   if(!snap.ready || gTalkingDisabled || !talkingReady(snap.id)) return 20;
-  const uint32_t batchStart=micros();
-  if(!gTalkingInitialized) {
-    gTalkingTiles.reset(gPresentedMotion); gTalkingInitialized=true;
-    gTalkingLastFrameMs=millis()-125;
-  }
-  if(!gTalkingTiles.pending) {
-    const uint32_t elapsed=millis()-gTalkingLastFrameMs;
-    if(elapsed<125) return 125-elapsed;
-    gTalkingLastFrameMs=millis();
-    gOrbMotion.advance(elapsed); // full phase, outer ribbons AND center waveform
-    gTalkingTiles.begin(gOrbMotion);
-  }
-  if(gTalkingCaptionRow<64) {
-    // Caption strip is its own batch; the waveform/orbit follows after a yield.
-    pebble_talking::Patch patch(gTalkingPixels,pebble_talking::captionX,
-        pebble_talking::captionY+gTalkingCaptionRow,pebble_talking::captionWidth,
-        pebble_talking::stripHeight,gRot);
-    patch.fillScreen(ui::black); pebble_talking::caption(patch);
-    if(presentTalkingPatch(patch,snap.id)) gTalkingCaptionRow+=pebble_talking::stripHeight;
+  // 1. Clear the last Thinking frame, a 16-row band per transfer.
+  if(gTalkClearRow<LCD_HEIGHT) {
+    const int h=std::min(16,LCD_HEIGHT-gTalkClearRow);
+    if(talkFillLogical(0,gTalkClearRow,LCD_WIDTH,h,snap.id)) gTalkClearRow+=h;
     return 2;
   }
-  while(gTalkingTiles.next()<pebble_talking::Tiles::count) {
-    if(!talkingReady(snap.id)) return 20;
-    // A ~2ms work slice, then yield. One tile/transfer is the atomic unit; no
-    // full-frame busy loop, PSRAM canvas, large frame allocation or audio wait.
-    if(micros()-batchStart>=2000) return 2;
-    const int index=gTalkingTiles.cursor;
-    uint16_t *nextPixels=gTalkingPixels+256;
-    if(gTalkingTiles.render(gTalkingPixels,nextPixels,gRot)) {
-      pebble_talking::Patch patch(nextPixels,pebble_talking::Tiles::x(index),
-          pebble_talking::Tiles::y(index),16,16,gRot);
-      if(!presentTalkingPatch(patch,snap.id)) return 20;
-    }
-    gTalkingTiles.accept(); // only after a successful transfer or exact no-op
+  // 2. Pick up new text (a short lease copy) and wrap it.
+  if(gTalkTextLen<kReplyMax) {
+    gTalkingView.read([&](const StreamSession &s) {
+      if(s.viewId!=snap.id || !s.text) return;
+      const uint32_t len=std::min<uint32_t>(s.textLen.load(std::memory_order_acquire),kReplyMax);
+      if(len>gTalkTextLen) { memcpy(gTalkText+gTalkTextLen,s.text+gTalkTextLen,len-gTalkTextLen); gTalkTextLen=len; }
+    });
+    talkWrapNewText();
   }
-  gTalkingTiles.finish();gTalkingFrames.fetch_add(1);
-  gPresentedMotion=gOrbMotion;gPresentedOrb=true;
-  const uint32_t elapsed=millis()-gTalkingLastFrameMs;
-  return elapsed<125?125-elapsed:2;
+  // 3. Lay out the finished lines centred (same maths as the final screen):
+  // each new line nudges the block up half a line. Draw the new layout into
+  // the canvas once, then send the changed rows a strip per transfer.
+  if(gTalkBlitRow<0) {
+    const int n=std::min(gTalkLinesDone,kSpeechVis);
+    const int top=speechTopFor(gTalkLinesDone,true);
+    if(n==0 || (n==gTalkLaidN && top==gTalkLaidTop)) return 40;
+    const int oldTop=gTalkLaidN?gTalkLaidTop:top, oldBottom=oldTop+gTalkLaidN*kSpeechLineH;
+    const int from=std::min(oldTop,top)&~1;
+    const int to=(std::max(oldBottom,top+n*kSpeechLineH)+1)&~1;
+    gfx->fillRect(kTalkLineX,from,kTalkLineW,to-from,RGB565_BLACK);
+    gfx->setTextColor(RGB565_WHITE);
+    for(int i=0;i<n;++i) {
+      int16_t x1, y1;
+      uint16_t tw, th;
+      gfx->getTextBounds(gTalkLines[i].c_str(),0,0,&x1,&y1,&tw,&th);
+      int16_t x=((LCD_WIDTH-(int16_t)tw)/2)&~1;
+      if(x<kSpeechLeft) x=kSpeechLeft;
+      gfx->setCursor(x,top+i*kSpeechLineH);
+      gfx->print(gTalkLines[i]);
+    }
+    gTalkLaidN=n; gTalkLaidTop=top; gTalkBlitRow=from; gTalkBlitTo=to;
+  }
+  const int h=std::min(kTalkStripH,gTalkBlitTo-gTalkBlitRow);
+  if(!talkBlitFromCanvas(kTalkLineX,gTalkBlitRow,kTalkLineW,h,snap.id)) return 20;
+  gTalkBlitRow+=h;
+  if(gTalkBlitRow>=gTalkBlitTo) { gTalkBlitRow=-1; gTalkingFrames.fetch_add(1); }
+  return 2;
 }
 
 static void detachTalkingView() {
@@ -4937,7 +5206,10 @@ static void streamPcmTask(void *arg) {
       }
       zeroStall = 0;
       lastWriteAt = millis();
-      if (!s.pcmWritten.load()) s.firstPcmAt = lastWriteAt;
+      if (!s.pcmWritten.load()) {
+        s.firstPcmAt = lastWriteAt;
+        gReplyAudible.store(true);  // Thinking hands the screen to the text
+      }
       off += w;
       s.pcmWritten.fetch_add(w);
       // No battery polling/I2C/Serial on this task. This is a cached flag.
@@ -5035,6 +5307,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
 
     if (type == kFrmDelta) {
       appendDelta(&live, pay.get(), take);
+      if (!s.muted) s.appendText(pay.get(), take);
       if (s.muted && live.length()) {
         gScreen = Screen::Reply;
         maybePaintKaraoke(live, 0, 0, false, &lastPaint, &lastShown);
@@ -5417,6 +5690,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   timing.stage = "body";
   if (stream) {
     Serial.println("utter stream");
+    gReplyAudible = gMute;
     gHoldStreamDisplay = !gMute;
     if (gHoldStreamDisplay) gOrb = OrbMode::Talking;
     const uint32_t talkIdBefore = gTalkNextId;
@@ -5424,11 +5698,14 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     if (gHoldStreamDisplay) {
       stopOrb();
       const bool seen = gTalkNextId != talkIdBefore && gTalkingSeenId.load() == gTalkNextId;
-      Serial.printf("talk frames %lu patch_max_us %lu\n",
+      Serial.printf("talk frames %lu patch_max_us %lu text %lu lines %d laid %d top %d clear %d blit %d off %d\n",
           (unsigned long)(seen ? gTalkingFrames.load() : 0),
-          (unsigned long)(seen ? gTalkingMaxUs.load() : 0));
+          (unsigned long)(seen ? gTalkingMaxUs.load() : 0),
+          (unsigned long)gTalkTextLen, gTalkLinesDone, gTalkLaidN, gTalkLaidTop, gTalkClearRow,
+          gTalkBlitRow, gTalkingDisabled ? 1 : 0);
     }
     gHoldStreamDisplay = false;
+    gReplyAudible = true;
   } else {
     Serial.println("utter wav");
     st = readLegacyWav(&body, replyHdr);
@@ -5645,8 +5922,17 @@ void loop() {
     size_t add = n / 2;
     if (samples + add > MAX_SAMPLES) add = MAX_SAMPLES - samples;
     memcpy(pcm + samples, chunk, add * 2);
+    // fw 59: the ribbon follows the voice. One sum of squares per ~32 ms
+    // chunk, published as a single atomic; recording never waits on drawing.
+    if (add) {
+      int64_t sq = 0;
+      for (size_t i = 0; i < add; i++) { const int32_t v = pcm[samples + i]; sq += v * v; }
+      const float rms = sqrtf((float)sq / (float)add) / 32768.0f;
+      gMicLevel.store((uint16_t)(pebble_ribbon::levelFromRms(rms) * 1000));
+    }
     samples += add;
   }
+  gMicLevel.store(0);
   // fw 35: rtt / tFirstAudioMs is release → first I2S, not
   // button-down. Start when capture ends (BOOT up or max).
   const bool talkReleased = samples < MAX_SAMPLES || digitalRead(BOOT_PIN) != LOW;

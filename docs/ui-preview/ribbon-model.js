@@ -126,8 +126,10 @@
       const wave = 0.72 * Math.sin(Math.PI * 1.1 * u + this.phase + i * stagger)
         + 0.28 * Math.sin(Math.PI * 2.3 * u - 0.63 * this.phase + 0.5 * i * stagger);
       const ripple = level * 20 * env * Math.sin(Math.PI * 5.2 * u + this.ripplePhase + 1.7 * i);
-      const fan = (i - (n - 1) / 2) * (1.5 + (c.spread / 100) * live.spread * 18 * Math.pow(Math.abs(u), 1.5));
-      return CY + amp * env * wave + ripple + fan;
+      // fanBase / offset: optional hooks for startup concepts (unset = Idle look).
+      const base = this.fanBase === undefined ? 1.5 : this.fanBase;
+      const fan = (i - (n - 1) / 2) * (base + (c.spread / 100) * live.spread * 18 * Math.pow(Math.abs(u), 1.5));
+      return CY + amp * env * wave + ripple + fan + (this.offset ? this.offset(i, u) : 0);
     }
     /* Draws into an RGBA buffer (466*466*4). Clears the previous band first, then draws only the rows
      * the ribbon can reach in each column. Returns the rows touched this frame (even-aligned, like
@@ -146,6 +148,9 @@
       for (let x = 0; x < SIZE; x++) {
         const dx = x + 0.5 - CX, u = dx / R;
         const half = Math.sqrt(Math.max(0, R * R - dx * dx));
+        // opts.gain(u): optional per-column brightness 0..1 (startup concepts).
+        const gain = opts.gain ? Math.max(0, Math.min(1, opts.gain(u))) : 1;
+        if (gain < 0.003) continue;
         let lo = Infinity, hi = -Infinity;
         for (let i = 0; i < n; i++) { const y = this.center(i, u); centers[i] = y; if (y < lo) lo = y; if (y > hi) hi = y; }
         const y0 = Math.max(Math.floor(lo - reach), Math.ceil(CY - half), 0);
@@ -157,7 +162,7 @@
           let r = 0, g = 0, b = 0, core = 0;
           for (let i = 0; i < n; i++) {
             const d = Math.abs(y + 0.5 - centers[i]);
-            const k = gauss(d / sigma), w = (k + glow * gauss(d / glowWidth)) * (0.8 + 0.4 * this.levels[i] * (c.react / 100));
+            const k = gauss(d / sigma) * gain, w = (k + glow * gauss(d / glowWidth) * gain) * (0.8 + 0.4 * this.levels[i] * (c.react / 100));
             r += rgb[i][0] * w; g += rgb[i][1] * w; b += rgb[i][2] * w; core += k;
           }
           const white = Math.max(0, core - 1) * 0.7, bright = live.bright + voiceBright;

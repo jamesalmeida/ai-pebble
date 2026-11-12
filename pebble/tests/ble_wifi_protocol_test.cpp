@@ -65,7 +65,9 @@ int main() {
   message[0] = 2;
   assert(!parseCommand(message.data(), message.size(), view));
   message[0] = 1;
-  message[1] = 4;
+  message[1] = 4;  // fw 59 Theme
+  assert(parseCommand(message.data(), message.size(), view) && view.command == Command::Theme);
+  message[1] = 5;
   assert(!parseCommand(message.data(), message.size(), view));
   message[1] = 0;
   assert(!parseCommand(message.data(), kMacBytes + 1, view));

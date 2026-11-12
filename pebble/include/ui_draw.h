@@ -204,15 +204,19 @@ template<class Canvas> bool energy(Canvas &c,const pebble_motion::Motion &m,bool
   EnergyGeometry geometry;
   return prepareEnergy(geometry,m,running) && paintEnergy(c,geometry,0,0,466,466,running);
 }
-template<class Canvas> bool orbital(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
-  c.fillScreen(black);
-  if(!energy(c,m,running)) return false;
+// Captions under the artwork. Shared by the orbit and the fw 59 ribbon.
+template<class Canvas> bool orbitalCaptions(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
   const char *labels[]={"Hold to talk","Listening","Let's find out","Speaking"};
   for(int i=0;i<4;++i) if(m.labels[i]>0.005f)
     center(c,labels[i],372,label,fade(muted,m.labels[i]*m.reveal()));
   if(m.labels[1]>0.005f)
     center(c,"Release to send",408,small,fade(muted,m.labels[1]*m.reveal()));
   return !running || running();
+}
+template<class Canvas> bool orbital(Canvas &c,const pebble_motion::Motion &m,bool (*running)()=nullptr) {
+  c.fillScreen(black);
+  if(!energy(c,m,running)) return false;
+  return orbitalCaptions(c,m,running);
 }
 // Stateless sample wrappers for gallery/tests. Firmware owns a persistent Motion
 // and calls orbital directly, so state changes never restart rotation or fades.

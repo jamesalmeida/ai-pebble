@@ -39,6 +39,16 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 #ribbon-mic-status,#ribbon-cost,#ribbon-payload-size{font-size:14px;color:#93a8af;margin:8px 0 0;max-width:none}#ribbon-payload-size{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}
 #ribbon-payload{width:100%;min-height:84px;font:13px/1.4 ui-monospace,monospace;background:#0b1113;color:#c5d6dc;border:1px solid #293b41;border-radius:12px;padding:10px;resize:vertical}
 .ribbon-review details{margin-top:18px}.ribbon-review summary{cursor:pointer;color:#9de3e3;font-size:15px}
+#ribbon-startup .rs-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:22px;margin:22px 0 8px}
+.rs-card{margin:0;text-align:center}.rs-card .rs-frame{max-width:250px;margin:0 auto 12px}
+.rs-card canvas{display:block;width:100%;height:auto;border-radius:50%;background:#000;aspect-ratio:1}
+.rs-card figcaption{padding:0;font-size:15px;color:#bed0d5}.rs-card figcaption strong{display:block;font-size:17px;color:#e8efef;margin-bottom:4px}
+.rs-card figcaption span{display:block;color:#93a8af;line-height:1.4}
+.rs-controls{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.rs-controls .ribbon-states{margin:0;max-width:none;justify-content:flex-start}
+#rs-theme{font:inherit;font-size:16px;background:#162227;color:#e8efef;border:1px solid #34484e;border-radius:12px;padding:8px 12px}
+#rs-replay{font-size:15px;padding:8px 16px}#rs-status{font-size:14px;color:#93a8af;margin:12px 0 0;min-height:1.5em}
+@media(max-width:900px){#ribbon-startup .rs-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:440px){#ribbon-startup .rs-grid{grid-template-columns:1fr}}
 @media(max-width:760px){.review-grid{grid-template-columns:1fr;gap:20px}.motion-review{padding:22px 18px}.puck-frame{max-width:340px}.review-controls{max-width:390px;width:100%;margin:auto}}
 </style><main>
 <h1>Pebble UI gallery</h1>
@@ -87,6 +97,22 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 </details>
 </div></div>
 <p class="note">Browser concept only; no firmware yet. Your settings are remembered in this browser. The drawing is written the way firmware would draw it: column by column, from a lookup table, inside the band of rows the ribbon can reach, so the size shown above is roughly what the panel would need each frame. On the puck the level would come from the existing recording loop (a sum of squares per block, handed to the animation task) and must never slow recording; Talking would follow the reply audio the same way. The glass dome look in the reference video comes from a physical lens and isn't drawn here.</p>
+</div>
+<div class="motion-review ribbon-review" id="ribbon-startup">
+<h2>Startup · ribbon options</h2>
+<p class="intro">Four ways to power on into the ribbon. Each loops while the pebble really is starting up (joining Wi-Fi, waking the audio), however long that takes, then hands over to the Idle ribbon. Change how long startup takes to see how each one waits. Firmware 59 still uses Ignition, the orbit-era startup.</p>
+<div class="rs-controls">
+<div class="ribbon-states" role="group" aria-label="How long startup takes">
+<button type="button" data-rs-duration="quick" aria-pressed="false">Quick · 1 s</button>
+<button type="button" data-rs-duration="typical" aria-pressed="true">Typical · 3 s</button>
+<button type="button" data-rs-duration="slow" aria-pressed="false">Slow · 8 s</button>
+</div>
+<select id="rs-theme" aria-label="Theme"></select>
+<button id="rs-replay" type="button">Replay</button>
+</div>
+<p id="rs-status" aria-live="off"></p>
+<div class="rs-grid" id="rs-grid"></div>
+<p class="note">Concepts only. Each is made from the ribbon's existing controls (height, brightness, strand gap, a travelling offset, a left-to-right mask), so the chosen one ports to firmware as numbers, not new drawing code, and costs the same per frame as Idle. Real startup has no minimum time: a quick boot goes straight into the hand-off.</p>
 </div>
 <section id="add-wifi"><h2>Bluetooth page and status icons · firmware 58</h2><p>Device → Bluetooth is the only place a phone can pair. The code appears only once a phone asks to pair; a failed pairing or a disconnect picks a new one. A linked phone needs no code, so the page just says it is connected. Linking once lets the app change brightness, volume, network order and saved networks directly. The Wi-Fi and Bluetooth icons beside the battery light only for a working link: an IP address, and a phone that proved its key.</p><div class="grid">
 <figure><img src="settings-0.png" alt="Settings home with Wi-Fi and Bluetooth icons lit beside the battery"><figcaption>Both connected</figcaption></figure>
@@ -169,4 +195,4 @@ button.onclick=()=>pause(!document.body.classList.contains('paused'));
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
 pause(reducedMotion.matches);
 reducedMotion.addEventListener('change',event=>pause(event.matches));
-</script><script src="transition-model.js"></script><script src="transitions.js"></script><script src="ribbon-model.js"></script><script src="ribbon.js"></script></html>
+</script><script src="transition-model.js"></script><script src="transitions.js"></script><script src="ribbon-model.js"></script><script src="ribbon.js"></script><script src="ribbon-startup-model.js"></script><script src="ribbon-startup.js"></script></html>

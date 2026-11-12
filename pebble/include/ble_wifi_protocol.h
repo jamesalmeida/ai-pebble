@@ -97,6 +97,7 @@ enum class Command : uint8_t {
   Levels = 1,  // [u8 brightness][u8 volume], kKeepLevel = leave alone
   Order = 2,   // the pebble_wifi priority bytes, same as the signed Convex order
   Forget = 3,  // [u8 ssidLen][ssid]
+  Theme = 4,   // fw 59: ribbon theme, pebble_ribbon::decode bytes (2 + 3n + 7)
 };
 enum class Result : uint8_t { Ok = 0, BadAuth = 1, Bad = 2, LastNetwork = 3 };
 
@@ -131,7 +132,7 @@ struct CommandView {
 
 inline bool parseCommand(const uint8_t *data, size_t len, CommandView &out) {
   if (!data || len < 2 + kMacBytes || len > kMaxCommand || data[0] != kVersion) return false;
-  if (data[1] > uint8_t(Command::Forget)) return false;
+  if (data[1] > uint8_t(Command::Theme)) return false;
   out = {Command(data[1]), data + 2, len - 2 - kMacBytes, data + len - kMacBytes};
   return true;
 }
