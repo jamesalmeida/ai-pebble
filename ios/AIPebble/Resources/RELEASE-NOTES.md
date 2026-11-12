@@ -1,5 +1,11 @@
 # What's New
 
+## 1.0 (2026.11.12.1)
+
+- New Talk tab: hold the button and talk to your pebble from your phone. It carries on the same conversation as the pebble itself, with the same memories, names and voice, so you can switch between the app and the pebble. Questions asked in the app show "In the app" in Activity.
+- The Talk tab has the new ribbon orb, which follows your voice while you talk and the reply while it speaks.
+- Settings → Orb theme: try 8 example themes, change the colours and their order, tune the motion with a live preview, and save your own themes.
+
 ## 1.0 (2026.11.5.4)
 
 - Linking steps now point to Device → Bluetooth on the pebble, to match firmware 58.

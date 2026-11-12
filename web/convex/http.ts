@@ -5,6 +5,7 @@ import { encodeWifiPriority, wifiPriorityHmacMessage } from "./wifiPriority";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { getAuthUserId } from "@convex-dev/auth/server";
 import { auth } from "./auth";
 import {
   firmwareHmacMessage,
@@ -56,6 +57,17 @@ function bearerToken(request: Request): string {
   return header.replace(/^Bearer\s+/i, "").trim();
 }
 
+type UtterTarget = NonNullable<
+  Awaited<ReturnType<typeof lookupDeviceByToken>>
+>;
+
+async function lookupDeviceByToken(ctx: ActionCtx, token: string) {
+  const tokenHash = await sha256Hex(token);
+  return await ctx.runQuery(internal.deviceInternal.getByTokenHash, {
+    tokenHash,
+  });
+}
+
 http.route({
   path: "/v1/utter",
   method: "POST",
@@ -66,100 +78,147 @@ http.route({
       return new Response("missing device token", { status: 401 });
     }
 
-    const tokenHash = await sha256Hex(token);
-    const found = await ctx.runQuery(internal.deviceInternal.getByTokenHash, {
-      tokenHash,
-    });
+    const found = await lookupDeviceByToken(ctx, token);
     if (!found?.device || !found.settings) {
       return new Response("unknown device", { status: 401 });
     }
-    // Pause and quiet hours refuse before reading WAV / STT / TTS.
-    // Arithmetic only — no extra query. Allowed turns are unchanged.
-    const refuse = utterRefuseReason(found.settings, Date.now());
-    // fw 53 reads X-Pebble-Refused to show "paused" / "quiet time"
-    // instead of a red net? face. Body text unchanged for older firmware.
-    if (refuse === "paused") {
-      return new Response("device paused", {
-        status: 423,
-        headers: { "X-Pebble-Refused": "paused" },
-      });
-    }
-    if (refuse === "quiet") {
-      return new Response(QUIET_HOURS_423_BODY, {
-        status: 423,
-        headers: { "X-Pebble-Refused": "quiet" },
-      });
-    }
-
-    const threadHeader = (request.headers.get("X-Thread") ?? "continue")
-      .trim()
-      .toLowerCase();
-    const wantNew = threadHeader === "new";
-    // #103: read thread recap + memories while the WAV body is still arriving,
-    // in one query instead of three serial round trips.
-    const [uploaded, context] = await Promise.all([
-      request.arrayBuffer(),
-      ctx.runQuery(internal.deviceInternal.utterContext, {
-        deviceId: found.device._id,
-        wantNew,
-      }),
-    ]);
-    // fw 56 uploads IMA ADPCM (4x smaller on weak Wi-Fi); everything
-    // downstream reads plain PCM16. PCM uploads pass through unchanged.
-    const wav = toPcmWav(uploaded);
-    if (wav.byteLength < 100) {
-      return new Response("empty audio", { status: 400 });
-    }
-    const { history, memoryFacts } = context;
-    const autoPauseOnFlag = found.settings.autoPauseOnFlag === true;
-    const clockLine = localClockInstruction(
-      found.settings.quietHoursTimeZone,
-    );
-    const systemPrompt = `${found.settings.systemPrompt}\n${childNameInstruction(found.settings.childName)}\n${assistantNameInstruction(found.settings.assistantName)}\n${memoryFactsInstruction(memoryFacts)}`;
-    const prior = history.map(
-      (m: { role: "user" | "assistant"; text: string }) => ({
-        role: m.role,
-        text: m.text,
-      }),
-    );
-
-    const mute = wantsPebbleMute(request.headers);
-    const firmwareVersion = parsePebbleFirmwareVersion(request.headers);
-    const responseTimer = found.settings.responseTimer === true;
-    // Mint once per utter — sync, no I/O. META `tid` only (≤32). Echo on /v1/latency.
-    const turnId = responseTimer ? newLatencyTurnId() : undefined;
-    // Legacy / non-stream only. Streaming first-audio is unknown while this
-    // POST is open — fw 30 must fire POST /v1/latency after I2S starts.
-    const deviceLatency = responseTimer
-      ? parseDeviceLatencyHeaders(request.headers)
-      : {};
-    const utter = {
-      wav,
-      deviceId: found.device._id,
-      wantNew,
-      systemPrompt,
-      clockLine,
-      history: prior,
-      voiceId: found.settings.voiceId,
-      voiceProvider: found.settings.voiceProvider,
-      voiceModel: found.settings.voiceModel,
-      autoPauseOnFlag,
-      assistantName: found.settings.assistantName,
-      mute,
-      brightness: found.settings.brightness,
-      volume: found.settings.volume,
-      firmwareVersion: firmwareVersion ?? undefined,
-      responseTimer,
-      deviceLatency,
-      turnId,
-    };
-    // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
-    if (wantsPebbleStream(request.headers)) {
-      return await streamUtter(ctx, utter);
-    }
-    return await wavFallbackUtter(ctx, utter);
+    return await handleUtter(ctx, request, found, "puck");
   }),
 });
+
+/**
+ * The iOS app speaks as one of the signed-in parent's pebbles: same thread,
+ * memories, names, voice, pause and quiet hours as the puck. Auth is the
+ * Convex Auth JWT (`Authorization: Bearer <jwt>`) plus `X-Pebble-Device`.
+ * Always streams; never records firmware, brightness/volume or latency rows.
+ */
+http.route({
+  path: "/v1/app/utter",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    // A malformed or expired JWT throws here; answer 401 so the app
+    // refreshes its token and retries once.
+    let userId: Id<"users"> | null = null;
+    try {
+      userId = await getAuthUserId(ctx);
+    } catch {
+      userId = null;
+    }
+    if (!userId) {
+      return new Response("not signed in", { status: 401 });
+    }
+    const deviceId = (request.headers.get("X-Pebble-Device") ?? "").trim();
+    if (!deviceId) {
+      return new Response("missing pebble", { status: 400 });
+    }
+    const found = await ctx.runQuery(internal.deviceInternal.getOwnedForApp, {
+      deviceId,
+      userId,
+    });
+    if (!found?.device || !found.settings) {
+      return new Response("unknown pebble", { status: 404 });
+    }
+    return await handleUtter(ctx, request, found, "app");
+  }),
+});
+
+async function handleUtter(
+  ctx: ActionCtx,
+  request: Request,
+  found: UtterTarget,
+  client: "puck" | "app",
+): Promise<Response> {
+  const settings = found.settings!;
+  const app = client === "app";
+  // Pause and quiet hours refuse before reading WAV / STT / TTS.
+  // Arithmetic only — no extra query. Allowed turns are unchanged.
+  const refuse = utterRefuseReason(settings, Date.now());
+  // fw 53 reads X-Pebble-Refused to show "paused" / "quiet time"
+  // instead of a red net? face. Body text unchanged for older firmware.
+  if (refuse === "paused") {
+    return new Response("device paused", {
+      status: 423,
+      headers: { "X-Pebble-Refused": "paused" },
+    });
+  }
+  if (refuse === "quiet") {
+    return new Response(QUIET_HOURS_423_BODY, {
+      status: 423,
+      headers: { "X-Pebble-Refused": "quiet" },
+    });
+  }
+
+  const threadHeader = (request.headers.get("X-Thread") ?? "continue")
+    .trim()
+    .toLowerCase();
+  const wantNew = threadHeader === "new";
+  // #103: read thread recap + memories while the WAV body is still arriving,
+  // in one query instead of three serial round trips.
+  const [uploaded, context] = await Promise.all([
+    request.arrayBuffer(),
+    ctx.runQuery(internal.deviceInternal.utterContext, {
+      deviceId: found.device._id,
+      wantNew,
+    }),
+  ]);
+  // fw 56 uploads IMA ADPCM (4x smaller on weak Wi-Fi); everything
+  // downstream reads plain PCM16. PCM uploads pass through unchanged.
+  const wav = toPcmWav(uploaded);
+  if (wav.byteLength < 100) {
+    return new Response("empty audio", { status: 400 });
+  }
+  const { history, memoryFacts } = context;
+  const autoPauseOnFlag = settings.autoPauseOnFlag === true;
+  const clockLine = localClockInstruction(settings.quietHoursTimeZone);
+  const systemPrompt = `${settings.systemPrompt}\n${childNameInstruction(settings.childName)}\n${assistantNameInstruction(settings.assistantName)}\n${memoryFactsInstruction(memoryFacts)}`;
+  const prior = history.map(
+    (m: { role: "user" | "assistant"; text: string }) => ({
+      role: m.role,
+      text: m.text,
+    }),
+  );
+
+  const mute = wantsPebbleMute(request.headers);
+  // The app is not the puck: never record its version as the pebble's
+  // firmware, and keep the #89 device/server latency pairs puck-only.
+  const firmwareVersion = app
+    ? null
+    : parsePebbleFirmwareVersion(request.headers);
+  const responseTimer = !app && settings.responseTimer === true;
+  // Mint once per utter — sync, no I/O. META `tid` only (≤32). Echo on /v1/latency.
+  const turnId = responseTimer ? newLatencyTurnId() : undefined;
+  // Legacy / non-stream only. Streaming first-audio is unknown while this
+  // POST is open — fw 30 must fire POST /v1/latency after I2S starts.
+  const deviceLatency = responseTimer
+    ? parseDeviceLatencyHeaders(request.headers)
+    : {};
+  const utter: UtterArgs = {
+    wav,
+    deviceId: found.device._id,
+    wantNew,
+    systemPrompt,
+    clockLine,
+    history: prior,
+    voiceId: settings.voiceId,
+    voiceProvider: settings.voiceProvider,
+    voiceModel: settings.voiceModel,
+    autoPauseOnFlag,
+    assistantName: settings.assistantName,
+    mute,
+    brightness: settings.brightness,
+    volume: settings.volume,
+    firmwareVersion: firmwareVersion ?? undefined,
+    responseTimer,
+    deviceLatency,
+    turnId,
+    via: app ? "app" : undefined,
+  };
+  // Soft landing flag. Stream + mute are the product; no-header WAV is a thin wrap.
+  if (app || wantsPebbleStream(request.headers)) {
+    return await streamUtter(ctx, utter);
+  }
+  return await wavFallbackUtter(ctx, utter);
+}
 
 const STREAM_POLL_MS = 20;
 /** Must outlast a ~60 s streamed story plus S2S setup (VOICE_TIMEOUT_MS is 75 s). */
@@ -206,6 +265,7 @@ type UtterArgs = {
   responseTimer: boolean;
   deviceLatency: DeviceLatencyReport;
   turnId?: string;
+  via?: "app";
 };
 
 async function pumpUtterFrames(
@@ -230,6 +290,7 @@ async function pumpUtterFrames(
     wantNew: args.wantNew,
     mute: args.mute,
     firmwareVersion: args.firmwareVersion,
+    via: args.via,
   });
   const pump: UtterPumpState = { contiguous: -1, seen: new Set<number>() };
   const started = Date.now();

@@ -37,6 +37,25 @@ export const getByTokenHash = internalQuery({
   },
 });
 
+/**
+ * The iOS app talks as one of the signed-in parent's pebbles. Same shape as
+ * `getByTokenHash`; null when the id is malformed or the pebble is not theirs.
+ */
+export const getOwnedForApp = internalQuery({
+  args: { deviceId: v.string(), userId: v.id("users") },
+  handler: async (ctx, args) => {
+    const deviceId = ctx.db.normalizeId("devices", args.deviceId);
+    if (!deviceId) return null;
+    const device = await ctx.db.get(deviceId);
+    if (!device || device.ownerUserId !== args.userId) return null;
+    const settings = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", device._id))
+      .unique();
+    return { device, settings };
+  },
+});
+
 const historyTurn = v.object({
   role: v.union(v.literal("user"), v.literal("assistant")),
   text: v.string(),
@@ -181,6 +200,7 @@ export const persistUtterTurn = internalMutation({
     flagReason: v.optional(v.string()),
     flagSeverity: v.optional(flagSeverity),
     firmwareVersion: v.optional(v.number()),
+    via: v.optional(v.literal("app")),
   },
   returns: v.id("threads"),
   handler: async (ctx, args) => {
@@ -209,6 +229,7 @@ export const persistUtterTurn = internalMutation({
       });
     }
     const createdAt = Date.now();
+    const viaField = args.via ? { via: args.via } : {};
     const flagFields = args.flagged
       ? {
           flagged: true as const,
@@ -223,6 +244,7 @@ export const persistUtterTurn = internalMutation({
       role: "user",
       text: args.userText,
       createdAt,
+      ...viaField,
       ...flagFields,
     });
     if (args.nameNote) {
@@ -240,6 +262,7 @@ export const persistUtterTurn = internalMutation({
       role: "assistant",
       text: normalizeSpokenMath(args.reply),
       createdAt,
+      ...viaField,
       ...flagFields,
     });
     const thread = await ctx.db.get(threadId);

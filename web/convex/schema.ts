@@ -89,6 +89,9 @@ export default defineSchema({
     // #67 parent-desk favorites. Assistant replies only. Unset / false = not starred.
     favorited: v.optional(v.boolean()),
     favoritedAt: v.optional(v.number()),
+    // Turns spoken in the iOS app (POST /v1/app/utter) instead of on the puck.
+    // Unset = the puck. Same pebble, same thread, same memories.
+    via: v.optional(v.literal("app")),
   })
     .index("by_device", ["deviceId"])
     .index("by_thread", ["threadId"])

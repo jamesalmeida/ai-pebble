@@ -36,6 +36,8 @@ struct HistoryMessage: Decodable, Identifiable, Hashable {
     let flagSeverity: String?
     let flagSeenAt: Double?
     let favorited: Bool?
+    /// "app" when the question was asked on the Talk tab instead of the puck.
+    let via: String?
     var id: String { _id }
     var isUnreadFlag: Bool { flagged == true && role == "assistant" && flagSeenAt == nil }
 }

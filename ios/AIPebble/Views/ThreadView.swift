@@ -67,6 +67,11 @@ struct MessageBubble: View {
                             isKid ? Color.accentColor.opacity(0.25) : Color.white.opacity(0.08),
                             in: .rect(cornerRadius: 16)
                         )
+                    if isKid, message.via == "app" {
+                        Label("In the app", systemImage: "iphone")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                     if message.flagged == true {
                         Label(message.flagReason ?? "Flagged", systemImage: "flag.fill")
                             .font(.caption)

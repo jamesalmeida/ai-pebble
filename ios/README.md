@@ -27,6 +27,10 @@ ConvexMobile ships arm64-only simulator binaries, so x86_64 simulators are exclu
 | `AIPebble/Services/AppSession.swift` | `ConvexClientWithAuth` + signed-in state. |
 | `AIPebble/Models/Models.swift` | Decodable mirrors of `devices:list` / `messages:listHistory`. |
 | `AIPebble/Views/` | Sign in, pebble picker, Activity (sidebar on wide screens, live conversations, search, flags, export, favorites + replay, stars), Settings (all desk settings, memories, Wi-Fi order and delete, Bluetooth link, add Wi-Fi over Bluetooth, latency log, system prompt, add pebble). |
+| `AIPebble/Services/TalkSession.swift` | Talk tab: hold to talk as the selected pebble. Records 16 kHz PCM16 (AVAudioEngine), POSTs `/v1/app/utter` with the Convex Auth JWT, plays the framed stream as it arrives, and meters mic/speaker loudness for the orb. |
+| `AIPebble/Services/UtterStream.swift` | `/v1/utter` frame parser, WAV header, delegate-based streaming request. Checked by `scripts/utter-stream-check` (`swiftc ios/AIPebble/Services/UtterStream.swift ios/scripts/utter-stream-check/main.swift -o /tmp/usc && /tmp/usc`). |
+| `AIPebble/Views/Ribbon/RibbonOrbView.swift` | Ribbon orb: CPU port of `docs/ui-preview/ribbon-model.js` at 233 px (no Metal toolchain needed). |
+| `AIPebble/Models/RibbonTheme.swift` | Orb themes: 8 examples, current + saved themes in UserDefaults (this device only). Settings → Orb theme. |
 | `scripts/archive-testflight.sh` | Archive + upload (template from `template-ios-docs`). |
 | `docs/TESTFLIGHT-RELEASE.md` | One-time App Store Connect setup and release steps. |
 
@@ -35,5 +39,5 @@ ConvexMobile ships arm64-only simulator binaries, so x86_64 simulators are exclu
 1. ✅ Sign in, pebble picker, read-only History + flags (this build).
 2. APNs push for new flags (replaces email for #55).
 3. ✅ Parent settings parity (2026.10.31.1): every desk setting saves instantly via `settings:update` and syncs live both ways; memories, Wi-Fi order, favorites + replay, search, export, latency log, add/rename pebble.
-4. Kid mode: hold-to-talk over the same `/v1/utter` framed stream.
+4. ✅ Talk tab (2026.11.12.1): hold to talk as the selected pebble over the same framed stream (`/v1/app/utter`), with the ribbon orb and orb themes.
 5. Streaming upload / latency tuning (#104).

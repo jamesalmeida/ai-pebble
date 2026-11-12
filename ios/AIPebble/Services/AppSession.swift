@@ -19,6 +19,7 @@ final class AppSession {
 
     @ObservationIgnored let auth = PebbleAuthProvider()
     let link = PebbleLink()
+    let themes = ThemeStore()
     @ObservationIgnored let client: ConvexClientWithAuth<PebbleCredentials>
     @ObservationIgnored private var authWatch: AnyCancellable?
 

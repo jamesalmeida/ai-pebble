@@ -16,6 +16,7 @@ export default defineConfig({
       "deskPin.convex.test.ts",
       "latency.convex.test.ts",
       "wifi.convex.test.ts",
+      "appUtter.convex.test.ts",
     ],
     server: {
       deps: {

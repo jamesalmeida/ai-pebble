@@ -32,6 +32,15 @@ struct SettingsView: View {
             }
             Section {
                 NavigationLink {
+                    RibbonThemeView()
+                } label: {
+                    Label("Orb theme", systemImage: "paintpalette")
+                }
+            } footer: {
+                Text("The ribbon on the Talk tab. Try the example themes or make your own.")
+            }
+            Section {
+                NavigationLink {
                     PebblesView(pebbles: pebbles)
                 } label: {
                     Label("Manage pebbles", systemImage: "circle.grid.2x1")

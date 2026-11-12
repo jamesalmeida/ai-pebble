@@ -52,6 +52,37 @@ final class PebbleAuthProvider: AuthProvider, @unchecked Sendable {
     private let authClient = ConvexClient(deploymentUrl: ConvexConfig.cloudURL)
     private let gate = RefreshGate()
 
+    /// Latest JWT, for the app's own HTTP calls (`/v1/app/utter`).
+    private let latestLock = NSLock()
+    private var latestToken: String?
+
+    private func remember(_ tokens: PebbleCredentials) {
+        latestLock.withLock { latestToken = tokens.token }
+    }
+
+    /// A JWT for an HTTP action. Reuses the current one unless it expires
+    /// within a minute or `forceRefresh` (after a 401). Refreshing goes
+    /// through the same single-use gate as the Convex client, which reads the
+    /// rotated refresh token from the Keychain on its next refresh.
+    func bearerToken(forceRefresh: Bool = false) async throws -> String {
+        if !forceRefresh, let token = latestLock.withLock({ latestToken }),
+           let exp = Self.expiry(of: token), exp.timeIntervalSinceNow > 60 {
+            return token
+        }
+        return try await loginFromCache(onIdToken: { _ in }).token
+    }
+
+    private static func expiry(of jwt: String) -> Date? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var b64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let exp = json["exp"] as? Double else { return nil }
+        return Date(timeIntervalSince1970: exp)
+    }
+
     /// Set by the sign-in form right before `ConvexClientWithAuth.login()`.
     var pendingEmail = ""
     var pendingPassword = ""
@@ -77,6 +108,7 @@ final class PebbleAuthProvider: AuthProvider, @unchecked Sendable {
         }
         guard let tokens = result.tokens else { throw PebbleAuthError.rejected }
         Keychain.write(tokens.refreshToken, for: Self.refreshAccount)
+        remember(tokens)
         // The client takes the token from the return value. Calling `onIdToken`
         // here as well re-registers auth and reconnects the socket, which can
         // drop an in-flight mutation (seen as "Couldn't save" right after a
@@ -102,12 +134,14 @@ final class PebbleAuthProvider: AuthProvider, @unchecked Sendable {
             Keychain.write(tokens.refreshToken, for: Self.refreshAccount)
             return tokens
         }
+        remember(tokens)
         // See `login`: no `onIdToken` push; this also runs as the client's
         // pull-based refresh when the server rejects an expired token.
         return tokens
     }
 
     func logout() async throws {
+        latestLock.withLock { latestToken = nil }
         Keychain.delete(Self.refreshAccount)
     }
 

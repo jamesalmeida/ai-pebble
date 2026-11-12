@@ -1379,6 +1379,7 @@ function HistorySection({
                   flagReason={m.flagReason}
                   flagSeenAt={m.flagSeenAt}
                   favorited={m.favorited}
+                  via={m.via}
                   friendName={friendName}
                   onToggleFavorite={
                     m.role === "assistant"
@@ -1421,6 +1422,7 @@ function HistorySection({
                   flagReason={m.flagReason}
                   flagSeenAt={m.flagSeenAt}
                   favorited={m.favorited}
+                  via={m.via}
                   friendName={friendName}
                   onToggleFavorite={
                     m.role === "assistant"
@@ -1949,6 +1951,7 @@ function HistoryLine({
   flagReason,
   flagSeenAt,
   favorited,
+  via,
   friendName,
   onToggleFavorite,
   onReplay,
@@ -1963,6 +1966,7 @@ function HistoryLine({
   flagReason?: string;
   flagSeenAt?: number;
   favorited?: boolean;
+  via?: "app";
   friendName?: string;
   onToggleFavorite?: () => void;
   onReplay?: () => void;
@@ -1987,7 +1991,9 @@ function HistoryLine({
   return (
     <li className={`rounded-2xl px-3 py-2 text-sm ${tone}`}>
       <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-        {label} · {new Date(at).toLocaleString()}
+        {label}
+        {via === "app" && role === "user" ? " · in the app" : ""} ·{" "}
+        {new Date(at).toLocaleString()}
         {flagged ? (
           <span className="ml-2 text-rose-300">
             Flagged{!flagSeenAt ? " · new" : ""}

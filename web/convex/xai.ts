@@ -1115,6 +1115,7 @@ export const voiceTurnStream = internalAction({
     mute: v.boolean(),
     clockLine: v.optional(v.string()),
     firmwareVersion: v.optional(v.number()),
+    via: v.optional(v.literal("app")),
   },
   returns: v.object({
     transcript: v.string(),
@@ -1315,6 +1316,7 @@ export const voiceTurnStream = internalAction({
       reply,
       nameNote: state.nameNote,
       firmwareVersion: args.firmwareVersion,
+      ...(args.via ? { via: args.via } : {}),
       ...(flag
         ? {
             flagged: true as const,

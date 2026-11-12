@@ -13,6 +13,9 @@ struct HomeView: View {
 
     var body: some View {
         TabView {
+            Tab("Talk", systemImage: "waveform") {
+                TalkView(pebble: selected) { pebbleMenu }
+            }
             Tab("Activity", systemImage: "bubble.left.and.bubble.right") {
                 if let pebble = selected {
                     // New identity per pebble: its search and open conversation start fresh.

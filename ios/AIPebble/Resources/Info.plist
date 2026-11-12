@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AI Pebble listens while you hold the Talk button, so you can talk to your pebble from your phone.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>AI Pebble uses Bluetooth to send Wi-Fi networks and settings straight to your pebble.</string>
 	<key>UIBackgroundModes</key>

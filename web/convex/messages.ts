@@ -30,6 +30,7 @@ const historyMessage = v.object({
   flagSeenAt: v.optional(v.number()),
   favorited: v.optional(v.boolean()),
   favoritedAt: v.optional(v.number()),
+  via: v.optional(v.literal("app")),
 });
 
 const historyThread = v.object({
@@ -63,6 +64,7 @@ function toHistoryMessage(m: Doc<"messages">) {
     flagSeenAt: m.flagSeenAt,
     favorited: m.favorited,
     favoritedAt: m.favoritedAt,
+    via: m.via,
   };
 }
 
