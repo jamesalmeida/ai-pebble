@@ -16,6 +16,7 @@ This is permanent product documentation, not a temporary mockup. James requested
 | Idle, listening, thinking orbital animations | Firmware 46 replaces the original 44 states with continuous motion; hardware smoothness, latency and battery checks pending |
 | Talking orbit + waveform | Firmware 47 animates both with changed tiles; hardware checks pending |
 | Larger left-aligned reply | Future concept; firmware 44 keeps the working reply UI |
+| Ribbon orb (colour strands, mic-reactive) | Browser concept, 2026-11-12; James asked for it after a voice-assistant orb video; not approved, no firmware |
 
 The gallery uses sample values, not live device state. The interactive puck is a browser motion prototype, separate from the firmware renderer. Settings, Ignition, update and Talking images use shared firmware code. Previous firmware orbital examples are preserved in the [pre-transition gallery](snapshots/2026-09-06-before-transitions/index.html). The larger reply helper remains host-preview only. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
 
@@ -32,6 +33,21 @@ Every animation is centered at the display’s geometric center (233,233 on the 
 `transition-model.js` contains the state/phase/spring model; `transitions.js` draws the canvas and connects the controls. Run `node --test docs/ui-preview/transition-model.test.js` from the repo root for continuous full-size normal transitions, rapid changes, startup handoff/interruption, paused selection, timing bounds and Thinking → Talking → Idle. The preview was checked in Chrome using the local HTML file, including the centered Talking waveform. Firmware implementation follows these constraints: transitions must follow real state changes without delaying microphone capture or first audio, preserve the guarded Talking path, and stop during sleep. The browser Talking proposal uses a moving outer orbit and inner waveforms; firmware 47 animates both using small changed tiles. Future larger animation must not bypass the audio-reserve/transfer-time guard or increase first-audio buffering.
 
 The first shrink-between-every-state proposal is preserved in [core-transition snapshot](snapshots/2026-09-06-core-transitions/index.html), including its scripts and fonts. James requested shrink only for Startup → Idle; the live gallery follows the continuous-orbit revision.
+
+## Ribbon orb concept
+
+[Open the ribbon orb](index.html#ribbon). James asked whether the pebble could look like a voice-assistant orb (a rainbow ribbon under a glass dome, from a video he shared) with colours and their order adjustable, and for it to follow the microphone while the child talks. This is the browser concept; nothing is in firmware.
+
+- **Strands:** 2–6 colours, listed top to bottom. Drag the handle, use the arrows (or arrow keys on the handle) to reorder, add, remove, or pick a preset. Overlapping strands add up toward a white core.
+- **Motion sliders (0–100):** wave height, speed, timing between colours (phase offset per strand, so they weave), spread at the edges, thickness, glow, voice sensitivity.
+- **States:** Idle drifts; Listening follows the voice; Thinking speeds up and pulls the strands together; Talking follows a simulated reply voice. **Hold to talk** (pointer or Space/Enter) plays Listening → Thinking (1.4 s) → Talking (5.2 s) → Idle; any state button cancels that sequence.
+- **Microphone:** optional, in the browser only (`getUserMedia`, no processing, nothing sent). Level is RMS mapped from −60…−18 dBFS with a 30 ms attack / 180 ms release follower. With "pitch band" on, 120 Hz–4 kHz is split into log-spaced slices, top strand lowest. Without a microphone, Listening uses `simulatedVoice`. Microphone access needs Chrome (opening the local file works there); other browsers may refuse it on `file://`.
+- **Device view:** "Show device colour" quantises to RGB565 with a 4×4 ordered dither. The cost line reports the even-aligned band of rows that changed (the old band plus the new one) against the 424 KB full screen. With the presets this is about 120–145 KB, roughly 30% of the panel.
+- **Settings for the puck:** the JSON in the page is what would be stored; `encode` packs it as `[1][count][RGB × count][7 sliders]`, 9 + 3×count bytes, small enough for one signed Bluetooth command (firmware 58) or a META field.
+
+`ribbon-model.js` holds the config rules, the drawing (per column, Gaussian lookup table, band rows only, previous band cleared), the envelope helpers and encode/decode; `ribbon.js` wires the page. Settings are remembered with `localStorage` in that browser only. Tests: `node --test docs/ui-preview/ribbon-model.test.js` (config clamping, reorder, encode round-trip and rejection, lit pixels inside the reported band and the round glass, no trails, band under 60% of a full frame, voice only in Listening/Talking, eased state changes).
+
+**If it moves to firmware:** the level would come from the existing recording loop as a sum of squares per block, published as one atomic value to the animation task on core 0. Recording must never wait on drawing. Talking could use the reply PCM level the same way, under the existing Talking guard (first audio and reserve checks, transfer-time cutoff). The changed band is larger than the Talking tiles, so it needs measuring on hardware for audio and battery before it replaces anything. The glass dome look in the reference video comes from a physical lens, not pixels.
 
 ## Updating the gallery
 

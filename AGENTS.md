@@ -42,6 +42,10 @@ If a change would burn more idle power, do not ship it as-is — skip it, gate i
 
 A clone does **not** include `web/.env.local` or `pebble/secrets.h` (both gitignored). Copy from the templates and fill from Convex env / another trusted machine — see README **After cloning / new machine**. Without them: `publish-firmware.py` dies (missing `FIRMWARE_PUBLISH_SECRET`), and a firmware build falls through to `secrets.example.h` (pink `usb`, placeholder Wi-Fi). Never print or commit the real values. On a machine that already has those files, do not ask the human to paste them.
 
+## Handoff — ribbon orb concept (2026-11-12, browser only)
+
+James shared a video of a rainbow "voice-assistant" ribbon under a glass dome and asked for that look on the pebble, with colours and their order adjustable, and the motion following the mic while the child talks. Built as a gallery concept at `docs/ui-preview/index.html#ribbon` (`ribbon-model.js`, `ribbon.js`, `ribbon-model.test.js`; details in `docs/ui-preview/README.md` **Ribbon orb concept**). **No firmware, Convex or app change; not approved yet.** Settings are 2–6 strand colours (top to bottom) plus seven 0–100 sliders; `encode` packs them as 9 + 3×count bytes. Measured in the model: about 120–145 KB of rows change per frame with the presets (about 30% of the panel). If James approves: mic level from the existing capture loop (sum of squares per block → one atomic for the core 0 orb task, capture never waits), Talking from reply PCM level under the existing Talking guard, settings via a new signed Bluetooth command and/or META. Measure audio and battery on hardware first: the band is bigger than the fw 47 Talking tiles.
+
 ## Handoff — firmware 58: instant settings over Bluetooth, app 2026.11.5.3 (2026-11-05, published; hardware-tested by James)
 
 James confirmed fw 57 add-a-hotspot works on hardware. He asked for reorder that syncs at once, swipe to delete, and settings that apply immediately. He plans a bigger battery in a 3D printed case, so awake-time power can be traded for this (see **Battery life**).
