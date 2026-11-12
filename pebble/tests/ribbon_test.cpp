@@ -2,6 +2,7 @@
 // Ribbon orb (fw 59): theme bytes, rotation, round-glass bounds, and a frame
 // dump that scripts/ribbon-parity.mjs compares with the gallery's renderer.
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -92,12 +93,37 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 16; ++i) assert(rb::Renderer::pack(0, 0, 0, bayer[i]) == 0);
   for (int b = 0; b < 16; ++b) assert(rb::Renderer::pack(255, 255, 255, b) == 0xffff && rb::Renderer::pack(0, 0, 0, b) == 0);
 
+  // Prism startup: a white line (all strands on one row) that grows from the
+  // centre, then splits; ends exactly on the Idle values.
+  {
+    const rb::PrismPose waiting = rb::prismPose(0.5f, -1);
+    assert(waiting.fanBase == 0 && waiting.spread == 0 && waiting.hold == 0 && waiting.starting == 1);
+    assert(waiting.lineLen > 0.4f && waiting.lineLen < 0.6f && !waiting.done);
+    const rb::PrismPose end = rb::prismPose(9, rb::kPrismSettle);
+    assert(end.done && end.amp == 0.55f && end.fanBase == 1.5f && end.spread == 1 && end.hold == 1);
+    assert(std::fabs(end.bright - 0.82f) < 1e-6f && end.lineLen >= 1);
+    rb::Motion pm; pm.fanBase = 0; pm.spread = 0; pm.amp = 0.04f; pm.lineLen = 0.3f;
+    auto fb = frame(t, pm, 0, *renderer);
+    for (int y = 0; y < 466; ++y) for (int x = 0; x < 466; ++x)
+      if (fb[y * 466 + x]) assert(std::fabs((x + 0.5f - 233) / 233) <= 0.3f * 1.05f + 0.01f);
+  }
+
   if (argc > 1) {
     // Parity frame: Prism, Idle motion settled, phase 1.234, ripple 0, no voice.
     rb::Motion p; p.phase = 1.234f; p.ripple = 0;
     auto fb = frame(t, p, 0, *renderer);
     FILE *f = fopen(argv[1], "wb");
     fwrite(fb.data(), 2, fb.size(), f);
+    // Prism startup frames: still waiting at 0.5 s, and 0.6 s into the split.
+    for (float handoff : {-1.0f, 0.6f}) {
+      const float tt = handoff < 0 ? 0.5f : 3.0f + handoff;
+      const rb::PrismPose pose = rb::prismPose(tt, handoff);
+      rb::Motion q; q.phase = 1.234f; q.ripple = 0;
+      q.amp = pose.amp; q.bright = pose.bright; q.spread = pose.spread; q.speed = pose.speed;
+      q.fanBase = pose.fanBase; q.lineLen = pose.lineLen;
+      auto pf = frame(t, q, 0, *renderer);
+      fwrite(pf.data(), 2, pf.size(), f);
+    }
     fclose(f);
   }
   puts("ribbon test passed");

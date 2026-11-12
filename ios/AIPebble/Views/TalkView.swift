@@ -44,8 +44,10 @@ struct TalkView<Toolbar: ToolbarContent>: View {
 
     private func content(_ talk: TalkSession) -> some View {
         VStack(spacing: 16) {
-            RibbonOrbView(theme: session.themes.current, state: ribbonState(talk.phase)) {
-                talk.voiceLevel()
+            GlassOrb(tint: session.themes.current.swiftUIColors) {
+                RibbonOrbView(theme: session.themes.current, state: ribbonState(talk.phase)) {
+                    talk.voiceLevel()
+                }
             }
             .frame(maxWidth: 420)
             .padding(.horizontal, 24)

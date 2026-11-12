@@ -373,6 +373,18 @@ static int orbChromeKey(OrbMode mode);
 // QSPI. Fades, the startup reveal, the debug timer, a battery-pill change or
 // a fresh face (anything drew over the canvas) take the full path.
 static int gRibbonPrevTop = 0, gRibbonPrevBottom = 0, gRibbonChromeKey = -2;
+// fw 59 Prism startup (James's pick): runs while gOrb is Startup, then 1.3 s of
+// hand-off once setup is done. Holding to talk ends it at once.
+static bool gPrismActive = false;
+static uint32_t gPrismMs = 0;
+static int32_t gPrismHandoffMs = -1;
+
+static bool drawRibbonCaptions(const pebble_ribbon::PrismPose *prism) {
+  if (!prism) return ui::orbitalCaptions(*gfx,gOrbMotion,orbitalFrameActive);
+  if (prism->starting > 0.005f) ui::center(*gfx,"Starting up",372,ui::label,ui::fade(ui::muted,prism->starting));
+  if (prism->hold > 0.005f) ui::center(*gfx,"Hold to talk",372,ui::label,ui::fade(ui::muted,prism->hold));
+  return orbitalFrameActive();
+}
 static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   gRenderingMode=mode;
   if(!orbitalFrameActive()) return;
@@ -385,8 +397,29 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   }
   using RS=pebble_ribbon::State;
   const RS rs=mode==OrbMode::Listening?RS::Listening:mode==OrbMode::Thinking?RS::Thinking:RS::Idle;
+  // Prism startup clock: waiting while Startup, then the hand-off in Idle.
+  const uint32_t step=std::min<uint32_t>(elapsedMs,200);
+  if(mode==OrbMode::Startup) {
+    if(!gPrismActive) { gPrismActive=true; gPrismMs=0; gPrismHandoffMs=-1; }
+    else gPrismMs+=step;
+  } else if(gPrismActive) {
+    if(mode!=OrbMode::Idle) gPrismActive=false;  // a question started: no waiting on looks
+    else { gPrismMs+=step; gPrismHandoffMs=gPrismHandoffMs<0?0:gPrismHandoffMs+int32_t(step); }
+  }
+  pebble_ribbon::PrismPose prism{};
+  if(gPrismActive) {
+    prism=pebble_ribbon::prismPose(gPrismMs/1000.0f,gPrismHandoffMs<0?-1.0f:gPrismHandoffMs/1000.0f);
+    if(prism.done) gPrismActive=false;
+  }
   gRibbonMotion.advance(elapsedMs,rs,gRibbonTheme,gMicLevel.load()/1000.0f);
-  bool settled=gOrbMotion.reveal()>0.999f;
+  if(gPrismActive) {
+    gRibbonMotion.amp=prism.amp; gRibbonMotion.bright=prism.bright; gRibbonMotion.spread=prism.spread;
+    gRibbonMotion.speed=prism.speed; gRibbonMotion.fanBase=prism.fanBase; gRibbonMotion.lineLen=prism.lineLen;
+  } else {
+    gRibbonMotion.fanBase=1.5f; gRibbonMotion.lineLen=2.0f;
+  }
+  const pebble_ribbon::PrismPose *captions=gPrismActive?&prism:nullptr;
+  bool settled=gOrbMotion.reveal()>0.999f && !(captions && captions->starting>0.001f && captions->hold>0.001f);
   for(float w:gOrbMotion.labels) settled=settled && (w<0.002f || w>0.998f);
   const int chromeKey=orbChromeKey(mode);
   const bool full=!gPresentedOrb || !settled || chromeKey!=gRibbonChromeKey || chromeKey>=1000;
@@ -406,7 +439,7 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   const uint32_t k0=micros();
   // Captions and chrome sit over the ribbon; redraw them every frame (they are
   // identical when settled, and the band clear may have cut into them).
-  if(!ui::orbitalCaptions(*gfx,gOrbMotion,orbitalFrameActive)) { gPresentedOrb=false; return; }
+  if(!drawRibbonCaptions(captions)) { gPresentedOrb=false; return; }
   if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
   gProfCaption+=micros()-k0;
   if(!orbitalFrameActive()) { gPresentedOrb=false; return; }
@@ -418,8 +451,10 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   gPresentedMotion=gOrbMotion; gPresentedOrb=true;
 }
 // Initial boot fallback before task creation; no animation wait or readiness timer.
-static void drawStartupFrame(uint32_t ms) {
-  pebble_startup::ignition(*gfx,ms,false);
+static void drawStartupFrame(uint32_t) {
+  // fw 59: the Prism startup begins as an empty glass with its caption.
+  gfx->fillScreen(RGB565_BLACK);
+  ui::center(*gfx,"Starting up",372,ui::label,ui::muted);
   present();
 }
 static uint32_t drawTalkingFrame();
@@ -442,9 +477,14 @@ static void orbTask(void *) {
     if(talking) {
       talkingPause=drawTalkingFrame(); // small batches, independently paced visual frames
     } else {
+      pebble_ribbon::Renderer *ribbon=ribbonRenderer();
+      // The ribbon has its own Prism hand-off; skip the orbit's contract/expand.
+      if(ribbon && gOrbMotion.state==pebble_motion::State::Startup && visual!=OrbMode::Startup) {
+        gOrbMotion.settle(visualState(visual));
+      }
       gOrbMotion.request(visualState(visual));
       gOrbMotion.advance(elapsedMs);
-      if(gOrbMotion.state==pebble_motion::State::Startup) {
+      if(!ribbon && gOrbMotion.state==pebble_motion::State::Startup) {
         pebble_startup::ignition(*gfx,uint32_t(gOrbMotion.age*1000),false,
             gOrbMotion.scale,gOrbMotion.reveal(),int(gOrbMotion.phase));
         if(gOrb==mode && !gHoldStreamDisplay) { present(); gPresentedOrb=false; }

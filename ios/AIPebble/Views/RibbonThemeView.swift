@@ -14,10 +14,13 @@ struct RibbonThemeView: View {
         @Bindable var store = store
         Form {
             Section {
-                RibbonOrbView(theme: store.current, state: previewState) {
-                    previewState.voiced ? VoiceLevel.simulated(Date.now.timeIntervalSinceReferenceDate) : 0
+                GlassOrb(tint: store.current.swiftUIColors) {
+                    RibbonOrbView(theme: store.current, state: previewState) {
+                        previewState.voiced ? VoiceLevel.simulated(Date.now.timeIntervalSinceReferenceDate) : 0
+                    }
                 }
                 .frame(maxWidth: 300)
+                .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
                 .listRowBackground(Color.black)
                 Picker("Preview", selection: $previewState) {

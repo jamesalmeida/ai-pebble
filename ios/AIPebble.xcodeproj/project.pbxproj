@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		063DE1988019E5D678B0852D /* GlassOrb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBD04A0578D36705F0E3A93 /* GlassOrb.swift */; };
 		09A00A121B40C1BAE28801C8 /* RELEASE-NOTES.md in Resources */ = {isa = PBXBuildFile; fileRef = C8CB4AECC54D2DFA0F6B3F7A /* RELEASE-NOTES.md */; };
 		1182EB35684E27D716144D9A /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = F854A6F389D0B20C9FB4B2B0 /* Keychain.swift */; };
 		11F69E5387F81B873FA23160 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDA18D12AB0A65A02239D896 /* RootView.swift */; };
@@ -55,6 +56,7 @@
 		409633F3513401B7A7A7FA25 /* VoiceEngineSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceEngineSection.swift; sourceTree = "<group>"; };
 		423BA118AEEBBAE562B6195B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		465748BC141F6CD5CC30E88B /* TalkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TalkView.swift; sourceTree = "<group>"; };
+		4FBD04A0578D36705F0E3A93 /* GlassOrb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassOrb.swift; sourceTree = "<group>"; };
 		56098421918B2DA5F47E76A5 /* BluetoothWifiView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothWifiView.swift; sourceTree = "<group>"; };
 		59A5462D2D90BFA0678AECE9 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		5C3ABDCAE38BFD4DCF9A9A36 /* ThreadView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadView.swift; sourceTree = "<group>"; };
@@ -206,6 +208,7 @@
 		F0DE1A92EC44EF8151C05AEA /* Ribbon */ = {
 			isa = PBXGroup;
 			children = (
+				4FBD04A0578D36705F0E3A93 /* GlassOrb.swift */,
 				F15D0F13FD033E7A2BF335C4 /* RibbonOrbView.swift */,
 			);
 			path = Ribbon;
@@ -298,6 +301,7 @@
 				EDCC7F5187D52DF9A9D5A6F5 /* Components.swift in Sources */,
 				C7E0338EBD60067985FBB056 /* ConvexConfig.swift in Sources */,
 				30A387FDC975AC55BCF4D726 /* FavoritesView.swift in Sources */,
+				063DE1988019E5D678B0852D /* GlassOrb.swift in Sources */,
 				529B1C67DA4E2D808B1094E1 /* HistoryExportFormat.swift in Sources */,
 				D81A1CDC602ABFBB0CB7BB89 /* HistoryView.swift in Sources */,
 				F1884562947E045D0114F45F /* HomeView.swift in Sources */,

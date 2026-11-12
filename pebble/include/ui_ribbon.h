@@ -70,6 +70,9 @@ enum class State { Idle, Listening, Thinking };
 struct Motion {
   float speed = 1, amp = 0.55f, bright = 0.82f, spread = 1;
   float phase = 0, ripple = 0, level = 0;
+  // Startup (Prism): gap between strands at the centre (1.5 = Idle; 0 = one
+  // white line) and how far the line reaches from the centre (>= 1 = rim).
+  float fanBase = 1.5f, lineLen = 2.0f;
 
   static void targets(State s, float &speed, float &amp, float &bright, float &spread) {
     switch (s) {
@@ -113,6 +116,39 @@ struct Hot {
   float acc[kRows][4];
 };
 inline Hot &hot() { static Hot h; return h; }
+
+// fw 59 startup, "Prism" (James picked it in the gallery, ribbon-startup-model.js):
+// while setup runs, a white line grows from the centre and gently pulses; once
+// setup is done, it splits into the theme's colours and rises into the Idle
+// wave over 1.3 s while "Starting up" fades to "Hold to talk" over 0.6 s.
+// t = seconds since startup began; handoff = seconds since setup finished
+// (negative while still waiting). Ends exactly on the Idle values.
+struct PrismPose {
+  float amp, bright, spread, speed, fanBase, lineLen, starting, hold;
+  bool done;
+};
+inline float smoothStep(float x) {
+  x = std::max(0.0f, std::min(1.0f, x));
+  return x * x * (3 - 2 * x);
+}
+constexpr float kPrismSettle = 1.3f, kPrismCaption = 0.6f;
+inline PrismPose prismPose(float t, float handoff) {
+  const float q = handoff <= 0 ? 0 : smoothStep(handoff / kPrismSettle);
+  const float cap = handoff <= 0 ? 0 : smoothStep(handoff / kPrismCaption);
+  const float pulse = 0.5f + 0.5f * std::sin(6.2831853f * t / 1.6f);
+  const auto lerp = [](float a, float b, float k) { return a + (b - a) * k; };
+  PrismPose p;
+  p.amp = lerp(0.04f, 0.55f, q);
+  p.bright = lerp(0.5f + 0.15f * pulse, 0.82f, q);
+  p.spread = q;
+  p.speed = lerp(0.6f, 1.0f, q);
+  p.fanBase = 1.5f * q;
+  p.lineLen = q >= 1 ? 2.0f : std::max(smoothStep(t / 1.0f), q);
+  p.starting = 1 - cap;
+  p.hold = cap;
+  p.done = handoff >= kPrismSettle;
+  return p;
+}
 
 // Draws into a native-order RGB565 framebuffer (466x466), honouring the
 // canvas rotation (same mapping as Arduino_Canvas / pebble_talking::Patch).
@@ -200,8 +236,15 @@ class Renderer {
     for (int x = 0; x < kSize; x += 2) {
       if ((x & 31) == 0 && running && !running()) return false;
       const int xc = std::min(x + 1, kSize - 1);  // pair centre
+      // Startup line length: columns past it stay dark (soft 0.1 edge), per column.
+      const auto lineGain = [&](int px) {
+        const float u = std::fabs((px + 0.5f - kCenter) / kRadius);
+        return std::max(0.0f, std::min(1.0f, (m.lineLen * 1.05f - u) / 0.1f));
+      };
+      const float gain0 = lineGain(x), gain1 = lineGain(xc);
+      if (gain0 < 0.003f && gain1 < 0.003f) continue;
       const float env = env_[xc];
-      const float fanBase = 1.5f + spread * fan_[xc];
+      const float fanBase = m.fanBase + spread * fan_[xc];
       float lo = 1e9f, hi = -1e9f;
       for (int i = 0; i < n; ++i) {
         const float s0 = sinU_[0][xc] * cp[i][0] + cosU_[0][xc] * sp[i][0];
@@ -254,19 +297,34 @@ class Renderer {
       const int from = std::min(top0, top1), to = std::max(bot0, bot1);
       written0 = std::min(written0, from); written1 = std::max(written1, to + 1);
       int at0 = index(x, from, rot), at1 = index(x1, from, rot);
+      const bool fullGain = gain0 >= 1 && gain1 >= 1;
       for (int y = from; y <= to; ++y, at0 += rowStep, at1 += rowStep) {
         const float *a = acc[y - y0];
-        const float white = a[3] > 1 ? (a[3] - 1) * 0.7f : 0;
-        const int tr = toneOf((a[0] + white) * toneScale), tg = toneOf((a[1] + white) * toneScale),
-                  tb = toneOf((a[2] + white) * toneScale);
         const int row = (y & 3) << 2;
-        if (y >= top0 && y <= bot0) {
-          const int d = kDither[row | (x & 3)];
-          fb[at0] = uint16_t((q(tr, 31, d) << 11) | (q(tg, 63, d) << 5) | q(tb, 31, d));
+        if (fullGain) {  // the usual case: both columns share the tone maths
+          const float white = a[3] > 1 ? (a[3] - 1) * 0.7f : 0;
+          const int tr = toneOf((a[0] + white) * toneScale), tg = toneOf((a[1] + white) * toneScale),
+                    tb = toneOf((a[2] + white) * toneScale);
+          if (y >= top0 && y <= bot0) {
+            const int d = kDither[row | (x & 3)];
+            fb[at0] = uint16_t((q(tr, 31, d) << 11) | (q(tg, 63, d) << 5) | q(tb, 31, d));
+          }
+          if (x1 != x && y >= top1 && y <= bot1) {
+            const int d = kDither[row | (x1 & 3)];
+            fb[at1] = uint16_t((q(tr, 31, d) << 11) | (q(tg, 63, d) << 5) | q(tb, 31, d));
+          }
+          continue;
         }
-        if (x1 != x && y >= top1 && y <= bot1) {
-          const int d = kDither[row | (x1 & 3)];
-          fb[at1] = uint16_t((q(tr, 31, d) << 11) | (q(tg, 63, d) << 5) | q(tb, 31, d));
+        for (int side = 0; side < 2; ++side) {  // startup line ends: own fade each
+          const int px = side ? x1 : x;
+          if (side && x1 == x) break;
+          if (y < (side ? top1 : top0) || y > (side ? bot1 : bot0)) continue;
+          const float g = side ? gain1 : gain0, core = a[3] * g;
+          const float white = core > 1 ? (core - 1) * 0.7f : 0;
+          const int d = kDither[row | (px & 3)];
+          fb[side ? at1 : at0] = uint16_t((q(toneOf((a[0] * g + white) * toneScale), 31, d) << 11) |
+                                          (q(toneOf((a[1] * g + white) * toneScale), 63, d) << 5) |
+                                          q(toneOf((a[2] * g + white) * toneScale), 31, d));
         }
       }
       if (clock) { const uint32_t t2 = clock(); cyclesAccum += t1 - t0; cyclesPack += t2 - t1; }
