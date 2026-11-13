@@ -7,8 +7,8 @@
 using namespace pebble_mic;
 
 int main() {
-  // Table matches es7210_gain_value_t: 15 steps, last is 37.5 dB (default).
-  assert(kGainTenthsDb[kGainDefault] == 375 && kGainTenthsDb[0] == 0);
+  // Table matches es7210_gain_value_t: 15 steps, last is 37.5 dB. Default 33 dB.
+  assert(kGainTenthsDb[kGainDefault] == 330 && kGainTenthsDb[14] == 375 && kGainTenthsDb[0] == 0);
   for (uint8_t i = 1; i < kGainCount; ++i) assert(kGainTenthsDb[i] > kGainTenthsDb[i - 1]);
   // Nearest step, clamped, ties to the lower gain.
   assert(gainIndexForTenths(180) == 6);   // 18 dB, the other project's pick

@@ -118,8 +118,10 @@ static void noteIdleActivity() { gIdleAt = millis(); }
 // Arduino libraries have no automatic frequency scaling (CONFIG_PM_ENABLE is
 // off), so the loop switches explicitly: 240 MHz for anything the user is
 // waiting on and for 3 s after any touch / button / settings activity, 160 MHz
-// when the awake puck just sits there. Not 80: the idle ribbon frame (~25 ms
-// at 240) has to fit its 80 ms budget. 160 and 240 share the 480 MHz PLL and
+// when the awake puck just sits on a still face (last reply, settings). Any
+// animation keeps 240: on hardware a 5-colour theme's idle ribbon took ~70 ms
+// a frame at 160 (9 fps, visibly choppier) vs ~50 ms at 240, and while it
+// draws the CPU is busy anyway, so 160 saved little. 160 and 240 share the 480 MHz PLL and
 // the APB stays at 80 MHz, so the switch is a divider change: Wi-Fi, I2S, the
 // panel's QSPI and serial are unaffected. Loop task only.
 static const uint32_t kCpuFullMhz = 240, kCpuIdleMhz = 160, kCpuBusyHoldMs = 3000;
@@ -289,6 +291,10 @@ static volatile bool gRtt = false;
 static volatile bool gRttThisUtter = false;
 static volatile bool gRttHaveMs = false;
 static volatile bool gLatencyPending = false;
+// fw 60: the report runs on its own short task so BOOT answers at once after a
+// reply. True from spawn until the task's last line; finishLatencyReport() joins.
+static std::atomic<bool> gLatencyBusy{false};
+static void finishLatencyReport();
 static volatile uint32_t gRttStartMs = 0;
 static volatile uint32_t gRttHoldMs = 0;
 static volatile uint32_t gRttLastMs = 0;
@@ -752,6 +758,13 @@ static bool gPendKeepFull = false;
 // previous turn's audio over the new story.
 static bool gAudioPlaying = false;
 static std::atomic<bool> gStopPlay{false};
+// fw 60 (James): BOOT while a reply is audible stops the speaker like the Stop
+// disc, keeping the reply: the rest still downloads, then the full text shows
+// and Replay plays all of it. Before the first sound BOOT still cancels.
+// gReplySpeaking: a live stream has written its first PCM (worker sets it,
+// readUtterStream clears it). gBootStoppedReply: the cancel watcher stopped it.
+static std::atomic<bool> gReplySpeaking{false};
+static std::atomic<bool> gBootStoppedReply{false};
 static bool gTurnLive = false;
 
 // Full wrapped line list (not the old 12-line clip). Swipe while Reply.
@@ -1847,6 +1860,7 @@ static void runAsleepWait() {
 // begins the MRU join off the utter path.
 static void enterSleep() {
   if (gAsleep) return;
+  finishLatencyReport();  // never drop Wi-Fi under its TLS
   stopWifiAdd(false);
   phoneRadioOffNow();
   gStopPlay = true;
@@ -1956,7 +1970,8 @@ static bool canIdleSleep() {
 }
 
 static void pollCpuIdle() {
-  const bool busy = gTurnLive || gAudioPlaying || gReplaying || gOtaBusy || gWifiAddOpen ||
+  const bool busy = gTurnLive || gAudioPlaying || gReplaying || gOtaBusy || gWifiAddOpen || gLatencyBusy ||
+                    gOrbTask != nullptr ||
                     digitalRead(BOOT_PIN) == LOW || millis() - gIdleAt < kCpuBusyHoldMs;
   setCpuMhz(busy ? kCpuFullMhz : kCpuIdleMhz);
 }
@@ -3241,6 +3256,7 @@ static void drawWifiAddPane() {
 
 static void startWifiAdd() {
   if (gWifiAddOpen || gAsleep || gOtaBusy || gBatCrit) return;
+  finishLatencyReport();
   gSetPane = SetPane::WifiAdd;
   gWifiAddUi = WifiAddUi::Waiting;
   gWifiAddLink = pebble_ble::Link::Advertising;
@@ -3500,6 +3516,7 @@ static void pollPhoneCommands(uint32_t now) {
 static bool phoneRadioWanted(uint32_t now) {
   if (gWifiAddOpen) return true;
   if (gPhoneRetired || gAsleep || gOtaBusy || gBatCrit || gTurnLive || gAudioPlaying || gReplaying) return false;
+  if (gLatencyPending || gLatencyBusy) return false;
   if (digitalRead(BOOT_PIN) == LOW) return false;
   return int32_t(now - gPhoneQuietUntil) >= 0;
 }
@@ -3834,7 +3851,6 @@ static void appendStage(String &body, const char *key, int ms) {
 
 static void postLatencySample(uint32_t tFirstAudioMs) {
   if (!looksReal(gToken) || !looksReal(gSite)) return;
-  phoneRadioQuiesce();
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("latency skip wifi");
     return;
@@ -3885,7 +3901,24 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
   body += "}";
   const int code = http.POST(body);
   http.end();
-  Serial.printf("latency HTTP %d %lu\n", code, (unsigned long)tFirstAudioMs);
+  Serial.printf("latency HTTP %d %lu stack_free %u\n", code, (unsigned long)tFirstAudioMs,
+                (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+}
+
+static void latencyTask(void *) {
+  postLatencySample(gLatencyPendingMs);
+  gLatencyBusy = false;
+  vTaskDelete(nullptr);
+}
+
+// Before anything else uses Wi-Fi or TLS (a new question, firmware check,
+// Bluetooth, sleep). Usually a no-op: the report takes ~1 s and the next
+// question is still being recorded. Bounded by the report's own timeouts.
+static void finishLatencyReport() {
+  if (!gLatencyBusy) return;
+  const uint32_t t0 = millis();
+  while (gLatencyBusy) delay(5);
+  Serial.printf("latency wait %lu\n", (unsigned long)(millis() - t0));
 }
 
 // One-shot after stream END (loop, not readUtterStream). Queue only
@@ -3903,10 +3936,19 @@ static void queueLatencyReport() {
 }
 
 static void pollLatencyReport() {
-  if (!gLatencyPending) return;
+  if (!gLatencyPending || gLatencyBusy) return;
   if (gAsleep || gOtaBusy) return;
   gLatencyPending = false;
-  postLatencySample(gLatencyPendingMs);
+  // Bluetooth stopped at the BOOT press and stays off while this is in
+  // flight (phoneRadioWanted), so this is nearly always a no-op.
+  phoneRadioQuiesce();
+  gLatencyBusy = true;
+  // Core 1 beside the loop, not core 0 beside the ribbon. Same 8 KB stack as
+  // the Arduino loop task, where this ran before fw 60.
+  if (xTaskCreatePinnedToCore(latencyTask, "latency", 8192, nullptr, 1, nullptr, 1) != pdPASS) {
+    gLatencyBusy = false;
+    Serial.println("latency task?");
+  }
 }
 
 // GET /v1/firmware (Convex). Same path boot OTA, serial OTA, and the
@@ -3990,6 +4032,7 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   if (!looksReal(gToken) || !looksReal(gSite)) return ManSt::NotProv;
   if (!hmacKeyOk()) return ManSt::NoHmac;
   if (WiFi.status() != WL_CONNECTED) return ManSt::NoWifi;
+  finishLatencyReport();
   phoneRadioQuiesce();
 
   WiFiClientSecure client;
@@ -4662,7 +4705,13 @@ static void cancelWatchTask(void *) {
   }
   while (gWatchCancel) {
     if (digitalRead(BOOT_PIN) == LOW) {
-      requestCancelUtter();
+      if (gReplySpeaking.load()) {
+        gBootStoppedReply = true;
+        gReplyLevel.store(0);  // the ribbon settles while the rest downloads
+        gStopPlay = true;
+      } else {
+        requestCancelUtter();
+      }
       break;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -5387,7 +5436,10 @@ static uint32_t drawTalkingTurn(uint32_t elapsedMs) {
     gPresentedOrb=false;
     return 2;  // next frame: drawTalkingFrame clears the ribbon and lays out the text
   }
-  if(step==RS::Hold) { ++gTalkRibbonHolds; return 20; }
+  // BOOT stopped the speaker: keep the ribbon moving (no voice) while the rest
+  // of the reply downloads, rather than freezing until the text appears.
+  const bool bootStopped=gBootStoppedReply.load() && gTalkRibbonStarted && step!=RS::Fallback;
+  if(step==RS::Hold && !bootStopped) { ++gTalkRibbonHolds; return 20; }
   if(!gTalkRibbonStarted) {
     gTalkRibbonStarted=true;
     gTalkRibbonUnderBase=snap.underruns;
@@ -5475,6 +5527,7 @@ static void streamPcmTask(void *arg) {
       if (!s.pcmWritten.load()) {
         s.firstPcmAt = lastWriteAt;
         gReplyAudible.store(true);  // Thinking hands the screen to the text
+        gReplySpeaking.store(true);
       }
       off += w;
       s.pcmWritten.fetch_add(w);
@@ -5509,6 +5562,8 @@ static UtterStatus readUtterStream(UtterBody *b) {
   bool metaApplied = false;
   gTurnLive = true;
   gStopPlay = false;
+  gReplySpeaking = false;
+  gBootStoppedReply = false;
   gAudioPlaying = !s.muted;
   if (!s.muted) {
     gTalkingView.publish(&s);
@@ -5518,6 +5573,7 @@ static UtterStatus readUtterStream(UtterBody *b) {
 
   auto finish = [&](UtterStatus result) {
     s.join(result != UtterStatus::Ok);
+    gReplySpeaking = false;
     if (!s.muted) detachTalkingView();
     b->audioFailed = nullptr;
     if (gCancelUtter) result = UtterStatus::Canceled;
@@ -5704,6 +5760,7 @@ static const uint32_t kAutoRetryBudgetMs = 6000;
 
 static UtterStatus sendWithAutoRetry(const uint8_t *wav, size_t len, bool newThread,
                                      uint32_t startedAt) {
+  finishLatencyReport();
   phoneRadioQuiesce();
   UtterStatus st = postUtterance(wav, len, newThread);
   if (st != UtterStatus::Fail || gCancelUtter) return st;
@@ -6289,6 +6346,10 @@ void loop() {
     return;
   }
   stopOrb();
+  // BOOT stopped the reply mid-speech: that press must not become a tap or a
+  // new recording once the face is back.
+  const bool bootStopped = gBootStoppedReply.exchange(false);
+  if (bootStopped) Serial.println("reply stopped by boot, kept");
   if (utter == UtterStatus::Paused || utter == UtterStatus::QuietHours) {
     // fw 53: calm navy face, not the red net? error — a parent paused it.
     show(Face::Idle, utter == UtterStatus::Paused ? "paused" : "quiet time");
@@ -6317,6 +6378,7 @@ void loop() {
     // is not gLastReply — show a brief face, then the previous last reply.
     show(Face::Error, utter == UtterStatus::StreamError ? "sorry" : "long?");
     delay(1200);
+    if (bootStopped) waitBootReleased();
     discardPwrEvents();
     if (gLastReply.length()) {
       showLastReply();
@@ -6327,6 +6389,7 @@ void loop() {
   }
   gSpeechBody = "";
   showLastReply();
+  if (bootStopped) waitBootReleased();
   discardPwrEvents();
   saveLastReply();
 }

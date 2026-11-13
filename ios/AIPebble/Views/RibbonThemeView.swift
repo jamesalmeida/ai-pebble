@@ -113,25 +113,38 @@ struct RibbonThemeView: View {
     }
 
     private func themeRow(_ theme: RibbonTheme) -> some View {
-        Button {
-            store.use(theme)
-            session.sendTheme()  // Also when it's already ticked, to put it on the pebble.
-        } label: {
-            HStack(spacing: 12) {
-                HStack(spacing: 3) {
-                    ForEach(Array(theme.colors.enumerated()), id: \.offset) { _, hex in
-                        Capsule().fill(RibbonTheme.color(hex)).frame(width: 8, height: 22)
+        let edited = store.hasUnsavedChanges(to: theme)
+        // Two buttons in one row: borderless, or a tap anywhere fires both.
+        return HStack(spacing: 12) {
+            Button {
+                store.use(theme)
+                session.sendTheme()  // Also when it's already ticked, to put it on the pebble.
+            } label: {
+                HStack(spacing: 12) {
+                    HStack(spacing: 3) {
+                        ForEach(Array(theme.colors.enumerated()), id: \.offset) { _, hex in
+                            Capsule().fill(RibbonTheme.color(hex)).frame(width: 8, height: 22)
+                        }
+                    }
+                    Text(theme.name).foregroundStyle(.primary)
+                    Spacer()
+                    if store.current.looksLike(theme) {
+                        Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
                     }
                 }
-                Text(theme.name).foregroundStyle(.primary)
-                Spacer()
-                if store.current.looksLike(theme) {
-                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
-                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(theme.name)
+            .accessibilityHint(edited ? "Discards your changes and goes back to the saved version." : "")
+            .accessibilityAddTraits(store.current.looksLike(theme) ? .isSelected : [])
+            if edited {
+                Button("Save changes") { store.updateSaved(theme.id) }
+                    .buttonStyle(.borderless)
+                    .font(.subheadline)
+                    .accessibilityLabel("Save changes to \(theme.name)")
             }
         }
-        .accessibilityLabel(theme.name)
-        .accessibilityAddTraits(store.current.looksLike(theme) ? .isSelected : [])
     }
 
     private func slider(_ title: String, _ key: KeyPath<RibbonTheme, Double>, _ value: Binding<Double>,

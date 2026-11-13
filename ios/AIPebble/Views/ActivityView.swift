@@ -50,25 +50,37 @@ struct ActivityView<PebbleMenu: ToolbarContent>: View {
     @Environment(AppSession.self) private var session
     @State private var store = ActivityStore()
 
+    /// The iPhone Duo is partly folded: split at the fold, list on one half.
+    @State private var folded = false
+
     var body: some View {
         @Bindable var store = store
         GeometryReader { geometry in
-            if geometry.size.width >= sidebarMinScreenWidth {
+            if folded || geometry.size.width >= sidebarMinScreenWidth {
                 HStack(spacing: 0) {
-                    NavigationStack { list(selectsInPlace: true) }
-                        .frame(width: min(max(geometry.size.width * 0.34, 280), 380))
+                    NavigationStack { list(selectsInPlace: true, showsActions: false) }
+                        .frame(width: sidebarWidth(geometry))
+                        // The floating tab bar's inset is for the right edge of the
+                        // screen; without this the sidebar list kept it too and only
+                        // filled part of the column (James, iPhone Duo).
+                        .ignoresSafeArea(.container, edges: .trailing)
                     Divider().ignoresSafeArea()
-                    NavigationStack { openConversation }
+                    NavigationStack {
+                        openConversation
+                            .modifier(HistoryActions(pebble: pebble, store: store))
+                    }
                 }
+                .animation(.smooth, value: folded)
             } else {
                 NavigationStack(path: $store.path) {
-                    list(selectsInPlace: false)
+                    list(selectsInPlace: false, showsActions: true)
                         .navigationDestination(for: String.self) { threadId in
                             ThreadView(threadId: threadId, store: store)
                         }
                 }
             }
         }
+        .background { HingeObserver(folded: $folded) }
         .task {
             for await value in session.feed(
                 "messages:listHistory", ["deviceId": pebble.id], as: HistoryBundle.self
@@ -95,9 +107,20 @@ struct ActivityView<PebbleMenu: ToolbarContent>: View {
         }
     }
 
-    private func list(selectsInPlace: Bool) -> some View {
-        HistoryView(pebble: pebble, store: store, selectsInPlace: selectsInPlace)
+    private func list(selectsInPlace: Bool, showsActions: Bool) -> some View {
+        HistoryView(pebble: pebble, store: store, selectsInPlace: selectsInPlace, showsActions: showsActions)
             .toolbar { pebbleMenu() }
+    }
+
+    /// Partly folded: the list fills the half left of the fold (the middle of
+    /// the screen, safe areas included). Flat: about a third, 280–380 pt.
+    private func sidebarWidth(_ geometry: GeometryProxy) -> CGFloat {
+        let insets = geometry.safeAreaInsets
+        if folded {
+            let screen = geometry.size.width + insets.leading + insets.trailing
+            return max(0, screen / 2 - insets.leading)
+        }
+        return min(max(geometry.size.width * 0.34, 280), 380)
     }
 
     @ViewBuilder
@@ -114,4 +137,26 @@ struct ActivityView<PebbleMenu: ToolbarContent>: View {
             )
         }
     }
+}
+
+/// Reports whether a foldable's hinge is partly open (iOS 27.1
+/// `UIHingeInteraction`). Always false on devices without a hinge and on
+/// older systems.
+private struct HingeObserver: UIViewRepresentable {
+    @Binding var folded: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        if #available(iOS 27.1, *) {
+            let binding = $folded
+            view.addInteraction(UIHingeInteraction { _, update in
+                let partly = update.hinge?.status == .partiallyOpen
+                if binding.wrappedValue != partly { binding.wrappedValue = partly }
+            })
+        }
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }

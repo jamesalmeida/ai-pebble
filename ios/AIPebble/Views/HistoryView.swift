@@ -8,10 +8,11 @@ struct HistoryView: View {
     let store: ActivityStore
     /// Rows select in place beside the conversation instead of pushing it.
     let selectsInPlace: Bool
+    /// Search, favorites and export. Off in the sidebar, where they sit at the
+    /// top right of the conversation column instead.
+    var showsActions = true
     @Environment(AppSession.self) private var session
     @State private var marking = false
-    @State private var exportFile: ExportFile?
-    @State private var exporting = false
 
     var body: some View {
         @Bindable var store = store
@@ -59,26 +60,7 @@ struct HistoryView: View {
             }
         }
         .navigationTitle(pebble.name)
-        .searchable(text: $store.search, prompt: "Search conversations")
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                NavigationLink {
-                    FavoritesView(pebble: pebble)
-                } label: {
-                    Label("Favorites", systemImage: "star")
-                }
-                Menu {
-                    Button("Plain text") { Task { await export(json: false) } }
-                    Button("JSON") { Task { await export(json: true) } }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-                .disabled(exporting)
-            }
-        }
-        .sheet(item: $exportFile) { file in
-            ShareSheet(items: [file.url])
-        }
+        .modifier(HistoryActions(pebble: pebble, store: store, enabled: showsActions))
     }
 
     private func selectableRow(_ thread: HistoryThread) -> some View {
@@ -102,6 +84,48 @@ struct HistoryView: View {
             "messages:markFlagsSeen",
             with: ["deviceId": pebble.id]
         )
+    }
+}
+
+/// Search, favorites and export for the conversation list. On the list's own
+/// toolbar on a narrow screen; at the top right of the conversation column
+/// when they're side by side (James, iPhone Duo: the buttons belong on the far
+/// right). Search filters the list either way through the shared store.
+struct HistoryActions: ViewModifier {
+    let pebble: Pebble
+    let store: ActivityStore
+    var enabled = true
+    @Environment(AppSession.self) private var session
+    @State private var exportFile: ExportFile?
+    @State private var exporting = false
+
+    func body(content: Content) -> some View {
+        @Bindable var store = store
+        if enabled {
+            content
+                .searchable(text: $store.search, prompt: "Search conversations")
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        NavigationLink {
+                            FavoritesView(pebble: pebble)
+                        } label: {
+                            Label("Favorites", systemImage: "star")
+                        }
+                        Menu {
+                            Button("Plain text") { Task { await export(json: false) } }
+                            Button("JSON") { Task { await export(json: true) } }
+                        } label: {
+                            Label("Export", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(exporting)
+                    }
+                }
+                .sheet(item: $exportFile) { file in
+                    ShareSheet(items: [file.url])
+                }
+        } else {
+            content
+        }
     }
 
     private func export(json: Bool) async {

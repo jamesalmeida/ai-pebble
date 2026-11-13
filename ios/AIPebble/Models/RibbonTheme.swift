@@ -151,7 +151,24 @@ final class ThemeStore {
             saved.append(copy)
         }
         current.name = copy.name
+        current.id = copy.id  // Linked, so later edits can "Save changes" into it.
         return copy
+    }
+
+    /// The saved theme the current look was picked from (or last saved as),
+    /// when it has been edited since. Its row offers "Save changes".
+    func hasUnsavedChanges(to theme: RibbonTheme) -> Bool {
+        current.id == theme.id && saved.contains { $0.id == theme.id } && !current.looksLike(theme)
+    }
+
+    /// Overwrites that saved theme with the current look, keeping its name.
+    func updateSaved(_ id: UUID) {
+        guard let i = saved.firstIndex(where: { $0.id == id }) else { return }
+        var copy = current
+        copy.id = id
+        copy.name = saved[i].name
+        saved[i] = copy.normalized()
+        current.name = saved[i].name
     }
 
     func deleteSaved(_ id: UUID) {

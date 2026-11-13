@@ -39,12 +39,6 @@ struct GlassOrb<Content: View>: View {
                     .frame(width: d * 0.6, height: d * 0.24)
                     .offset(x: -d * 0.03, y: -d * 0.32)
                     .blur(radius: d * 0.01)
-                // A small bright glint.
-                Circle()
-                    .fill(.white.opacity(0.75))
-                    .frame(width: d * 0.024, height: d * 0.024)
-                    .offset(x: -d * 0.24, y: -d * 0.31)
-                    .blur(radius: d * 0.005)
                 // The rim, catching light at the top left.
                 Circle().strokeBorder(LinearGradient(
                     colors: [.white.opacity(0.42), .white.opacity(0.05), .white.opacity(0.16)],

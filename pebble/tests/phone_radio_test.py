@@ -78,6 +78,7 @@ OrbMode gOrb = OrbMode::Idle;
 Screen gScreen = Screen::Idle;
 SetPane gSetPane = SetPane::Main;
 bool gAsleep = false, gOtaBusy = false, gBatCrit = false, gTurnLive = false, gAudioPlaying = false, gReplaying = false;
+bool gLatencyPending = false, gLatencyBusy = false;  // fw 60: timing report in flight
 bool gWifiAddOpen = false, hasIp = true, passActive = false, gWifiScanPending = false;
 std::atomic<bool> gBleRadioOn{false};
 char gWifiAddName[24] = "";
@@ -130,6 +131,7 @@ static void reset() {
   now = 0; delays = 0; gPhoneRadio = PhoneRadio::Off; gPhoneWant = false; gPhoneTaskLive = false; gPhoneStartFailed = false;
   gPhoneHeapBase = 0; gPhoneRetired = false; gPhoneHold = true; gPhoneProven = false; gPhoneQuietUntil = 0; gPhoneLinkedAt = 0; gBleRadioOn = false;
   gAsleep = gOtaBusy = gBatCrit = gTurnLive = gAudioPlaying = gReplaying = gWifiAddOpen = false;
+  gLatencyPending = gLatencyBusy = false;
   bootLevel = HIGH; tasksMade = 0; taskPending = taskFails = false; freeHeap = 200 * 1024; WiFi = Wifi();
   startOk = true; starts = stops = drops = codes = 0; linkState = Link::Advertising; nextTake = Take::None;
   answers.clear(); gOrb = OrbMode::Idle; gScreen = Screen::Idle; gSetPane = SetPane::Main; hasIp = true; passActive = false;
@@ -185,7 +187,8 @@ int main() {
   assert(tasksMade == 3);
 
   // Every state that must not share the radio takes it down.
-  bool *const blockers[] = {&gAsleep, &gOtaBusy, &gBatCrit, &gTurnLive, &gAudioPlaying, &gReplaying};
+  bool *const blockers[] = {&gAsleep, &gOtaBusy, &gBatCrit, &gTurnLive, &gAudioPlaying, &gReplaying,
+                            &gLatencyPending, &gLatencyBusy};
   for (bool *blocker : blockers) {
     reset();
     bringUp();

@@ -11,7 +11,9 @@ namespace pebble_mic {
 // ES7210 gain steps, in the order of es7210_gain_value_t (GAIN_0DB..GAIN_37_5DB),
 // in tenths of a dB. The index is what NVS "micGain" stores.
 constexpr uint8_t kGainCount = 15;
-constexpr uint8_t kGainDefault = 14;  // 37.5 dB, the value since fw 1
+// 33 dB since fw 60: at 37.5 dB (fw 1-59) a loud question clipped 14% of its
+// samples on James's puck; at 33 dB 2.4%, and whispers still peak far above noise.
+constexpr uint8_t kGainDefault = 11;
 constexpr int16_t kGainTenthsDb[kGainCount] = {0,   30,  60,  90,  120, 150, 180, 210,
                                                 240, 270, 300, 330, 345, 360, 375};
 
