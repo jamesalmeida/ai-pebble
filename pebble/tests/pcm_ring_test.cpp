@@ -10,7 +10,7 @@
 static void wrapAndBackpressure() {
   uint8_t storage[8], out[12] = {};
   const uint8_t a[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
-  PcmRing<8> q(storage);
+  PcmRing q(storage, 8);
   assert(q.read(out, sizeof(out)) == 0);
   assert(q.observedAvailable() == 0);
   assert(!q.drained()); // temporary starvation is not END
@@ -30,10 +30,10 @@ static void wrapAndBackpressure() {
 
 static void shortAndEmptyEnd() {
   uint8_t storage[4096], out[4096];
-  PcmRing<4096> empty(storage);
+  PcmRing empty(storage, 4096);
   empty.finish();
   assert(empty.drained());
-  PcmRing<4096> shortReply(storage);
+  PcmRing shortReply(storage, 4096);
   uint8_t pcm[128] = {42};
   assert(shortReply.write(pcm, sizeof(pcm)) == sizeof(pcm));
   assert(shortReply.available() < 3200); // below the startup watermark
@@ -43,11 +43,27 @@ static void shortAndEmptyEnd() {
   assert(out[0] == 42 && shortReply.drained());
 }
 
-static void concurrentStream() {
+// fw 60 / #141: capacity is chosen at run time; anything that is not a power
+// of two (or has no storage) is a ring that never accepts or yields bytes.
+static void runtimeCapacity() {
+  uint8_t storage[16] = {}, out[16] = {};
+  const uint8_t a[16] = {1, 2, 3};
+  for (uint32_t bad : {0u, 3u, 12u, 0x80000000u}) {
+    PcmRing r(storage, bad);
+    assert(r.capacity() == 0 && r.write(a, sizeof(a)) == 0 && r.read(out, sizeof(out)) == 0);
+    assert(r.available() == 0 && r.observedAvailable() == 0);
+  }
+  PcmRing none(nullptr, 16);
+  assert(none.capacity() == 0 && none.write(a, sizeof(a)) == 0);
+  PcmRing ok(storage, 16);
+  assert(ok.capacity() == 16 && ok.write(a, sizeof(a)) == 16 && ok.write(a, 1) == 0);
+}
+
+static void concurrentStream(size_t capacity) {
   constexpr size_t total = 8 * 1024 * 1024 + 126;
-  std::vector<uint8_t> storage(65536), input(total), output(total);
+  std::vector<uint8_t> storage(capacity), input(total), output(total);
   for (size_t i = 0; i < total; i++) input[i] = uint8_t((i * 37) ^ (i >> 11));
-  PcmRing<65536> q(storage.data());
+  PcmRing q(storage.data(), uint32_t(capacity));
   size_t heard = 0;
   std::thread producer([&] {
     size_t sent = 0;
@@ -70,7 +86,7 @@ static void concurrentStream() {
   });
   std::atomic<bool> stopObserver{false};
   std::thread observer([&] {
-    while (!stopObserver.load()) assert(q.observedAvailable() <= 65536);
+    while (!stopObserver.load()) assert(q.observedAvailable() <= capacity);
   });
   producer.join();
   consumer.join();
@@ -84,6 +100,8 @@ static void concurrentStream() {
 int main() {
   wrapAndBackpressure();
   shortAndEmptyEnd();
-  concurrentStream();
+  runtimeCapacity();
+  concurrentStream(65536);       // the fallback size
+  concurrentStream(512 * 1024);  // fw 60 stream queue
   std::cout << "PCM ring: backpressure, wrap, END, and concurrent byte integrity passed\n";
 }

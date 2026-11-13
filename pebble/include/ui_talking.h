@@ -12,6 +12,27 @@ inline bool allowed(uint32_t written,size_t queued,bool stopped) {
   return written>0 && queued>=reserveBytes && !stopped;
 }
 
+// fw 60 / #142 (James): the ribbon moves while the reply plays; the finished
+// text shows when it ends. Each Talking frame asks this first:
+//  - Hold: draw nothing this frame (not audible yet, stopped, or the network
+//    is behind and the queue holds under 0.5 s while more audio is coming).
+//  - Fallback: the speaker really ran dry (I2S DMA underrun, #140) or a frame
+//    took over 150 ms. The ribbon stops for the rest of the turn and the fw 59
+//    live text takes over, which is measured clean on the puck.
+//  - Draw.
+// Once every byte has arrived (allReceived) nothing competes with the
+// speaker but the drawing itself, so a draining queue does not hold the frame.
+constexpr size_t ribbonReserveBytes=16000;  // 0.5 s of 16 kHz s16le
+constexpr uint32_t ribbonSlowFrameUs=150000;
+enum class RibbonStep { Hold, Draw, Fallback };
+inline RibbonStep ribbonStep(uint32_t written,size_t queued,bool allReceived,bool stopped,
+                             uint32_t underruns,uint32_t lastFrameUs) {
+  if(stopped || !written) return RibbonStep::Hold;
+  if(underruns || lastFrameUs>ribbonSlowFrameUs) return RibbonStep::Fallback;
+  if(!allReceived && queued<ribbonReserveBytes) return RibbonStep::Hold;
+  return RibbonStep::Draw;
+}
+
 // Clipped logical-coordinate canvas backed by one 8 KiB INTERNAL-RAM buffer.
 // Pixels are stored in native panel order, matching Arduino_Canvas rotation.
 struct Patch {

@@ -9,19 +9,24 @@
 // One producer and one consumer. Storage stays alive until both have joined.
 // Publish bytes only after copying; release slots only after copying them out.
 // Monotonic unsigned counters also work across uint32_t wraparound.
-template <uint32_t Capacity> class PcmRing {
-  static_assert(Capacity && !(Capacity & (Capacity - 1)), "power-of-two capacity");
-  static_assert(Capacity < 0x80000000u, "counter distance must be unambiguous");
+// Capacity is chosen at construction (fw 60 / #141: 512 KiB, or 64 KiB if that
+// allocation fails) and must be a power of two below 2^31. A bad capacity makes
+// the ring permanently empty rather than unsafe.
+class PcmRing {
   uint8_t *const storage_;
+  const uint32_t Capacity;
   std::atomic<uint32_t> written_{0};
   std::atomic<uint32_t> read_{0};
   std::atomic<bool> finished_{false};
 
 public:
-  explicit PcmRing(uint8_t *storage) : storage_(storage) {}
+  static constexpr bool validCapacity(uint32_t c) { return c && !(c & (c - 1)) && c < 0x80000000u; }
+  PcmRing(uint8_t *storage, uint32_t capacity)
+      : storage_(storage), Capacity(validCapacity(capacity) && storage ? capacity : 0) {}
+  uint32_t capacity() const { return Capacity; }
 
   size_t write(const uint8_t *data, size_t len) {
-    if (finished_.load(std::memory_order_relaxed)) return 0;
+    if (finished_.load(std::memory_order_relaxed) || !Capacity) return 0;
     const uint32_t w = written_.load(std::memory_order_relaxed);
     const uint32_t r = read_.load(std::memory_order_acquire);
     const size_t n = std::min(len, size_t(Capacity - (w - r)));
@@ -37,7 +42,7 @@ public:
   size_t read(uint8_t *data, size_t len) {
     const uint32_t r = read_.load(std::memory_order_relaxed);
     const uint32_t w = written_.load(std::memory_order_acquire);
-    const size_t n = std::min(len, size_t(w - r));
+    const size_t n = Capacity ? std::min(len, size_t(w - r)) : 0;
     if (!n) return 0;
     const size_t offset = r & (Capacity - 1);
     const size_t first = std::min(n, size_t(Capacity - offset));

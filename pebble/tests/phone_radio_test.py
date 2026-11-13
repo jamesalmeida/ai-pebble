@@ -41,6 +41,9 @@ int digitalRead(int) { return bootLevel; }
 struct { uint64_t getEfuseMac() { return 0x1122334455ull; } } ESP;
 size_t freeHeap = 200 * 1024;
 size_t heap_caps_get_free_size(int) { return freeHeap; }
+// fw 60 / #139: the radio task also logs DMA-capable RAM; only printed.
+struct DmaHeap { uint32_t largest = 0, min = 0; };
+DmaHeap dmaHeap() { return {uint32_t(freeHeap / 4), uint32_t(freeHeap / 8)}; }
 struct Wifi {
   int mode = WIFI_STA;
   std::vector<bool> sleeps;

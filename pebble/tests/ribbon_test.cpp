@@ -108,6 +108,18 @@ int main(int argc, char **argv) {
       if (fb[y * 466 + x]) assert(std::fabs((x + 0.5f - 233) / 233) <= 0.3f * 1.05f + 0.01f);
   }
 
+  {
+    // fw 60 / #142: Talking eases to the gallery's targets and follows the voice
+    // like Listening; Thinking and Idle ignore it.
+    rb::Motion m;
+    for (int i = 0; i < 200; ++i) m.advance(40, rb::State::Talking, t, 0.8f);
+    assert(std::fabs(m.speed - 0.9f) < 1e-3f && std::fabs(m.amp - 0.42f) < 1e-3f);
+    assert(std::fabs(m.bright - 0.86f) < 1e-3f && std::fabs(m.spread - 1.1f) < 1e-3f);
+    assert(std::fabs(m.level - 0.8f) < 1e-3f);
+    for (int i = 0; i < 200; ++i) m.advance(40, rb::State::Thinking, t, 0.8f);
+    assert(m.level < 1e-3f);
+  }
+
   if (argc > 1) {
     // Parity frame: Prism, Idle motion settled, phase 1.234, ripple 0, no voice.
     rb::Motion p; p.phase = 1.234f; p.ripple = 0;
@@ -124,6 +136,11 @@ int main(int argc, char **argv) {
       auto pf = frame(t, q, 0, *renderer);
       fwrite(pf.data(), 2, pf.size(), f);
     }
+    // fw 60: Talking at a reply's loudness (ripple 0.7), so the voiced shape is checked too.
+    rb::Motion k; k.phase = 1.234f; k.ripple = 0.7f; k.level = 0.85f;
+    k.speed = 0.9f; k.amp = 0.42f; k.bright = 0.86f; k.spread = 1.1f;
+    auto kf = frame(t, k, 0, *renderer);
+    fwrite(kf.data(), 2, kf.size(), f);
     fclose(f);
   }
   puts("ribbon test passed");

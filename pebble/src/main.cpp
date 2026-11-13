@@ -10,6 +10,7 @@
 #include "ui_update.h"
 #include "ui_talking.h"
 #include "ui_ribbon.h"
+#include "mic_level.h"
 #include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
@@ -112,6 +113,22 @@ static es8311_handle_t gEs = nullptr;
 static bool gAsleep = false;
 
 static void noteIdleActivity() { gIdleAt = millis(); }
+
+// fw 60 / #144 (James: worth it, it costs nothing in use). The prebuilt
+// Arduino libraries have no automatic frequency scaling (CONFIG_PM_ENABLE is
+// off), so the loop switches explicitly: 240 MHz for anything the user is
+// waiting on and for 3 s after any touch / button / settings activity, 160 MHz
+// when the awake puck just sits there. Not 80: the idle ribbon frame (~25 ms
+// at 240) has to fit its 80 ms budget. 160 and 240 share the 480 MHz PLL and
+// the APB stays at 80 MHz, so the switch is a divider change: Wi-Fi, I2S, the
+// panel's QSPI and serial are unaffected. Loop task only.
+static const uint32_t kCpuFullMhz = 240, kCpuIdleMhz = 160, kCpuBusyHoldMs = 3000;
+static uint32_t gCpuMhz = kCpuFullMhz, gCpuSwitches = 0;
+static void setCpuMhz(uint32_t mhz) {
+  if (gCpuMhz == mhz) return;
+  if (setCpuFrequencyMhz(mhz)) { gCpuMhz = mhz; ++gCpuSwitches; }
+}
+static void cpuFull() { setCpuMhz(kCpuFullMhz); }
 
 static void present() { gfx->flush(); }
 
@@ -292,8 +309,26 @@ static volatile OrbMode gOrb = OrbMode::Off;
 static pebble_motion::Motion gOrbMotion, gPresentedMotion;
 static bool gOrbMotionInitialized=false, gPresentedOrb=false;
 static OrbMode gRenderingMode=OrbMode::Off;
+// fw 60 / #142 (James): the ribbon keeps moving while the reply plays and the
+// finished text shows when it ends; if that ever starves the speaker, the turn
+// falls back to the fw 59 live text. Orb task owns everything here except
+// gTalkRibbonPref (loop: NVS talkRib, serial TALKRIB) and the summary, which
+// the loop reads only after stopOrb() has joined the orb task.
+static bool gTalkRibbonPref = true;
+static bool gTalkRibbonOn = false, gTalkRibbonStarted = false;
+static uint32_t gTalkRibbonId = 0;
+static const char *gTalkRibbonEnd = nullptr;  // static literal: why it stopped
+static uint32_t gTalkRibbonFrames = 0, gTalkRibbonMaxUs = 0, gTalkRibbonHolds = 0, gTalkRibbonLastUs = 0;
+// Underruns already counted when the ribbon drew its first Talking frame: a
+// network gap at the very start of the reply is not the ribbon's doing.
+static uint32_t gTalkRibbonUnderBase = 0;
+static const uint32_t kTalkRibbonFrameMs = 66;  // ~15 fps, drawing included
+// Reply loudness (0..1000) from the PCM worker, one store per 16 ms chunk.
+static std::atomic<uint16_t> gReplyLevel{0};
 static bool orbitalFrameActive() {
   if (gHoldStreamDisplay) {
+    if (gRenderingMode==OrbMode::Talking)
+      return gOrb==OrbMode::Talking && gReplyAudible.load() && gTalkRibbonOn;
     return gRenderingMode==OrbMode::Thinking && (gOrb==OrbMode::Thinking || gOrb==OrbMode::Talking) &&
            !gReplyAudible.load();
   }
@@ -394,7 +429,8 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
     return;
   }
   using RS=pebble_ribbon::State;
-  const RS rs=mode==OrbMode::Listening?RS::Listening:mode==OrbMode::Thinking?RS::Thinking:RS::Idle;
+  const RS rs=mode==OrbMode::Listening?RS::Listening:mode==OrbMode::Thinking?RS::Thinking:
+              mode==OrbMode::Talking?RS::Talking:RS::Idle;
   // Prism startup clock: waiting while Startup, then the hand-off in Idle.
   const uint32_t step=std::min<uint32_t>(elapsedMs,200);
   if(mode==OrbMode::Startup) {
@@ -409,7 +445,8 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
     prism=pebble_ribbon::prismPose(gPrismMs/1000.0f,gPrismHandoffMs<0?-1.0f:gPrismHandoffMs/1000.0f);
     if(prism.done) gPrismActive=false;
   }
-  gRibbonMotion.advance(elapsedMs,rs,gRibbonTheme,gMicLevel.load()/1000.0f);
+  const uint16_t voice=mode==OrbMode::Talking?gReplyLevel.load():gMicLevel.load();
+  gRibbonMotion.advance(elapsedMs,rs,gRibbonTheme,voice/1000.0f);
   if(gPrismActive) {
     gRibbonMotion.amp=prism.amp; gRibbonMotion.bright=prism.bright; gRibbonMotion.spread=prism.spread;
     gRibbonMotion.speed=prism.speed; gRibbonMotion.fanBase=prism.fanBase; gRibbonMotion.lineLen=prism.lineLen;
@@ -435,7 +472,8 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   // Captions and chrome sit over the ribbon; redraw them every frame (they are
   // identical when settled, and the band clear may have cut into them).
   if(!drawRibbonCaptions(captions)) { gPresentedOrb=false; return; }
-  if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
+  // No debug timer while Talking: it has stopped, and it would force full frames.
+  if(mode==OrbMode::Idle) drawLowWarnChrome(); else if(mode!=OrbMode::Talking) drawRttChrome();
   if(!orbitalFrameActive()) { gPresentedOrb=false; return; }
   if(full) present();
   else flushRows(std::min(gRibbonPrevTop,ribbon->top),std::max(gRibbonPrevBottom,ribbon->bottom));
@@ -449,7 +487,7 @@ static void drawStartupFrame(uint32_t) {
   ui::center(*gfx,"Starting up",372,ui::label,ui::muted);
   present();
 }
-static uint32_t drawTalkingFrame();
+static uint32_t drawTalkingTurn(uint32_t elapsedMs);
 static void orbTask(void *) {
   uint32_t previous=millis();
   if(!gOrbMotionInitialized) {
@@ -467,7 +505,7 @@ static void orbTask(void *) {
     const bool talking=mode==OrbMode::Talking && gReplyAudible.load();
     const OrbMode visual=mode==OrbMode::Talking && !talking?OrbMode::Thinking:mode;
     if(talking) {
-      talkingPause=drawTalkingFrame(); // small batches, independently paced visual frames
+      talkingPause=drawTalkingTurn(elapsedMs); // ribbon, or the fw 59 text as fallback
     } else {
       pebble_ribbon::Renderer *ribbon=ribbonRenderer();
       // The ribbon has its own Prism hand-off; skip the orbit's contract/expand.
@@ -768,18 +806,58 @@ static long gFwRemote = 0;
 // fw 40: retained RAM-only diagnostics, read on the firmware settings pane.
 // A successful retry must not erase the failure James is trying to inspect.
 // Stage strings are static literals; no allocation, NVS, or network work.
+// fw 60 / #139: TLS (the AES accelerator's bounce buffer) and Bluetooth draw
+// on internal RAM the hardware can DMA from, a strict subset of internal RAM
+// that can run out while plain internal still looks fine. Largest block is
+// what an allocation can get; min is the lowest free total since boot.
+struct DmaHeap { uint32_t largest = 0, min = 0; };
+static DmaHeap dmaHeap() {
+  const uint32_t caps = MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL;
+  return {(uint32_t)heap_caps_get_largest_free_block(caps),
+          (uint32_t)heap_caps_get_minimum_free_size(caps)};
+}
 struct RequestFailure {
   const char *stage = nullptr;
   int wifi = -1, tls1 = -1, tls2 = -1, upload = -1, headers = -1;
   int http = 0;
   uint32_t total = 0;
+  DmaHeap dma;  // just before that attempt's TLS connect
 };
 static RequestFailure gLastRequestFailure;
 struct PlaybackDiagnostic {
   bool valid = false;
-  uint32_t wait = 0, high = 0, zero = 0;
+  uint32_t wait = 0, high = 0, zero = 0, under = 0;
 };
 static PlaybackDiagnostic gLastPlaybackDiagnostic;
+// fw 60 / #143: mic gain (NVS micGain = ES7210 step index) and the last
+// recording's peak / clipped samples. Serial MICGAIN changes it for testing.
+static uint8_t gMicGain = pebble_mic::kGainDefault;
+static pebble_mic::Stats gLastMicStats;
+static bool gLastMicValid = false;
+
+// fw 60 / #140: real speaker underruns. IDF calls on_send_q_ovf from the TX
+// DMA interrupt when every DMA buffer has been sent and nothing new was
+// written; with auto_clear (the Arduino default) that is an audible gap.
+// Between turns it fires constantly, so players count only between their
+// first and last successful write. IRAM: CONFIG_I2S_ISR_IRAM_SAFE is on.
+static volatile uint32_t gI2sUnderruns = 0;
+static bool gI2sUnderrunWatch = false;
+static bool IRAM_ATTR onI2sTxUnderrun(i2s_chan_handle_t, i2s_event_data_t *, void *) {
+  gI2sUnderruns = gI2sUnderruns + 1;
+  return false;
+}
+// Counts underruns inside one playback: arm at the first written chunk, then
+// mark after every write. Reads one volatile word per write; nothing else.
+struct UnderrunWindow {
+  uint32_t first = 0, last = 0;
+  bool armed = false;
+  void mark() {
+    const uint32_t now = gI2sUnderruns;
+    if (!armed) { first = now; armed = true; }
+    last = now;
+  }
+  uint32_t count() const { return armed ? last - first : 0; }
+};
 
 static void showLastReply();
 static void goIdle();
@@ -1125,6 +1203,7 @@ static_assert((kLowPillX & 1) == 0 && (kLowPillY & 1) == 0 &&
 // 1000+ the debug response timer (changes every frame, so always full).
 static int orbChromeKey(OrbMode mode) {
   if (mode == OrbMode::Idle) return gBatWarn ? 1 : 0;
+  if (mode == OrbMode::Talking) return 0;  // no chrome over the Talking ribbon
   return (gRtt && gRttStartMs) ? 1000 : 0;
 }
 
@@ -1433,7 +1512,8 @@ static void drawFwPane() {
     const auto &d = gLastRequestFailure;
     char line[64];
     const uint16_t ink = ui::muted;
-    snprintf(line, sizeof(line), "last fail: %s", d.stage ? d.stage : "none");
+    if (d.stage) snprintf(line, sizeof(line), "last fail: %s dma %lu", d.stage, (unsigned long)d.dma.largest);
+    else snprintf(line, sizeof(line), "last fail: none");
     ui::center(*gfx, line, 284, ui::small, ink);
     if (d.stage) {
       snprintf(line, sizeof(line), "wifi %d tls %d/%d", d.wifi, d.tls1, d.tls2);
@@ -1445,10 +1525,22 @@ static void drawFwPane() {
     }
     const auto &p = gLastPlaybackDiagnostic;
     if (p.valid) {
-      snprintf(line, sizeof(line), "last play wait %lu ms", (unsigned long)p.wait);
+      snprintf(line, sizeof(line), "play wait %lu under %lu", (unsigned long)p.wait,
+               (unsigned long)p.under);
       ui::center(*gfx, line, 388, ui::small, ink);
-      snprintf(line, sizeof(line), "q %lu zero %lu", (unsigned long)p.high, (unsigned long)p.zero);
+    }
+    // #143: clipped share of the last recording, in percent with one decimal.
+    char clip[24] = "";
+    if (gLastMicValid) {
+      const uint32_t pm = gLastMicStats.clipPermille();
+      snprintf(clip, sizeof(clip), "clip %lu.%lu%%", (unsigned long)(pm / 10), (unsigned long)(pm % 10));
+    }
+    if (p.valid) {
+      snprintf(line, sizeof(line), "q %luk zero %lu%s%s", (unsigned long)((p.high + 1023) / 1024),
+               (unsigned long)p.zero, clip[0] ? " " : "", clip);
       ui::center(*gfx, line, 410, ui::small, ink);
+    } else if (clip[0]) {
+      ui::center(*gfx, clip, 410, ui::small, ink);
     }
   }
 
@@ -1861,6 +1953,12 @@ static bool canIdleSleep() {
   if (gAudioPlaying || gReplaying || gTurnLive) return false;
   const uint32_t limitMs = (uint32_t)gIdleSec * 1000u;
   return (int32_t)(millis() - gIdleAt) >= (int32_t)limitMs;
+}
+
+static void pollCpuIdle() {
+  const bool busy = gTurnLive || gAudioPlaying || gReplaying || gOtaBusy || gWifiAddOpen ||
+                    digitalRead(BOOT_PIN) == LOW || millis() - gIdleAt < kCpuBusyHoldMs;
+  setCpuMhz(busy ? kCpuFullMhz : kCpuIdleMhz);
 }
 
 static void pollIdleSleep() {
@@ -2698,6 +2796,7 @@ static void primeI2sTx() {
 
 static void playKeptPcm() {
   if (gReplaying || !canReplay() || gTurnLive) return;
+  cpuFull();
   if (gBatCrit && gLastPcmLen > kCritStoryBytes) {
     Serial.println("bat crit refuse story");
     drawLowFace();
@@ -2716,6 +2815,7 @@ static void playKeptPcm() {
   primeI2sTx();
   size_t off = 0;
   uint8_t zeroStall = 0;
+  UnderrunWindow replayUnder;  // #140
   while (off < gLastPcmLen) {
     if (gStopPlay) break;
     if (digitalRead(BOOT_PIN) == LOW) {
@@ -2746,9 +2846,12 @@ static void playKeptPcm() {
     }
     zeroStall = 0;
     off += w;
+    replayUnder.mark();
     noteCritPlay(off);
     if (gScreen == Screen::Reply) pollReplyTouch();
   }
+  Serial.printf("replay pcm %lu underrun %lu\n", (unsigned long)off,
+                (unsigned long)replayUnder.count());
   gAudioPlaying = false;
   gReplaying = false;
   gStopPlay = false;
@@ -2957,7 +3060,9 @@ static void phoneRadioTask(void *) {
     const PhoneRadio state = gPhoneRadio.load();
     if (want && state == PhoneRadio::Off) {
       const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-      Serial.printf("ble on heap %u\n", unsigned(heap));
+      const DmaHeap dma = dmaHeap();
+      Serial.printf("ble on heap %u dma %lu min %lu\n", unsigned(heap),
+                    (unsigned long)dma.largest, (unsigned long)dma.min);
       if (heap < kWifiAddMinHeap) { gPhoneStartFailed = true; break; }
       gPhoneRadio = PhoneRadio::Starting;
       gBleRadioOn = true;
@@ -2979,7 +3084,10 @@ static void phoneRadioTask(void *) {
       if (WiFi.getMode() != WIFI_OFF) WiFi.setSleep(false);
       gPhoneRadio = PhoneRadio::Off;
       const size_t heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-      Serial.printf("ble off heap %u ms %lu\n", unsigned(heap), (unsigned long)(millis() - t0));
+      const DmaHeap dma = dmaHeap();
+      Serial.printf("ble off heap %u ms %lu dma %lu min %lu\n", unsigned(heap),
+                    (unsigned long)(millis() - t0), (unsigned long)dma.largest,
+                    (unsigned long)dma.min);
       if (!gPhoneHeapBase) gPhoneHeapBase = heap;
       else if (heap + kPhoneLeakLimit < gPhoneHeapBase && !gPhoneRetired.exchange(true)) {
         Serial.println("ble retired until restart");
@@ -3425,6 +3533,10 @@ void loadConfig() {
                                     : kBrtDefault);
   gVol = clampVol(prefs.isKey("vol") ? prefs.getUChar("vol", kVolDefault)
                                     : kVolDefault);
+  gTalkRibbonPref = prefs.isKey("talkRib") ? prefs.getBool("talkRib", true) : true;
+  gMicGain = pebble_mic::clampGainIndex(
+      prefs.isKey("micGain") ? prefs.getUChar("micGain", pebble_mic::kGainDefault)
+                             : pebble_mic::kGainDefault);
   if (prefs.isKey("idleSec")) {
     gIdleSec = snapIdleSec(prefs.getUShort("idleSec", kIdleDefaultSec));
   } else if (prefs.isKey("idle")) {
@@ -3873,6 +3985,7 @@ static void reportWifiNames() {
 }
 
 static ManSt fetchManifest(OtaMan *out, int *httpOut) {
+  cpuFull();
   if (httpOut) *httpOut = 0;
   if (!looksReal(gToken) || !looksReal(gSite)) return ManSt::NotProv;
   if (!hmacKeyOk()) return ManSt::NoHmac;
@@ -4156,6 +4269,7 @@ static bool runOtaWork(bool force) {
 // run, finish (or the existing hash/write abort) — do not enterSleep
 // mid-flash. gOtaBusy gates #59 auto-sleep for the whole attempt.
 static bool runOta(bool force) {
+  cpuFull();
   const BatSnap pre = readBattery();
   applyBatFlags(pre);
   if (gBatCrit) {
@@ -4203,6 +4317,19 @@ bool pollProvisionLine() {
         FW_VERSION, p ? p->label : "?", rotPrefLabel(), gMute ? 1 : 0,
         (int)gBrt, (int)gVol, (int)gIdleSec, batTxt, gAsleep ? 1 : 0,
         (int)batLowLevel());
+    {
+      const DmaHeap dma = dmaHeap();
+      const auto &p = gLastPlaybackDiagnostic;
+      Serial.printf("OK audio underrun_watch %d last_underrun %lu micgain %d.%d rec_peak %d rec_clip %lu/%lu dma %lu dma_min %lu\n",
+                    gI2sUnderrunWatch ? 1 : 0, (unsigned long)(p.valid ? p.under : 0),
+                    pebble_mic::kGainTenthsDb[gMicGain] / 10, pebble_mic::kGainTenthsDb[gMicGain] % 10,
+                    gLastMicValid ? gLastMicStats.peak : 0,
+                    (unsigned long)(gLastMicValid ? gLastMicStats.clipped : 0),
+                    (unsigned long)(gLastMicValid ? gLastMicStats.samples : 0),
+                    (unsigned long)dma.largest, (unsigned long)dma.min);
+    }
+    Serial.printf("OK cpu mhz %lu switches %lu\n", (unsigned long)gCpuMhz,
+                  (unsigned long)gCpuSwitches);
     // Draw time (render only, not the flush) since the last VER, then reset.
     const uint32_t frames = gRibbonFrames.exchange(0), sumMs = gRibbonSumMs.exchange(0);
     Serial.printf("OK ribbon n %d frames %lu avg_ms %lu max_us %lu\n", int(gRibbonSaved.n),
@@ -4210,8 +4337,8 @@ bool pollProvisionLine() {
                   (unsigned long)gRibbonMaxUs.exchange(0));
     if (gRibbonRenderer && frames) {
       Serial.printf("OK ribbon accum_ms %lu pack_ms %lu per frame\n",
-          (unsigned long)(gRibbonRenderer->cyclesAccum / 240000 / frames),
-          (unsigned long)(gRibbonRenderer->cyclesPack / 240000 / frames));
+          (unsigned long)(gRibbonRenderer->cyclesAccum / (gCpuMhz * 1000) / frames),
+          (unsigned long)(gRibbonRenderer->cyclesPack / (gCpuMhz * 1000) / frames));
       gRibbonRenderer->cyclesAccum = gRibbonRenderer->cyclesPack = 0;
     }
     return false;
@@ -4266,6 +4393,27 @@ bool pollProvisionLine() {
     setVol(n);
     refreshSettingsIfOpen();
     Serial.printf("OK vol %d\n", (int)gVol);
+    return false;
+  }
+  if (line == "TALKRIB" || line == "TALKRIB 0" || line == "TALKRIB 1") {
+    // #142: ribbon (1, default) or the fw 59 live text (0) while it speaks.
+    if (line.length() > 7) {
+      gTalkRibbonPref = line.endsWith("1");
+      prefs.putBool("talkRib", gTalkRibbonPref);
+    }
+    Serial.printf("OK talkrib %d\n", gTalkRibbonPref ? 1 : 0);
+    return false;
+  }
+  if (line == "MICGAIN" || line.startsWith("MICGAIN ")) {
+    if (line.length() > 8) {
+      const float db = line.substring(8).toFloat();
+      gMicGain = pebble_mic::gainIndexForTenths(int(lroundf(db * 10)));
+      prefs.putUChar("micGain", gMicGain);
+      es7210_adc_set_gain((es7210_input_mics_t)(ES7210_INPUT_MIC1 | ES7210_INPUT_MIC2),
+                          (es7210_gain_value_t)gMicGain);
+    }
+    Serial.printf("OK micgain %d.%d\n", pebble_mic::kGainTenthsDb[gMicGain] / 10,
+                  pebble_mic::kGainTenthsDb[gMicGain] % 10);
     return false;
   }
   if (line == "IDLE") {
@@ -4437,6 +4585,18 @@ bool initAudio() {
     Serial.println("I2S begin failed");
     return false;
   }
+  // #140: IDF only accepts callbacks while the channel is stopped. Boot only.
+  if (i2s_chan_handle_t tx = i2s.txChan()) {
+    i2s_event_callbacks_t cb = {};
+    cb.on_send_q_ovf = onI2sTxUnderrun;
+    i2s_channel_disable(tx);
+    gI2sUnderrunWatch = i2s_channel_register_event_callback(tx, &cb, nullptr) == ESP_OK;
+    if (i2s_channel_enable(tx) != ESP_OK) {
+      Serial.println("I2S tx re-enable failed");
+      return false;
+    }
+  }
+  Serial.printf("i2s underrun watch %d\n", gI2sUnderrunWatch ? 1 : 0);
 
   audio_hal_codec_config_t cfg = {
       .adc_input = AUDIO_HAL_ADC_INPUT_ALL,
@@ -4455,7 +4615,7 @@ bool initAudio() {
   }
   es7210_adc_config_i2s(cfg.codec_mode, &cfg.i2s_iface);
   es7210_adc_set_gain((es7210_input_mics_t)(ES7210_INPUT_MIC1 | ES7210_INPUT_MIC2),
-                      GAIN_37_5DB);
+                      (es7210_gain_value_t)gMicGain);
   es7210_adc_ctrl_state(cfg.codec_mode, AUDIO_HAL_CTRL_START);
 
   gEs = es8311_create(0, ES8311_ADDRRES_0);
@@ -4953,7 +5113,23 @@ static UtterStatus readLegacyWav(UtterBody *b, const String &replyHdr) {
 // fw45: existing orb task may send small internal-RAM Talking patches after
 // first audio with spare queued PCM. Full canvas/karaoke and touch stay frozen.
 // Join before freeing memory, committing Replay, or returning to sleep.
-static const uint32_t kStreamQueueBytes = 64 * 1024;
+// fw 60 / #141: 512 KiB = 16 s of reply. The server sends 4-6x faster than
+// realtime, so the old 64 KiB (2 s) filled within a second and then held the
+// socket back; a late Wi-Fi hiccup had only 2 s to hide in. The start
+// watermark (kPlayPrebuf, 100 ms) is unchanged, so first audio is not delayed.
+// A fragmented PSRAM heap falls back to the old size instead of failing.
+static const uint32_t kStreamQueueBytes = 512 * 1024;
+static const uint32_t kStreamQueueFallbackBytes = 64 * 1024;
+struct StreamQueueAlloc { uint8_t *storage; uint32_t capacity; };
+static StreamQueueAlloc allocStreamQueue(bool mute) {
+  if (mute) return {nullptr, 0};
+  if (auto *p = (uint8_t *)ps_malloc(kStreamQueueBytes)) return {p, kStreamQueueBytes};
+  if (auto *p = (uint8_t *)ps_malloc(kStreamQueueFallbackBytes)) {
+    Serial.println("utter queue fallback 64k");
+    return {p, kStreamQueueFallbackBytes};
+  }
+  return {nullptr, 0};
+}
 // Installed Arduino I2S defaults: 6 descriptors * 240 samples / 16 kHz =
 // 90 ms. Allow that DMA tail to finish before releasing playback ownership.
 static const uint32_t kStreamDmaTailMs = 100;
@@ -4963,13 +5139,16 @@ static uint32_t gTalkNextId = 0;
 struct StreamSession {
   const uint32_t viewId = ++gTalkNextId;
   const bool muted;
+  const StreamQueueAlloc alloc;
   uint8_t *const storage;
-  PcmRing<kStreamQueueBytes> queue;
+  PcmRing queue;
   std::atomic<bool> abort{false}, failed{false};
   std::atomic<bool> audioDone{true};
   std::atomic<uint32_t> pcmWritten{0}, firstPcmAt{0};
   uint32_t maxEmptyWaitMs = 0; // PCM owner; read only after joining
   uint32_t zeroWrites = 0;
+  UnderrunWindow underruns;     // PCM owner; read only after joining
+  std::atomic<uint32_t> underrunsLive{0};  // same count, for the orb task (#142)
   const uint32_t started = millis();
   // fw 59: reply text so far, for the Talking screen. Append-only: the loop
   // writes bytes then publishes the length; the orb task copies up to it.
@@ -4977,8 +5156,8 @@ struct StreamSession {
   std::atomic<uint32_t> textLen{0};
 
   explicit StreamSession(bool mute)
-      : muted(mute), storage(mute ? nullptr : (uint8_t *)ps_malloc(kStreamQueueBytes)),
-        queue(storage), text(mute ? nullptr : (char *)ps_malloc(kReplyMax)) {}
+      : muted(mute), alloc(allocStreamQueue(mute)), storage(alloc.storage),
+        queue(alloc.storage, alloc.capacity), text(mute ? nullptr : (char *)ps_malloc(kReplyMax)) {}
 
   void appendText(const uint8_t *p, size_t n) {
     if (!text) return;
@@ -5016,13 +5195,20 @@ static std::atomic<uint32_t> gTalkingSeenId{0};
 static bool gTalkingDisabled=false;
 static std::atomic<uint32_t> gTalkingFrames{0}, gTalkingMaxUs{0};
 
-struct TalkingSnapshot { uint32_t id=0; bool ready=false; };
+struct TalkingSnapshot {
+  uint32_t id=0; bool ready=false;
+  uint32_t written=0, underruns=0; size_t queued=0; bool allReceived=false, stopped=true;
+};
 static TalkingSnapshot talkingSnapshot() {
   TalkingSnapshot snap;
   gTalkingView.read([&](const StreamSession &s) {
     snap.id=s.viewId;
-    snap.ready=pebble_talking::allowed(s.pcmWritten.load(),s.queue.observedAvailable(),
-        s.muted || s.abort.load() || s.failed.load() || s.audioDone.load());
+    snap.written=s.pcmWritten.load();
+    snap.queued=s.queue.observedAvailable();
+    snap.allReceived=s.queue.finished();
+    snap.stopped=s.muted || s.abort.load() || s.failed.load() || s.audioDone.load();
+    snap.underruns=s.underrunsLive.load(std::memory_order_relaxed);
+    snap.ready=pebble_talking::allowed(snap.written,snap.queued,snap.stopped);
   });
   return snap; // no session reference escapes the reader lease
 }
@@ -5178,6 +5364,47 @@ static uint32_t drawTalkingFrame() {
   return 2;
 }
 
+// fw 60 / #142: one Talking frame. The ribbon in State::Talking follows the
+// reply's loudness; pebble_talking::ribbonStep decides draw / hold / fall back.
+static uint32_t drawTalkingTurn(uint32_t elapsedMs) {
+  const auto snap=talkingSnapshot();
+  if(!snap.id) return 20;
+  if(snap.id!=gTalkRibbonId) {
+    gTalkRibbonId=snap.id;
+    gTalkRibbonFrames=gTalkRibbonMaxUs=gTalkRibbonHolds=gTalkRibbonLastUs=0;
+    gTalkRibbonStarted=false;
+    gTalkRibbonOn=gTalkRibbonPref && ribbonRenderer();
+    gTalkRibbonEnd=gTalkRibbonOn?nullptr:gTalkRibbonPref?"no-renderer":"off";
+  }
+  if(!gTalkRibbonOn) return drawTalkingFrame();
+  using RS=pebble_talking::RibbonStep;
+  const uint32_t under=gTalkRibbonStarted?snap.underruns-gTalkRibbonUnderBase:0;
+  const RS step=pebble_talking::ribbonStep(snap.written,snap.queued,snap.allReceived,snap.stopped,
+                                           under,gTalkRibbonLastUs);
+  if(step==RS::Fallback) {
+    gTalkRibbonOn=false;
+    gTalkRibbonEnd=under?"underrun":"slow-frame";
+    gPresentedOrb=false;
+    return 2;  // next frame: drawTalkingFrame clears the ribbon and lays out the text
+  }
+  if(step==RS::Hold) { ++gTalkRibbonHolds; return 20; }
+  if(!gTalkRibbonStarted) {
+    gTalkRibbonStarted=true;
+    gTalkRibbonUnderBase=snap.underruns;
+    // "Speaking" straight away: each frame of a caption fade is a full 434 KB send.
+    gOrbMotion.settle(pebble_motion::State::Talking);
+    gPresentedOrb=false;  // one full frame swaps the caption
+  }
+  const uint32_t started=micros();
+  drawOrbitalFrame(OrbMode::Talking,elapsedMs);
+  const uint32_t us=micros()-started;
+  gTalkRibbonLastUs=us;
+  if(us>gTalkRibbonMaxUs) gTalkRibbonMaxUs=us;
+  ++gTalkRibbonFrames;
+  const uint32_t ms=us/1000;
+  return ms<kTalkRibbonFrameMs?kTalkRibbonFrameMs-ms:1;
+}
+
 static void detachTalkingView() {
   gTalkingView.clear();
   // Wait only for a tiny atomic snapshot, never for a display transfer. This
@@ -5212,6 +5439,16 @@ static void streamPcmTask(void *arg) {
       if (gap > s.maxEmptyWaitMs) s.maxEmptyWaitMs = gap;
       emptySince = 0;
     }
+    {
+      // #142: the Talking ribbon follows the reply. One sum of squares per
+      // 16 ms chunk, one atomic store; nothing waits on the orb.
+      const int16_t *v = (const int16_t *)chunk;
+      const size_t count = n / 2;
+      int64_t sq = 0;
+      for (size_t i = 0; i < count; ++i) sq += int32_t(v[i]) * v[i];
+      const float rms = count ? sqrtf(float(sq) / float(count)) / 32768.0f : 0;
+      gReplyLevel.store(uint16_t(pebble_ribbon::levelFromRms(rms) * 1000));
+    }
     size_t off = 0;
     uint8_t zeroStall = 0;
     while (off < n && !s.abort.load() && !gCancelUtter && !gStopPlay) {
@@ -5233,6 +5470,8 @@ static void streamPcmTask(void *arg) {
       }
       zeroStall = 0;
       lastWriteAt = millis();
+      s.underruns.mark();
+      s.underrunsLive.store(s.underruns.count(), std::memory_order_relaxed);
       if (!s.pcmWritten.load()) {
         s.firstPcmAt = lastWriteAt;
         gReplyAudible.store(true);  // Thinking hands the screen to the text
@@ -5295,13 +5534,16 @@ static UtterStatus readUtterStream(UtterBody *b) {
     // Read worker-owned counters only after join; keep prior audible playback
     // if this attempt failed before writing PCM. No extra I2S-path work.
     if (written) {
-      gLastPlaybackDiagnostic = {true, s.maxEmptyWaitMs, highWater, s.zeroWrites};
+      gLastPlaybackDiagnostic = {true, s.maxEmptyWaitMs, highWater, s.zeroWrites,
+                                 s.underruns.count()};
     }
-    Serial.printf("utter stream pcm %lu/%lu first_frame_ms %lu frame_gap_max_ms %lu queue_high %lu backpressure_ms %lu queue_wait_max_ms %lu i2s_zero %lu\n",
+    Serial.printf("utter stream pcm %lu/%lu first_frame_ms %lu frame_gap_max_ms %lu queue_high %lu/%lu backpressure_ms %lu queue_wait_max_ms %lu i2s_zero %lu underrun %lu\n",
                   (unsigned long)written, (unsigned long)receivedPcm,
                   (unsigned long)firstFrameMs, (unsigned long)maxFrameGapMs,
-                  (unsigned long)highWater, (unsigned long)backpressureMs,
-                  (unsigned long)s.maxEmptyWaitMs, (unsigned long)s.zeroWrites);
+                  (unsigned long)highWater, (unsigned long)s.queue.capacity(),
+                  (unsigned long)backpressureMs,
+                  (unsigned long)s.maxEmptyWaitMs, (unsigned long)s.zeroWrites,
+                  (unsigned long)s.underruns.count());
     return result;
   };
 
@@ -5425,14 +5667,15 @@ struct UtterTimings {
   int wifi = -1, tls1 = -1, tls2 = -1, upload = -1, headers = -1;
   int http = 0;
   const char *stage = "start";
+  DmaHeap dma;  // #139: read just before the TLS connect
   ~UtterTimings() {
     const uint32_t total = millis() - started;
     if (!gCancelUtter && strcmp(stage, "ok") != 0 && strcmp(stage, "canceled") != 0) {
-      gLastRequestFailure = {stage, wifi, tls1, tls2, upload, headers, http, total};
+      gLastRequestFailure = {stage, wifi, tls1, tls2, upload, headers, http, total, dma};
     }
-    Serial.printf("utter timing stage=%s wifi_ms=%d tls1_ms=%d tls2_ms=%d upload_ms=%d headers_ms=%d total_ms=%lu\n",
+    Serial.printf("utter timing stage=%s wifi_ms=%d tls1_ms=%d tls2_ms=%d upload_ms=%d headers_ms=%d total_ms=%lu dma=%lu dma_min=%lu\n",
                   stage, wifi, tls1, tls2, upload, headers,
-                  (unsigned long)total);
+                  (unsigned long)total, (unsigned long)dma.largest, (unsigned long)dma.min);
   }
 };
 
@@ -5577,6 +5820,7 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
     return connected;
   };
   timing.stage = "tls";
+  timing.dma = dmaHeap();
   if (!connectTimed(timing.tls1)) {
     // Fresh DHCP after WIFI_OFF can lose the first handshake. One
     // immediate retry — do not wait for Wi-Fi again (fw 32 added 4 s
@@ -5730,7 +5974,15 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
           (unsigned long)(seen ? gTalkingMaxUs.load() : 0),
           (unsigned long)gTalkTextLen, gTalkLinesDone, gTalkLaidN, gTalkLaidTop, gTalkClearRow,
           gTalkBlitRow, gTalkingDisabled ? 1 : 0);
+      // #142: which Talking face ran, and why the ribbon stopped if it did.
+      const bool ribbonSeen = seen || gTalkRibbonId == gTalkNextId;
+      Serial.printf("talk ribbon frames %lu max_us %lu holds %lu end %s\n",
+          (unsigned long)(ribbonSeen ? gTalkRibbonFrames : 0),
+          (unsigned long)(ribbonSeen ? gTalkRibbonMaxUs : 0),
+          (unsigned long)(ribbonSeen ? gTalkRibbonHolds : 0),
+          ribbonSeen ? (gTalkRibbonEnd ? gTalkRibbonEnd : (gTalkRibbonOn ? "ribbon" : "text")) : "none");
     }
+    gReplyLevel.store(0);
     gHoldStreamDisplay = false;
     gReplyAudible = true;
   } else {
@@ -5842,6 +6094,7 @@ void loop() {
     runAsleepWait();
     return;
   }
+  pollCpuIdle();
   if (gScreen == Screen::Settings) {
     pollSettingsTouch();
   } else if (gScreen == Screen::Reply) {
@@ -5883,6 +6136,7 @@ void loop() {
     delay(10);
     return;
   }
+  cpuFull();  // #144: before the tap/hold decision and any capture
 
   // Tap vs hold: from the last reply, tap parks on idle; from idle, tap
   // brings that reply back so they can keep the same thread. Hold talks.
@@ -5944,6 +6198,7 @@ void loop() {
   kickWifiJoin();
   size_t samples = 0;
   uint8_t chunk[1024];
+  pebble_mic::Stats mic;  // #143: peak + clipped samples, one compare each
   while (digitalRead(BOOT_PIN) == LOW && samples < MAX_SAMPLES) {
     size_t n = i2s.readBytes((char *)chunk, sizeof(chunk));
     size_t add = n / 2;
@@ -5952,6 +6207,7 @@ void loop() {
     // fw 59: the ribbon follows the voice. One sum of squares per ~32 ms
     // chunk, published as a single atomic; recording never waits on drawing.
     if (add) {
+      mic.add(pcm + samples, add);
       int64_t sq = 0;
       for (size_t i = 0; i < add; i++) { const int32_t v = pcm[samples + i]; sq += v * v; }
       const float rms = sqrtf((float)sq / (float)add) / 32768.0f;
@@ -5960,6 +6216,11 @@ void loop() {
     samples += add;
   }
   gMicLevel.store(0);
+  gLastMicStats = mic;
+  gLastMicValid = mic.samples > 0;
+  Serial.printf("rec peak %d clip %lu of %lu gain %d.%d\n", mic.peak,
+                (unsigned long)mic.clipped, (unsigned long)mic.samples,
+                pebble_mic::kGainTenthsDb[gMicGain] / 10, pebble_mic::kGainTenthsDb[gMicGain] % 10);
   // fw 35: rtt / tFirstAudioMs is release → first I2S, not
   // button-down. Start when capture ends (BOOT up or max).
   const bool talkReleased = samples < MAX_SAMPLES || digitalRead(BOOT_PIN) != LOW;

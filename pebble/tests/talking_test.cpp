@@ -19,6 +19,19 @@ int main(){
   assert(!talk::allowed(512,7999,false));
   assert(talk::allowed(512,8000,false));
   assert(!talk::allowed(512,65536,true));
+  // fw 60 / #142: Talking ribbon policy.
+  using RS=talk::RibbonStep;
+  assert(talk::ribbonStep(0,524288,false,false,0,0)==RS::Hold);       // not audible yet
+  assert(talk::ribbonStep(512,524288,false,true,0,0)==RS::Hold);      // stopped / canceled
+  assert(talk::ribbonStep(512,15999,false,false,0,0)==RS::Hold);      // network behind
+  assert(talk::ribbonStep(512,16000,false,false,0,0)==RS::Draw);
+  assert(talk::ribbonStep(512,100,true,false,0,0)==RS::Draw);         // all arrived: drain freely
+  assert(talk::ribbonStep(512,0,true,false,0,0)==RS::Draw);
+  assert(talk::ribbonStep(512,524288,false,false,1,0)==RS::Fallback); // speaker ran dry
+  assert(talk::ribbonStep(512,524288,true,false,3,0)==RS::Fallback);
+  assert(talk::ribbonStep(512,524288,false,false,0,150001)==RS::Fallback);
+  assert(talk::ribbonStep(512,524288,false,false,0,150000)==RS::Draw);
+  assert(talk::ribbonStep(512,524288,false,true,5,999999)==RS::Hold); // stop wins
   std::array<uint16_t,4098> memory;
   Canvas expected;
   for(int rot=0;rot<4;++rot)for(int kind=0;kind<6;++kind){

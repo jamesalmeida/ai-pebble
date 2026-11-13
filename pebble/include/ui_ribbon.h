@@ -63,7 +63,8 @@ inline size_t encode(const Theme &t, uint8_t *out) {
   return 2 + t.n * 3 + kSliders;
 }
 
-enum class State { Idle, Listening, Thinking };
+// fw 60 / #142: Talking follows the reply's loudness, like Listening follows the mic.
+enum class State { Idle, Listening, Thinking, Talking };
 
 // Eased speed / height / brightness / spread and phases that only move
 // forward, so a state change never jumps. Port of Ribbon.advance in the gallery.
@@ -78,18 +79,20 @@ struct Motion {
     switch (s) {
       case State::Listening: speed = 0.75f; amp = 0.38f; bright = 0.8f; spread = 1.1f; break;
       case State::Thinking: speed = 2.4f; amp = 0.85f; bright = 0.95f; spread = 0.3f; break;
+      case State::Talking: speed = 0.9f; amp = 0.42f; bright = 0.86f; spread = 1.1f; break;
       default: speed = 1; amp = 0.55f; bright = 0.82f; spread = 1; break;
     }
   }
 
-  // voice: 0..1 loudness this frame (only used while Listening).
+  // voice: 0..1 loudness this frame (mic while Listening, reply while Talking).
   void advance(uint32_t elapsedMs, State s, const Theme &t, float voice) {
     const float dt = std::min<uint32_t>(elapsedMs, 100) / 1000.0f;
     float ts, ta, tb, tsp;
     targets(s, ts, ta, tb, tsp);
     const float k = 1 - std::exp(-dt / 0.28f);
     speed += (ts - speed) * k; amp += (ta - amp) * k; bright += (tb - bright) * k; spread += (tsp - spread) * k;
-    const float goal = s == State::Listening ? std::max(0.0f, std::min(1.0f, voice)) : 0.0f;
+    const bool voiced = s == State::Listening || s == State::Talking;
+    const float goal = voiced ? std::max(0.0f, std::min(1.0f, voice)) : 0.0f;
     level += (goal - level) * (1 - std::exp(-dt / (goal > level ? 0.03f : 0.18f)));
     const float w = 0.35f + t.speed / 100.0f * 2.6f;
     phase = std::fmod(phase + w * speed * dt, 6.2831853f * 64);
@@ -243,14 +246,22 @@ class Renderer {
       };
       const float gain0 = lineGain(x), gain1 = lineGain(xc);
       if (gain0 < 0.003f && gain1 < 0.003f) continue;
-      const float env = env_[xc];
-      const float fanBase = m.fanBase + spread * fan_[xc];
+      // fw 60: the pair shares the mean of its two columns' strand centres
+      // (was the right column's). Halves the worst offset on steep parts of
+      // the wave, which the voice ripple makes much steeper: at a reply's
+      // loudness the old way put 3.5% of lit pixels more than a step off the
+      // gallery (scripts/ribbon-parity.mjs "talking"). One more centre per pair.
+      const auto centerAt = [&](int col, int i) {
+        const float env = env_[col];
+        const float s0 = sinU_[0][col] * cp[i][0] + cosU_[0][col] * sp[i][0];
+        const float s1 = sinU_[1][col] * cp[i][1] + cosU_[1][col] * sp[i][1];
+        const float s2 = sinU_[2][col] * cp[i][2] + cosU_[2][col] * sp[i][2];
+        return kCenter + wave * env * (0.72f * s0 + 0.28f * s1) + level * 20 * env * s2 +
+               offset[i] * (m.fanBase + spread * fan_[col]);
+      };
       float lo = 1e9f, hi = -1e9f;
       for (int i = 0; i < n; ++i) {
-        const float s0 = sinU_[0][xc] * cp[i][0] + cosU_[0][xc] * sp[i][0];
-        const float s1 = sinU_[1][xc] * cp[i][1] + cosU_[1][xc] * sp[i][1];
-        const float s2 = sinU_[2][xc] * cp[i][2] + cosU_[2][xc] * sp[i][2];
-        const float c = kCenter + wave * env * (0.72f * s0 + 0.28f * s1) + level * 20 * env * s2 + offset[i] * fanBase;
+        const float c = xc == x ? centerAt(x, i) : 0.5f * (centerAt(x, i) + centerAt(xc, i));
         centers[i] = c;
         lo = std::min(lo, c); hi = std::max(hi, c);
       }
