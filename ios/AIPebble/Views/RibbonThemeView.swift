@@ -95,10 +95,11 @@ struct RibbonThemeView: View {
                     naming = true
                 }
             } footer: {
-                Text("Themes are saved on this device. The pebble itself doesn't show the ribbon yet.")
+                Text("Picking or changing a theme puts it on your pebble: straight away if it's awake and nearby, otherwise with its next reply. Saved themes stay on this device.")
             }
         }
         .navigationTitle("Orb theme")
+        .onChange(of: store.current) { session.sendTheme() }
         .alert("Save theme", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Save") {
@@ -114,6 +115,7 @@ struct RibbonThemeView: View {
     private func themeRow(_ theme: RibbonTheme) -> some View {
         Button {
             store.use(theme)
+            session.sendTheme()  // Also when it's already ticked, to put it on the pebble.
         } label: {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {

@@ -37,6 +37,8 @@ final class PebbleLink: NSObject {
         var volume: Int?
         var order: Order?
         var forgets: [String] = []
+        /// Firmware 59 ribbon theme bytes. Firmware 58 refuses the command, which drops it.
+        var theme: Data?
 
         var isEmpty: Bool { self == Pending() }
     }
@@ -71,6 +73,7 @@ final class PebbleLink: NSObject {
         case forget(String)
         case order(Pending.Order)
         case levels(brightness: Int?, volume: Int?)
+        case theme(Data)
     }
 
     private let serviceId = CBUUID(string: PebbleWifiProtocol.serviceUUID)
@@ -117,6 +120,12 @@ final class PebbleLink: NSObject {
     func send(order ssids: [String], revision: Int) {
         guard saved != nil else { return }  // Falls back to the puck's firmware check.
         pending.order = Pending.Order(ssids: ssids, revision: revision)
+        changed()
+    }
+
+    func send(theme: Data) {
+        guard saved != nil else { return }  // The next spoken reply carries it anyway.
+        pending.theme = theme
         changed()
     }
 
@@ -213,6 +222,7 @@ final class PebbleLink: NSObject {
         if pending.brightness != nil || pending.volume != nil {
             return .levels(brightness: pending.brightness, volume: pending.volume)
         }
+        if let theme = pending.theme { return .theme(theme) }
         return nil
     }
 
@@ -242,6 +252,8 @@ final class PebbleLink: NSObject {
                 return
             }
             message = PebbleWifiProtocol.signed(.forget, body: body, key: saved.key, nonce: nonce)
+        case .theme(let body):
+            message = PebbleWifiProtocol.signed(.theme, body: body, key: saved.key, nonce: nonce)
         }
         inFlight = operation
         self.nonce = nil  // Good for one command; the result brings the next.
@@ -296,7 +308,7 @@ final class PebbleLink: NSObject {
             report(.forgot(ssid))
         case .order(let order):
             report(.order(revision: order.revision))
-        case .levels:
+        case .levels, .theme:
             break
         }
         drop(operation)
@@ -317,6 +329,8 @@ final class PebbleLink: NSObject {
         case .levels(let brightness, let volume):
             if pending.brightness == brightness { pending.brightness = nil }
             if pending.volume == volume { pending.volume = nil }
+        case .theme(let theme):
+            if pending.theme == theme { pending.theme = nil }
         case .hello, .none:
             return
         }

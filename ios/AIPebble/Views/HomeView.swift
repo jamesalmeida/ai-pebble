@@ -47,6 +47,7 @@ struct HomeView: View {
         }
         .onChange(of: selected?.id, initial: true) { _, id in
             session.link.use(pebbleId: id)
+            session.selectedPebbleId = id
         }
         .task {
             let feed = session.client

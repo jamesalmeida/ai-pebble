@@ -5,6 +5,7 @@ import { normalizeStoredAssistantName } from "./assistantName";
 import { normalizeStoredChildName } from "./childName";
 import { clampBrightness, clampVolume } from "./deviceLevels";
 import { normalizeQuietHoursInput } from "./quietHours";
+import { normalizeRibbonTheme } from "./utterStream";
 import { resolveVoiceChoice, VOICE_PROVIDERS } from "./voiceCatalog";
 
 const settingsDoc = v.object({
@@ -26,6 +27,7 @@ const settingsDoc = v.object({
   brightness: v.optional(v.number()),
   volume: v.optional(v.number()),
   responseTimer: v.optional(v.boolean()),
+  ribbonTheme: v.optional(v.string()),
 });
 
 export const getForDevice = query({
@@ -144,6 +146,35 @@ export const update = mutation({
       voiceModel: voice.model,
       voiceId: voice.voiceId,
     };
+  },
+});
+
+/**
+ * fw 59: the ribbon theme the parent picked in the iOS app, for the next
+ * `/v1/utter` META `rib` (the app also sends it straight over Bluetooth when
+ * the puck is awake). Owner only; malformed bytes are refused.
+ */
+export const setRibbonTheme = mutation({
+  args: { deviceId: v.id("devices"), theme: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) throw new Error("Not signed in");
+    const device = await ctx.db.get(args.deviceId);
+    if (!device || device.ownerUserId !== userId) {
+      throw new Error("Device not found");
+    }
+    const theme = normalizeRibbonTheme(args.theme);
+    if (!theme) throw new Error("Invalid theme");
+    const existing = await ctx.db
+      .query("settings")
+      .withIndex("by_device", (q) => q.eq("deviceId", args.deviceId))
+      .unique();
+    if (!existing) throw new Error("Settings missing");
+    if (existing.ribbonTheme !== theme) {
+      await ctx.db.patch(existing._id, { ribbonTheme: theme });
+    }
+    return null;
   },
 });
 

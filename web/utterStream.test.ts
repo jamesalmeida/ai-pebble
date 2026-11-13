@@ -12,6 +12,7 @@ import {
   STREAM_META,
   STREAM_PCM_SOFT_CAP_BYTES,
   streamMetaPayload,
+  normalizeRibbonTheme,
   WAV_HEADER_BYTES,
   allocUtterSeq,
   clampFullWavPcm,
@@ -565,4 +566,28 @@ test("pcmFromWavBytes strips a RIFF header and leaves raw PCM", () => {
   view.setUint32(40, pcm.length, true);
   wav.set(pcm, 44);
   assert.deepEqual(Array.from(pcmFromWavBytes(wav.buffer)), [9, 8, 7, 6]);
+});
+
+test("META carries a valid ribbon theme as rib and drops a bad one (fw 59)", () => {
+  // Prism: 5 strands + 7 sliders, the firmware default.
+  const prism = Uint8Array.from([
+    1, 5, 0x2f, 0x6b, 0xff, 0x38, 0xd6, 0xff, 0xff, 0xf1, 0xb8, 0xff, 0x9a, 0x2e, 0xff, 0x3b, 0x4e,
+    55, 35, 30, 55, 25, 55, 70,
+  ]);
+  const b64 = btoa(String.fromCharCode(...prism));
+  assert.equal(streamMetaPayload({ rib: b64 }).rib, b64);
+  assert.equal(normalizeRibbonTheme(b64), b64);
+  assert.equal("rib" in streamMetaPayload({}), false);
+  const bad = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
+  for (const raw of [
+    bad([2, ...prism.slice(1)]), // version
+    bad([1, 1, 1, 2, 3, 1, 2, 3, 4, 5, 6, 7]), // one strand
+    bad([...prism.slice(0, -1)]), // short
+    bad([...prism.slice(0, -1), 101]), // slider over 100
+    "not base64!",
+    "",
+  ]) {
+    assert.equal(normalizeRibbonTheme(raw), null, raw);
+    assert.equal("rib" in streamMetaPayload({ rib: raw }), false);
+  }
 });

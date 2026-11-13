@@ -156,6 +156,8 @@ export const STREAM_META = {
 export type StreamMetaLevels = {
   brt?: number | null;
   vol?: number | null;
+  /** fw 59 ribbon theme, base64 (`normalizeRibbonTheme`). Invalid or unset → omitted. */
+  rib?: string | null;
   /** #89 locked: true / 1 → META `"rtt": 1`. Off omits `rtt` (or may send `0`). Never `responseTimer`. */
   rtt?: boolean | number | null;
   /** Locked META `"tid"` only — never `turn` / `requestId`. Omit when `rtt` is off. */
@@ -181,6 +183,7 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
     encoding: string;
     brt: number;
     vol: number;
+    rib?: string;
     rtt?: number;
     tid?: string;
   } = {
@@ -188,12 +191,45 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
     brt: clampMetaLevel(levels?.brt, 10, 100, 70),
     vol: clampMetaLevel(levels?.vol, 0, 100, 80),
   };
+  const rib = normalizeRibbonTheme(levels?.rib);
+  if (rib) payload.rib = rib;
   if (levels?.rtt === true || levels?.rtt === 1) {
     payload.rtt = 1;
     const tid = parseMetaTid(levels.tid);
     if (tid) payload.tid = tid;
   }
   return payload;
+}
+
+/**
+ * Ribbon orb theme bytes (fw 59), base64 in `settings.ribbonTheme` and META
+ * `rib`. Same layout as `pebble/include/ui_ribbon.h` decode(), the gallery's
+ * `encode()` and the iOS `RibbonTheme.wireBytes`:
+ * [u8 version=1][u8 count 2..6][rgb × count][wave, speed, stagger, spread,
+ * thickness, glow, react: each 0..100].
+ */
+const RIBBON_VERSION = 1;
+const RIBBON_MIN_STRANDS = 2;
+const RIBBON_MAX_STRANDS = 6;
+const RIBBON_SLIDERS = 7;
+
+/** The canonical base64 for valid theme bytes, or null for anything else. */
+export function normalizeRibbonTheme(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 48) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) return null;
+  let bytes: Uint8Array;
+  try {
+    const bin = atob(raw);
+    bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (bytes.length < 2 || bytes[0] !== RIBBON_VERSION) return null;
+  const n = bytes[1];
+  if (n < RIBBON_MIN_STRANDS || n > RIBBON_MAX_STRANDS) return null;
+  if (bytes.length !== 2 + n * 3 + RIBBON_SLIDERS) return null;
+  for (let i = 2 + n * 3; i < bytes.length; i++) if (bytes[i] > 100) return null;
+  return btoa(String.fromCharCode(...bytes));
 }
 
 /** Same rules as `parseLatencyTurnId` — kept local so node tests stay import-free. */

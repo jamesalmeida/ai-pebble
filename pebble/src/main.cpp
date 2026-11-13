@@ -313,8 +313,6 @@ static bool gRibbonUnavailable = false;
 static pebble_ribbon::Motion gRibbonMotion;
 static std::atomic<uint16_t> gMicLevel{0};
 static std::atomic<uint32_t> gRibbonMaxUs{0}, gRibbonSumMs{0}, gRibbonFrames{0};
-static uint32_t gProfClear = 0, gProfCaption = 0, gProfFlush = 0;  // TEMP
-static int gRibExp = 0;  // TEMP 0 normal, 1 skip fillScreen
 
 static void queueRibbonTheme(const pebble_ribbon::Theme &t) {
   portENTER_CRITICAL(&gRibbonMux);
@@ -424,10 +422,8 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   const int chromeKey=orbChromeKey(mode);
   const bool full=!gPresentedOrb || !settled || chromeKey!=gRibbonChromeKey || chromeKey>=1000;
   uint16_t *fb=gfx->getFramebuffer();
-  const uint32_t c0=micros();
   if(full) gfx->fillScreen(RGB565_BLACK);
   else pebble_ribbon::Renderer::clearRows(fb,gRot,gRibbonPrevTop,gRibbonPrevBottom);
-  gProfClear+=micros()-c0;
   const uint32_t started=micros();
   if(!ribbon->render(fb,gRot,gRibbonTheme,gRibbonMotion,gOrbMotion.reveal(),orbitalFrameActive)) {
     gPresentedOrb=false;  // canvas is half-drawn; next frame starts clean
@@ -436,17 +432,13 @@ static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   const uint32_t us=micros()-started;
   if(us>gRibbonMaxUs.load()) gRibbonMaxUs.store(us);
   gRibbonSumMs.fetch_add(us/1000); gRibbonFrames.fetch_add(1);
-  const uint32_t k0=micros();
   // Captions and chrome sit over the ribbon; redraw them every frame (they are
   // identical when settled, and the band clear may have cut into them).
   if(!drawRibbonCaptions(captions)) { gPresentedOrb=false; return; }
   if(mode==OrbMode::Idle) drawLowWarnChrome(); else drawRttChrome();
-  gProfCaption+=micros()-k0;
   if(!orbitalFrameActive()) { gPresentedOrb=false; return; }
-  const uint32_t f0=micros();
   if(full) present();
   else flushRows(std::min(gRibbonPrevTop,ribbon->top),std::max(gRibbonPrevBottom,ribbon->bottom));
-  gProfFlush+=micros()-f0;
   gRibbonPrevTop=ribbon->top; gRibbonPrevBottom=ribbon->bottom; gRibbonChromeKey=chromeKey;
   gPresentedMotion=gOrbMotion; gPresentedOrb=true;
 }
@@ -4200,7 +4192,6 @@ bool pollProvisionLine() {
     Serial.println(wifiSnapshotHeader());
     return false;
   }
-  if (line.startsWith("RIBEXP ")) { gRibExp = line.substring(7).toInt(); Serial.printf("OK ribexp %d\n", gRibExp); return false; }
   if (line == "VER") {
     const esp_partition_t *p = esp_ota_get_running_partition();
     const BatSnap bat = readBattery();
@@ -4222,10 +4213,6 @@ bool pollProvisionLine() {
           (unsigned long)(gRibbonRenderer->cyclesAccum / 240000 / frames),
           (unsigned long)(gRibbonRenderer->cyclesPack / 240000 / frames));
       gRibbonRenderer->cyclesAccum = gRibbonRenderer->cyclesPack = 0;
-      Serial.printf("OK ribbon clear_ms %lu caption_ms %lu flush_ms %lu exp %d\n",
-          (unsigned long)(gProfClear/1000/frames), (unsigned long)(gProfCaption/1000/frames),
-          (unsigned long)(gProfFlush/1000/frames), gRibExp);
-      gProfClear = gProfCaption = gProfFlush = 0;
     }
     return false;
   }

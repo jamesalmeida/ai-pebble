@@ -207,3 +207,28 @@ test("quiet hours enable without a time zone is rejected", async () => {
     }),
   ).rejects.toThrow(/time zone/);
 });
+
+test("setRibbonTheme stores valid bytes for the owner only (fw 59)", async () => {
+  const t = convexTest(schema, modules);
+  const { ownerId, otherId, deviceId } = await seedOwnerDevice(t);
+  const ocean = btoa(String.fromCharCode(
+    1, 4, 0x1f, 0x3c, 0xff, 0x00, 0xa8, 0xff, 0x3f, 0xf2, 0xd0, 0xb9, 0xff, 0xf4, 45, 25, 45, 40, 30, 65, 65,
+  ));
+  const owner = t.withIdentity(identity(ownerId));
+  await owner.mutation(api.settings.setRibbonTheme, { deviceId, theme: ocean });
+  const row = await owner.query(api.settings.getForDevice, { deviceId });
+  expect(row?.ribbonTheme).toBe(ocean);
+
+  await expect(
+    owner.mutation(api.settings.setRibbonTheme, { deviceId, theme: btoa("\x01\x01abc") }),
+  ).rejects.toThrow("Invalid theme");
+  await expect(
+    t.withIdentity(identity(otherId)).mutation(api.settings.setRibbonTheme, { deviceId, theme: ocean }),
+  ).rejects.toThrow("Device not found");
+  await expect(t.mutation(api.settings.setRibbonTheme, { deviceId, theme: ocean })).rejects.toThrow(
+    "Not signed in",
+  );
+  // A full settings save from the desk keeps the theme.
+  await owner.mutation(api.settings.update, baseUpdate(deviceId));
+  expect((await owner.query(api.settings.getForDevice, { deviceId }))?.ribbonTheme).toBe(ocean);
+});

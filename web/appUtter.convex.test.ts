@@ -4,7 +4,7 @@
  * Run with: npx vitest run appUtter.convex.test.ts
  */
 import { convexTest } from "convex-test";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { internal } from "./convex/_generated/api";
 import schema from "./convex/schema";
 
@@ -85,12 +85,16 @@ test("owner with an empty recording gets 400, not a voice turn", async () => {
 test("History rows from the app are marked, puck rows are not", async () => {
   const t = convexTest(schema, modules);
   const { deviceId } = await seed(t);
+  // persistUtterTurn schedules the thread title; run it inside the test.
+  vi.useFakeTimers();
   await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId, wantNew: false, userText: "hi from puck", reply: "hello", nameNote: null,
   });
   await t.mutation(internal.deviceInternal.persistUtterTurn, {
     deviceId, wantNew: false, userText: "hi from app", reply: "hello again", nameNote: null, via: "app",
   });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
   const rows = await t.run((ctx) => ctx.db.query("messages").collect());
   expect(rows.filter((r) => r.via === "app").map((r) => r.text)).toEqual(["hi from app", "hello again"]);
   expect(new Set(rows.map((r) => r.threadId)).size).toBe(1);

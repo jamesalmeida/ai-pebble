@@ -22,6 +22,9 @@ final class AppSession {
     let themes = ThemeStore()
     @ObservationIgnored let client: ConvexClientWithAuth<PebbleCredentials>
     @ObservationIgnored private var authWatch: AnyCancellable?
+    @ObservationIgnored private var themeSend: Task<Void, Never>?
+    /// The pebble picked in the app (set by `HomeView`), for `sendTheme`.
+    @ObservationIgnored var selectedPebbleId: String?
 
     init() {
         client = ConvexClientWithAuth(deploymentUrl: ConvexConfig.cloudURL, authProvider: auth)
@@ -48,6 +51,24 @@ final class AppSession {
             try? await mutate("wifi:confirmApplied", ["deviceId": pebbleId, "revision": Double(revision)])
         case .forgot(let ssid):
             try? await mutate("wifi:forget", ["deviceId": pebbleId, "ssid": ssid])
+        }
+    }
+
+    /// Firmware 59: put the theme in use on the selected pebble. Called only
+    /// when the parent picks or edits a theme (Settings → Orb theme), so a
+    /// second phone or iPad opening the app never overrides the choice. Waits
+    /// for a pause in slider drags, then goes straight over Bluetooth if the
+    /// puck is awake and nearby, and into Convex so its next reply carries it
+    /// (META `rib`) if not.
+    func sendTheme() {
+        themeSend?.cancel()
+        guard let pebbleId = selectedPebbleId, let bytes = themes.current.wireBytes else { return }
+        themeSend = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, !Task.isCancelled else { return }
+            self.link.send(theme: bytes)
+            try? await self.mutate("settings:setRibbonTheme",
+                                   ["deviceId": pebbleId, "theme": bytes.base64EncodedString()])
         }
     }
 

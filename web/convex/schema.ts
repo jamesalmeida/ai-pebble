@@ -52,6 +52,10 @@ export default defineSchema({
     // #89 locked: admin/debug response timer. Unset / false → omit META `rtt`
     // (or `rtt: 0`); never log. Never put `responseTimer` in META — use `rtt`.
     responseTimer: v.optional(v.boolean()),
+    // fw 59 ribbon orb theme picked in the iOS app: base64 bytes
+    // (`utterStream.normalizeRibbonTheme`). Rides the next `/v1/utter` META as `rib`. Unset → the
+    // puck keeps its own (default Prism).
+    ribbonTheme: v.optional(v.string()),
   }).index("by_device", ["deviceId"]),
 
   threads: defineTable({

@@ -207,6 +207,7 @@ async function handleUtter(
     mute,
     brightness: settings.brightness,
     volume: settings.volume,
+    ribbonTheme: settings.ribbonTheme,
     firmwareVersion: firmwareVersion ?? undefined,
     responseTimer,
     deviceLatency,
@@ -261,6 +262,7 @@ type UtterArgs = {
   mute: boolean;
   brightness?: number;
   volume?: number;
+  ribbonTheme?: string;
   firmwareVersion?: number;
   responseTimer: boolean;
   deviceLatency: DeviceLatencyReport;
@@ -434,6 +436,7 @@ async function streamUtter(
         encodeMetaFrame({
           brt: args.brightness,
           vol: args.volume,
+          rib: args.ribbonTheme,
           rtt: args.responseTimer,
           tid: args.turnId,
         }),

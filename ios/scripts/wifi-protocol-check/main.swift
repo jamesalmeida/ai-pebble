@@ -52,4 +52,13 @@ let result = PebbleWifiProtocol.result(Data([1, 3, 3] + [UInt8](repeating: 7, co
 check(result == PebbleCommandResult(command: .forget, outcome: .lastNetwork, nonce: Data(repeating: 7, count: 16)), "golden result")
 check(PebbleWifiProtocol.result(Data([1, 3, 3])) == nil, "short result")
 check(PebbleWifiProtocol.result(Data([1, 9, 0] + [UInt8](repeating: 7, count: 16))) == nil, "unknown command")
+// Firmware 59 theme: Prism, the puck's default (pebble/tests/ribbon_test.cpp).
+let prismBytes = Data([1, 5, 0x2f, 0x6b, 0xff, 0x38, 0xd6, 0xff, 0xff, 0xf1, 0xb8, 0xff, 0x9a, 0x2e, 0xff, 0x3b, 0x4e,
+                       55, 35, 30, 55, 25, 55, 70])
+check(PebbleWifiProtocol.theme(colors: ["#2f6bff", "#38d6ff", "#fff1b8", "#ff9a2e", "#ff3b4e"],
+                               values: [55, 35, 30, 55, 25, 55, 70]) == prismBytes, "golden theme")
+check(PebbleWifiProtocol.theme(colors: ["#ffffff"], values: [1, 2, 3, 4, 5, 6, 7]) == nil, "one strand")
+check(PebbleWifiProtocol.theme(colors: ["#ffffff", "#000000"], values: [101, 0, 0, 0, 0, 0, 0]) == nil, "over 100")
+check(PebbleWifiProtocol.theme(colors: ["#ffffff", "red"], values: [0, 0, 0, 0, 0, 0, 0]) == nil, "bad colour")
+check(PebbleCommand.theme.rawValue == 4, "theme command")
 print("Wi-Fi protocol: golden bytes and bounds passed")

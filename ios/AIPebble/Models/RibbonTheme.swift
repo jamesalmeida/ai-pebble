@@ -36,6 +36,16 @@ struct RibbonTheme: Codable, Hashable, Identifiable, Sendable {
         return t
     }
 
+    /// What the puck stores (firmware 59): colours plus the seven values,
+    /// via Bluetooth or Convex `settings.ribbonTheme` (base64).
+    var wireBytes: Data? {
+        let t = normalized()
+        return PebbleWifiProtocol.theme(
+            colors: t.colors,
+            values: [t.wave, t.speed, t.stagger, t.spread, t.thickness, t.glow, t.react].map { Int($0) }
+        )
+    }
+
     /// Same look, ignoring id and name (used to tick the matching theme).
     func looksLike(_ other: RibbonTheme) -> Bool {
         colors == other.colors && wave == other.wave && speed == other.speed && stagger == other.stagger
@@ -100,7 +110,8 @@ extension RibbonTheme {
 }
 
 /// The theme in use plus the parent's saved themes. Kept on this phone or
-/// iPad (UserDefaults); nothing here reaches Convex or the puck yet.
+/// iPad (UserDefaults). Picking or editing one in Settings → Orb theme puts
+/// it on the selected pebble (`AppSession.sendTheme`).
 @MainActor
 @Observable
 final class ThemeStore {

@@ -94,6 +94,21 @@ enum PebbleWifiProtocol {
         return data
     }
 
+    /// Firmware 59 ribbon theme: `[1][count 2...6][rgb × count][7 values 0...100]`,
+    /// the same bytes as `pebble_ribbon::decode`, the gallery's `encode()` and
+    /// Convex `settings.ribbonTheme` (base64). Colours are `#rrggbb`.
+    static func theme(colors: [String], values: [Int]) -> Data? {
+        guard (2...6).contains(colors.count), values.count == 7, values.allSatisfy({ (0...100).contains($0) })
+        else { return nil }
+        var data = Data([1, UInt8(colors.count)])
+        for hex in colors {
+            guard hex.count == 7, hex.first == "#", let v = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+            data.append(contentsOf: [UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)])
+        }
+        data.append(contentsOf: values.map(UInt8.init))
+        return data
+    }
+
     /// `[length][name]`
     static func forget(ssid: String) -> Data? {
         guard (1...32).contains(ssid.utf8.count), hasNoControlBytes(ssid) else { return nil }
@@ -111,7 +126,7 @@ enum PebbleWifiProtocol {
 }
 
 enum PebbleCommand: UInt8 {
-    case hello = 0, levels, order, forget
+    case hello = 0, levels, order, forget, theme
 }
 
 struct PebbleCommandResult: Equatable {
