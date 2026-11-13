@@ -32,6 +32,10 @@ Convex agent skills for common tasks can be installed by running
 
 The iOS Talk tab posts here with the parent's Convex Auth JWT plus `X-Pebble-Device`. It runs the same `handleUtter` as `/v1/utter` for that pebble (thread, memories, names, voice, pause/quiet), always streams, never writes `firmwareVersion` or #89 latency rows, and marks History rows `via: "app"`. Keep the two routes on one code path; tests in `appUtter.convex.test.ts`.
 
+## Ribbon theme (fw 59)
+
+Optional `settings.ribbonTheme`: base64 theme bytes (`utterStream.normalizeRibbonTheme`: `[1][count 2–6][rgb × count][7 values 0–100]`). Owner-only `settings:setRibbonTheme` (the iOS app calls it when the parent picks or edits a theme); `settings.update` never touches it. `/v1/utter` META carries it as `rib` from the settings row already loaded — no extra query. Invalid or unset → omitted, and the puck keeps its own.
+
 ## Voice engine (#106 / #107)
 
 `settings.voiceProvider` (`xai` | `openai`, unset = xAI) + `settings.voiceModel` + existing `voiceId`, clamped by `convex/voiceCatalog.ts` on every save. The provider choice rides the settings row already loaded for `/v1/utter` — no extra query. `speechToSpeech` / `realtimeTarget` in `xai.ts` builds the per-provider Realtime session; OpenAI is 24 kHz PCM only, so `pcmResample.ts` converts on the server and the puck stays 16 kHz. Keys are Convex env only (`XAI_API_KEY`, `OPENAI_API_KEY`); `settings.availableVoiceProviders` hides providers without a key. Fallback STT→chat→TTS and favorites replay stay on xAI (`xaiVoiceFor`). Server latency rows carry `voiceEngine`.

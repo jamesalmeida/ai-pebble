@@ -1,5 +1,10 @@
 # What's New
 
+## 1.0 (2026.11.12.2)
+
+- The orb now sits in a glass sphere, so it stands out on the black background.
+- Your pebble shows the ribbon orb too (firmware 59). Picking or changing a theme in Settings → Orb theme puts it on the pebble: straight away if it's awake and nearby, otherwise with its next reply.
+
 ## 1.0 (2026.11.12.1)
 
 - New Talk tab: hold the button and talk to your pebble from your phone. It carries on the same conversation as the pebble itself, with the same memories, names and voice, so you can switch between the app and the pebble. Questions asked in the app show "In the app" in Activity.

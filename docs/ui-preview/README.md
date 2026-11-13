@@ -16,7 +16,8 @@ This is permanent product documentation, not a temporary mockup. James requested
 | Idle, listening, thinking orbital animations | Firmware 46 replaces the original 44 states with continuous motion; hardware smoothness, latency and battery checks pending |
 | Talking orbit + waveform | Firmware 47 animates both with changed tiles; hardware checks pending |
 | Larger left-aligned reply | Future concept; firmware 44 keeps the working reply UI |
-| Ribbon orb (colour strands, mic-reactive) | Browser concept, 2026-11-12; James asked for it after a voice-assistant orb video; not approved, no firmware |
+| Ribbon orb (colour strands, mic-reactive) | Approved 2026-11-12; firmware 59 (`ui_ribbon.h`) replaces the orbit for Idle, Listening and Thinking; Talking shows the reply text instead. Parity with this page: `scripts/ribbon-parity.mjs` |
+| Startup · Prism | James's pick of the four ribbon startups; firmware 59. Stroke, Gather and Pulse remain gallery-only |
 
 The gallery uses sample values, not live device state. The interactive puck is a browser motion prototype, separate from the firmware renderer. Settings, Ignition, update and Talking images use shared firmware code. Previous firmware orbital examples are preserved in the [pre-transition gallery](snapshots/2026-09-06-before-transitions/index.html). The larger reply helper remains host-preview only. A preview does not establish actual display frame rate, touch behavior, audio quality, or current draw.
 
@@ -36,7 +37,7 @@ The first shrink-between-every-state proposal is preserved in [core-transition s
 
 ## Ribbon orb concept
 
-[Open the ribbon orb](index.html#ribbon). James asked whether the pebble could look like a voice-assistant orb (a rainbow ribbon under a glass dome, from a video he shared) with colours and their order adjustable, and for it to follow the microphone while the child talks. This is the browser concept; nothing is in firmware.
+[Open the ribbon orb](index.html#ribbon). James asked whether the pebble could look like a voice-assistant orb (a rainbow ribbon under a glass dome, from a video he shared) with colours and their order adjustable, and for it to follow the microphone while the child talks. James approved it; firmware 59 runs the same maths (`pebble/include/ui_ribbon.h`), and the iOS app has a port (`RibbonOrbView`). This page stays the reference for the look.
 
 - **Strands:** 2–6 colours, listed top to bottom. Drag the handle, use the arrows (or arrow keys on the handle) to reorder, add, remove, or pick a preset. Overlapping strands add up toward a white core.
 - **Motion sliders (0–100):** wave height, speed, timing between colours (phase offset per strand, so they weave), spread at the edges, thickness, glow, voice sensitivity.
@@ -47,7 +48,7 @@ The first shrink-between-every-state proposal is preserved in [core-transition s
 
 `ribbon-model.js` holds the config rules, the drawing (per column, Gaussian lookup table, band rows only, previous band cleared), the envelope helpers and encode/decode; `ribbon.js` wires the page. Settings are remembered with `localStorage` in that browser only. Tests: `node --test docs/ui-preview/ribbon-model.test.js` (config clamping, reorder, encode round-trip and rejection, lit pixels inside the reported band and the round glass, no trails, band under 60% of a full frame, voice only in Listening/Talking, eased state changes).
 
-**If it moves to firmware:** the level would come from the existing recording loop as a sum of squares per block, published as one atomic value to the animation task on core 0. Recording must never wait on drawing. Talking could use the reply PCM level the same way, under the existing Talking guard (first audio and reserve checks, transfer-time cutoff). The changed band is larger than the Talking tiles, so it needs measuring on hardware for audio and battery before it replaces anything. The glass dome look in the reference video comes from a physical lens, not pixels.
+**In firmware 59:** the mic level comes from the existing recording loop as one atomic value for the core 0 orb task; recording never waits on drawing. James chose not to animate Talking: the reply text shows instead (centered, scrollable after), so audio keeps the bus. Only the changed band of rows is sent (about 15–21 ms per flush, 25–35 ms to draw). To check the firmware against this page: build `pebble/tests/ribbon_test.cpp`, run it with an output path, then `node scripts/ribbon-parity.mjs <that file>` (idle, Prism waiting and Prism split must pass). The glass dome look in the reference video comes from a physical lens, not pixels; the iOS app draws a glass sphere around its orb (`GlassOrb`).
 
 ## Updating the gallery
 

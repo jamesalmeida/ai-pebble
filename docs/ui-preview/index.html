@@ -55,7 +55,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 <p><a style="color:#9de3e3" href="snapshots/2026-09-06/index.html">Original design · September 6, 2026</a> · <a style="color:#9de3e3" href="README.md">Gallery maintenance notes</a></p>
 <p>A lasting reference for the round AMOLED interface. Settings are the first implementation, in firmware 41. Ignition startup is implemented in firmware 42. Idle, listening and thinking are implemented in firmware 44; the guarded Talking pulse is added in 45. The other startup directions and larger-reply example remain concepts. The interactive puck preserves the approved motion design; the firmware 47 example below shows the implementation with the whole Talking orb moving. Settings, Ignition, update and Talking examples use shared firmware rendering code; real panel appearance and touch still need device checks.</p>
 <div class="motion-review ribbon-review" id="ribbon">
-<h2>Ribbon orb · concept</h2>
+<h2>Ribbon orb · firmware 59</h2>
 <p class="intro">A flowing ribbon of coloured strands across the middle of the glass, in the spirit of a voice-assistant orb. Pick the colours and their order, top to bottom, then tune the motion. Hold to talk: while listening the ribbon follows your voice, so it swells and ripples as you speak. The rest of the screen stays black, which is cheap on AMOLED.</p>
 <div class="review-grid">
 <div>
@@ -100,7 +100,7 @@ button:focus-visible,input:focus-visible{outline:2px solid #9ce8e8;outline-offse
 </div>
 <div class="motion-review ribbon-review" id="ribbon-startup">
 <h2>Startup · ribbon options</h2>
-<p class="intro">Four ways to power on into the ribbon. Each loops while the pebble really is starting up (joining Wi-Fi, waking the audio), however long that takes, then hands over to the Idle ribbon. Change how long startup takes to see how each one waits. Firmware 59 still uses Ignition, the orbit-era startup.</p>
+<p class="intro">Four ways to power on into the ribbon. Each loops while the pebble really is starting up (joining Wi-Fi, waking the audio), however long that takes, then hands over to the Idle ribbon. Change how long startup takes to see how each one waits. James picked <strong>Prism</strong>; firmware 59 runs it (<code>pebble_ribbon::prismPose</code>, same timings).</p>
 <div class="rs-controls">
 <div class="ribbon-states" role="group" aria-label="How long startup takes">
 <button type="button" data-rs-duration="quick" aria-pressed="false">Quick · 1 s</button>

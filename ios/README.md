@@ -40,4 +40,5 @@ ConvexMobile ships arm64-only simulator binaries, so x86_64 simulators are exclu
 2. APNs push for new flags (replaces email for #55).
 3. ✅ Parent settings parity (2026.10.31.1): every desk setting saves instantly via `settings:update` and syncs live both ways; memories, Wi-Fi order, favorites + replay, search, export, latency log, add/rename pebble.
 4. ✅ Talk tab (2026.11.12.1): hold to talk as the selected pebble over the same framed stream (`/v1/app/utter`), with the ribbon orb and orb themes.
-5. Streaming upload / latency tuning (#104).
+5. ✅ Glass orb + theme sync (2026.11.12.2): the orb sits in a glass sphere (`GlassOrb`); picking or editing a theme sends it to the selected pebble (Bluetooth command 4 when awake, Convex `settings:setRibbonTheme` → META `rib` otherwise). Needs firmware 59.
+6. Streaming upload / latency tuning (#104).
