@@ -3,9 +3,11 @@ import { test } from "node:test";
 import {
   DEFAULT_ASSISTANT_NAME,
   INAPPROPRIATE_ASSISTANT_NAME_REASON,
+  assistantNameCritical,
   assistantNameInstruction,
   assistantNameToolResultMessage,
   displayAssistantName,
+  stripLeadingNameIntro,
   inferAssistantNameIntent,
   isAssistantNameTool,
   normalizeStoredAssistantName,
@@ -101,15 +103,87 @@ test("infer set from kid speech; do not steal child-name phrases", () => {
   assert.equal(inferChildNameIntent("your name is Noodle"), null);
 });
 
-test("instructions use the saved name and never invent Grok", () => {
+test("instructions use the saved name only when the child asks", () => {
   const ara = assistantNameInstruction("");
-  assert.match(ara, /You are Ara,/);
+  assert.match(ara, /Your name is Ara/);
+  assert.match(ara, /Say it only when the child asks who you are/);
+  assert.match(ara, /Do not greet/);
+  assert.match(ara, /Do not introduce yourself/);
+  assert.match(ara, /Do not start a reply with your name/);
+  assert.match(ara, /Answer directly/);
   assert.match(ara, /Never say you are Grok unless/);
+  assert.doesNotMatch(ara, /You are Ara,/);
+  assert.doesNotMatch(ara, /Answer to that name/);
   const named = assistantNameInstruction("Noodle");
-  assert.match(named, /You are Noodle,/);
-  assert.doesNotMatch(named, /You are Grok,/);
+  assert.match(named, /Your name is Noodle/);
+  assert.doesNotMatch(named, /Your name is Grok/);
   const grok = assistantNameInstruction("Grok");
-  assert.match(grok, /You are Grok,/);
+  assert.match(grok, /Your name is Grok/);
+  const critical = assistantNameCritical("Brownie");
+  assert.match(critical, /Your name is Brownie/);
+  assert.match(critical, /Do not start a reply with your name/);
+});
+
+test("history recap drops a leading self-introduction and keeps the answer", () => {
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Hey it's Brownie! The answer is four."),
+    "The answer is four.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Hi, I'm Brownie. Two plus two is four."),
+    "Two plus two is four.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Hello Brownie, the sky is blue."),
+    "the sky is blue.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Brownie! Paris is the capital."),
+    "Paris is the capital.",
+  );
+  assert.equal(
+    stripLeadingNameIntro(
+      "Brownie",
+      "Hey it's Brownie. Hi, I'm Brownie. Four.",
+    ),
+    "Four.",
+  );
+  assert.equal(stripLeadingNameIntro("Brownie", "It's Brownie."), "");
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "This is Brownie here. Four."),
+    "Four.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "The answer is four."),
+    "The answer is four.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "I'm not sure. Ask me again?"),
+    "I'm not sure. Ask me again?",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Hey, the sky is blue."),
+    "Hey, the sky is blue.",
+  );
+  assert.equal(
+    stripLeadingNameIntro(
+      "Brownie",
+      "Brownie went to the woods and found a fox.",
+    ),
+    "Brownie went to the woods and found a fox.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Ann-Marie", "Hey, it's Ann-Marie! Yes."),
+    "Yes.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "hey it's brownie... yes."),
+    "yes.",
+  );
+  assert.equal(
+    stripLeadingNameIntro("Brownie", "Hello, Brownie! The sky is blue."),
+    "The sky is blue.",
+  );
 });
 
 test("tool result tells the model to confirm or refuse; flag reason is stable", () => {

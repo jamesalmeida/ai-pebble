@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0 (2026.11.14.1)
+
+- Settings explains that the friend's name is only for when your child asks who it is. The pebble should answer the question instead of introducing itself.
+
 ## 1.0 (2026.11.12.2)
 
 - The orb now sits in a glass sphere, so it stands out on the black background.

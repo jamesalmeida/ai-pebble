@@ -768,8 +768,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
             placeholder="Ara"
           />
           <span className="mt-1 block text-xs text-zinc-500">
-            What the pebble answers to. Blank is Ara. This is not the child&apos;s
-            name.
+            Said only when your child asks who it is. The pebble does not
+            introduce itself. Blank is Ara. This is not the child&apos;s name.
           </span>
         </label>
         <VoiceEnginePicker

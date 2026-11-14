@@ -175,7 +175,7 @@ On a phone the desk is locked at 1× (no pinch-zoom). Side padding is 32px plus 
 
 **Child name:** the parent desk field can be cleared. Save writes an empty `settings.childName` so the next pebble turn is told not to use a personal name, even if older History still mentions one. The kid can also say “my name is …” or “don’t call me that” — Convex updates the same setting (1–2 word names; blocked names are refused) and a **Note** shows in History.
 
-**Friend's name:** the pebble answers to **Ara** unless the parent (or the kid, out loud) sets a different display name. That lives in Convex `settings.assistantName` on that device — not on the puck. A blocked kid rename is refused and flagged for the parent; a normal rename just updates the field.
+**Friend's name:** the pebble's name is **Ara** unless the parent (or the kid, out loud) sets a different display name. That lives in Convex `settings.assistantName` on that device — not on the puck. It says the name only when the child asks who it is. It does not introduce itself or start a reply with the name. A blocked kid rename is refused and flagged for the parent; a normal rename just updates the field. The parent desk **System prompt** (and the iOS app, Settings → Admin → System prompt) is the same `settings.systemPrompt`, added to those voice instructions.
 
 **Brightness and volume:** parent desk Settings has sliders (10% steps; glass 10–100, speaker 0–100). Values live in Convex and ride along on the next talk as META `brt` / `vol` (ints). The puck does not stay awake to poll — there is no heartbeat. On-device **bright** / **vol** rows still work locally (← → steppers on the glass). Firmware applies a desk change at the **start** of that utterance (before reply audio), not after it finishes.
 

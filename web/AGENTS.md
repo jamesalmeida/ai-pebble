@@ -86,7 +86,7 @@ On-device **idle auto-sleep** (#60 / fw 26 / presets fw 29) is NVS `idleSec` sec
 
 ## Parent desk / assistant name (#5)
 
-Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. Parent Save trims and persists `""` (Ara again). Speech tool `set_assistant_name` in Convex (`assistantName.ts`, `deviceInternal.applyAssistantNameFromSpeech`) on both stream and chat fallback. Allowed rename: patch + spoken confirm + History note, **no** flag. Blocked name: refuse, no write, flag reason `inappropriate_assistant_name`. Never put the name on the ESP32.
+Optional `settings.assistantName` (unset/`""` → spoken **Ara**). Per device. Parent Save trims and persists `""` (Ara again). Speech tool `set_assistant_name` in Convex (`assistantName.ts`, `deviceInternal.applyAssistantNameFromSpeech`) on both stream and chat fallback. Allowed rename: patch + spoken confirm + History note, **no** flag. Blocked name: refuse, no write, flag reason `inappropriate_assistant_name`. Never put the name on the ESP32. The model knows the name only to answer "who are you / what's your name" (`assistantNameInstruction`). It must not greet, introduce itself, or start a reply with the name (`assistantNameCritical` at the end of `voiceInstructions` and the chat fallback). `stripLeadingNameIntro` drops a leading "Hey, it's ${name}" from the prompt recap so earlier replies don't teach the opener. Stored History is not rewritten. No extra query.
 
 ## Parent desk / memories (#7 / #56)
 

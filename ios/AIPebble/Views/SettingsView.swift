@@ -111,7 +111,7 @@ struct SettingsView: View {
         } header: {
             Text("Child & friend")
         } footer: {
-            Text("The friend's name is what the pebble answers to. Blank is Ara.")
+            Text("The pebble says this name only when your child asks who it is. It should not introduce itself. Blank is Ara.")
         }
     }
 
