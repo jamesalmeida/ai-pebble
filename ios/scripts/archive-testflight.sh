@@ -51,20 +51,46 @@ read_env_from_file() {
   printf '%s' "$val"
 }
 
-read_env() {
-  local name="$1" val="${!name:-}"
-  [[ -z "$val" ]] && val="$(read_env_from_file "$name" .env.local)"
-  if [[ -z "$val" ]]; then
-    case "$name" in
-      "$ENV_KEY") val="$(read_env_from_file KONTEKS_ASC_KEY_ID .env.local)" ;;
-      "$ENV_ISSUER") val="$(read_env_from_file KONTEKS_ASC_ISSUER_ID .env.local)" ;;
-    esac
+# Gitignored env files, cwd is ios/. A worktree does not have ios/.env.local,
+# and ../../konteks-ios is not a sibling of the main checkout from there.
+env_files() {
+  printf '%s\n' ".env.local"
+  local common="" root=""
+  common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  if [[ -n "$common" ]]; then
+    if [[ "$common" != /* ]]; then
+      common="$(cd "$(git rev-parse --show-toplevel)" && cd "$common" && pwd)"
+    fi
+    root="$(cd "$common/.." && pwd)"
+    # Main checkout's ios/.env.local (same file when this is not a worktree).
+    printf '%s\n' "$root/ios/.env.local"
+    # Konteks key, sibling of the main checkout (~/dev/konteks-ios).
+    printf '%s\n' "$root/../konteks-ios/.env.local"
   fi
-  if [[ -z "$val" && -f ../../konteks-ios/.env.local ]]; then
-    case "$name" in
-      "$ENV_KEY") val="$(read_env_from_file KONTEKS_ASC_KEY_ID ../../konteks-ios/.env.local)" ;;
-      "$ENV_ISSUER") val="$(read_env_from_file KONTEKS_ASC_ISSUER_ID ../../konteks-ios/.env.local)" ;;
-    esac
+  printf '%s\n' "../../konteks-ios/.env.local"
+}
+
+read_env() {
+  # Two locals: `local name=… val=${!name}` expands val before name is set.
+  local name="$1"
+  local val="${!name:-}"
+  local file="" seen=""
+  if [[ -z "$val" ]]; then
+    while IFS= read -r file; do
+      [[ -n "$file" && -f "$file" ]] || continue
+      case " $seen " in
+        *" $file "*) continue ;;
+      esac
+      seen="$seen $file"
+      val="$(read_env_from_file "$name" "$file")"
+      if [[ -z "$val" ]]; then
+        case "$name" in
+          "$ENV_KEY") val="$(read_env_from_file KONTEKS_ASC_KEY_ID "$file")" ;;
+          "$ENV_ISSUER") val="$(read_env_from_file KONTEKS_ASC_ISSUER_ID "$file")" ;;
+        esac
+      fi
+      [[ -n "$val" ]] && break
+    done < <(env_files)
   fi
   printf '%s' "$val"
 }

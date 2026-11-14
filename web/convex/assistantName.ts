@@ -113,11 +113,54 @@ export function validateSpokenAssistantName(raw: string): NameCheck {
   return { ok: true, name };
 }
 
+/**
+ * The name is for "who are you?" only. "You are ${name}. Answer to that name."
+ * made grok-voice open every turn with "Hey, it's ${name}".
+ */
 export function assistantNameInstruction(
   assistantName: string | undefined | null,
 ): string {
   const name = displayAssistantName(assistantName);
-  return `You are ${name}, a kind voice friend on a small handheld toy a child talks into. Answer to that name. Never say you are Grok unless that is your saved name. This settings name is the only source of truth — do not use a different name that only appears in earlier conversation.`;
+  return `Your name is ${name}. Say it only when the child asks who you are or what your name is. Never say you are Grok unless that is your saved name. This settings name is the only source of truth — do not use a different name that only appears in earlier conversation. Do not greet. Do not introduce yourself. Do not start a reply with your name. Answer directly.`;
+}
+
+/** Restated at the end of voice instructions. Voice models ignore the same rule when it only sits in the middle. */
+export function assistantNameCritical(
+  assistantName: string | undefined | null,
+): string {
+  const name = displayAssistantName(assistantName);
+  return `Your name is ${name}. Say it only when the child asks who you are or what your name is. Do not greet. Do not introduce yourself. Do not start a reply with your name. Answer directly.`;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Drop a leading "Hey, it's Brownie" so the last few replies don't teach
+ * the next turn to introduce itself. History in Convex is unchanged.
+ * A story that merely starts with the name ("Brownie went to the woods") stays.
+ */
+export function stripLeadingNameIntro(
+  assistantName: string | undefined | null,
+  text: string,
+): string {
+  const name = escapeRegExp(displayAssistantName(assistantName));
+  const greet = String.raw`(?:(?:hey|hi|hello|hiya|howdy)\b[,.!?]?\s+)`;
+  const copula = String.raw`(?:it'?s|it is|i(?:'m| am)|this is|my name is)\s+`;
+  const tail = String.raw`(?:\s+here\b)?[,.!?:;…\-–—]*\s*`;
+  const withCopula = new RegExp(`^${greet}?(?:${copula})${name}\\b${tail}`, "i");
+  const nameThenPunct = new RegExp(
+    `^${greet}?${name}\\b(?:\\s+here\\b)?[,.!?:;…\\-–—]+\\s*`,
+    "i",
+  );
+  let s = text.trim();
+  for (let i = 0; i < 3; i++) {
+    const next = s.replace(withCopula, "").replace(nameThenPunct, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s;
 }
 
 export function assistantNameToolInstructions(): string {

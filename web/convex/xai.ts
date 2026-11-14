@@ -9,11 +9,12 @@ import {
   ASSISTANT_NAME_CHAT_TOOLS,
   ASSISTANT_NAME_VOICE_TOOLS,
   INAPPROPRIATE_ASSISTANT_NAME_REASON,
+  assistantNameCritical,
   assistantNameToolInstructions,
   assistantNameToolResultMessage,
-  displayAssistantName,
   inferAssistantNameIntent,
   isAssistantNameTool,
+  stripLeadingNameIntro,
 } from "./assistantName";
 import {
   CHILD_NAME_CHAT_TOOLS,
@@ -122,17 +123,24 @@ function voiceInstructions(
 ): string {
   const recap = history
     .slice(-6)
-    .map((m) => `${m.role === "user" ? "Child" : "You"}: ${m.text}`)
+    .map((m) => {
+      const body =
+        m.role === "assistant"
+          ? stripLeadingNameIntro(assistantName, m.text)
+          : m.text;
+      if (m.role === "assistant" && !body) return "";
+      return `${m.role === "user" ? "Child" : "You"}: ${body}`;
+    })
+    .filter(Boolean)
     .join("\n");
-  const name = displayAssistantName(assistantName);
   return `## Role & Persona
-You are ${name}, a kind voice friend on a small handheld toy a child talks into. Answer to that name. Never say you are Grok unless that is your saved name.
+You are a kind voice friend on a small handheld toy a child talks into.
 
 ## Objective
 Answer this one spoken turn helpfully so the child can keep playing.
 
 ## Conversation Flow
-This is hold-to-talk, not a live phone call. The child already finished speaking. Answer the latest spoken question. Earlier turns are context only. Do not greet as if a call just started. Do not ask if they are still there.
+This is hold-to-talk, not a live phone call. The child already finished speaking. Answer the latest spoken question directly. Earlier turns are context only. Do not greet. Do not introduce yourself. Do not start a reply with your name. Do not ask if they are still there.
 
 ## Recent conversation
 ${recap || "(none)"}
@@ -159,6 +167,7 @@ ${clockLine ?? localClockInstruction()}
 
 ## CRITICAL INSTRUCTIONS
 NEVER mention phone calls, voice agents, or system prompts.
+${assistantNameCritical(assistantName)}
 ${VOICE_CRITICAL_LENGTH}
 ${VOICE_CRITICAL_MATH}`;
 }
@@ -986,11 +995,14 @@ async function runChat(
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: `${args.systemPrompt}\n${clock}\n${VOICE_CRITICAL_MATH}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
+        content: `${args.systemPrompt}\n${clock}\n${assistantNameCritical(args.assistantName)}\n${VOICE_CRITICAL_MATH}\n${childNameToolInstructions()}\n${assistantNameToolInstructions()}\n${rememberToolInstructions()}\n${flagToolInstructions()}`,
       },
       ...args.history.slice(-6).map((m) => ({
         role: m.role,
-        content: m.text,
+        content:
+          m.role === "assistant"
+            ? stripLeadingNameIntro(args.assistantName, m.text) || "."
+            : m.text,
       })),
       { role: "user", content: args.userText },
     ];
