@@ -56,14 +56,20 @@ struct ActivityView<PebbleMenu: ToolbarContent>: View {
     var body: some View {
         @Bindable var store = store
         GeometryReader { geometry in
-            if folded || geometry.size.width >= sidebarMinScreenWidth {
+            let split = splitsAtFold(geometry)
+            if split || geometry.size.width >= sidebarMinScreenWidth {
                 HStack(spacing: 0) {
-                    NavigationStack { list(selectsInPlace: true, showsActions: false) }
-                        .frame(width: sidebarWidth(geometry))
-                        // The floating tab bar's inset is for the right edge of the
-                        // screen; without this the sidebar list kept it too and only
-                        // filled part of the column (James, iPhone Duo).
-                        .ignoresSafeArea(.container, edges: .trailing)
+                    NavigationStack {
+                        list(selectsInPlace: true, showsActions: false)
+                            // The navigation stack hands the list the whole screen's
+                            // trailing inset (the floating tab bar on the far right,
+                            // 84 pt on the Duo), so the list stopped well short of
+                            // the divider (James, iPhone Duo). It must be ignored on
+                            // the list itself: on the stack it has no effect.
+                            .ignoresSafeArea(.container, edges: .trailing)
+                            .contentMargins(.trailing, 16, for: .scrollContent)
+                    }
+                    .frame(width: sidebarWidth(geometry, split: split))
                     Divider().ignoresSafeArea()
                     NavigationStack {
                         openConversation
@@ -112,11 +118,20 @@ struct ActivityView<PebbleMenu: ToolbarContent>: View {
             .toolbar { pebbleMenu() }
     }
 
-    /// Partly folded: the list fills the half left of the fold (the middle of
-    /// the screen, safe areas included). Flat: about a third, 280–380 pt.
-    private func sidebarWidth(_ geometry: GeometryProxy) -> CGFloat {
+    /// Split at the fold only in book posture: hinge partly open and running
+    /// top to bottom (wider than tall), on the big inner screen.
+    private func splitsAtFold(_ geometry: GeometryProxy) -> Bool {
         let insets = geometry.safeAreaInsets
-        if folded {
+        let width = geometry.size.width + insets.leading + insets.trailing
+        let height = geometry.size.height + insets.top + insets.bottom
+        return folded && width > height && width >= 500
+    }
+
+    /// Book posture: the list fills the half left of the fold (the middle of
+    /// the screen, safe areas included). Otherwise about a third, 280–380 pt.
+    private func sidebarWidth(_ geometry: GeometryProxy, split: Bool) -> CGFloat {
+        let insets = geometry.safeAreaInsets
+        if split {
             let screen = geometry.size.width + insets.leading + insets.trailing
             return max(0, screen / 2 - insets.leading)
         }
@@ -151,7 +166,7 @@ private struct HingeObserver: UIViewRepresentable {
         if #available(iOS 27.1, *) {
             let binding = $folded
             view.addInteraction(UIHingeInteraction { _, update in
-                let partly = update.hinge?.status == .partiallyOpen
+                let partly = update.hinge.map(Self.isPartlyOpen) ?? false
                 if binding.wrappedValue != partly { binding.wrappedValue = partly }
             })
         }
@@ -159,4 +174,15 @@ private struct HingeObserver: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIView, context: Context) {}
+
+    /// The status, or an angle well away from both closed and flat (20°–160°),
+    /// in case a book-posture fold reports its angle without the status. The
+    /// range is the same whichever end the angle counts from. The simulator
+    /// reports closed at 0 and cannot fold, so this is untested on hardware.
+    @available(iOS 27.1, *)
+    private static func isPartlyOpen(_ hinge: UIHinge) -> Bool {
+        if hinge.status == .partiallyOpen { return true }
+        let degrees = hinge.angle * 180 / .pi
+        return hinge.status != .unknown && degrees > 20 && degrees < 160
+    }
 }

@@ -3,6 +3,7 @@
 ## 1.0 (2026.11.14.1)
 
 - Settings explains that the friend's name is only for when your child asks who it is. The pebble should answer the question instead of introducing itself.
+- iPhone Duo: the conversation list fills the whole left column, and folding into book mode splits the screen at the fold.
 
 ## 1.0 (2026.11.12.2)
 
