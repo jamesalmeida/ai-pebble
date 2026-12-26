@@ -8,6 +8,9 @@ Newest first. Firmware detail, install paths and device verification status live
 
 ### Added
 
+- Firmware 61: while you hold BOOT to ask, the pebble opens its secure connection in the background so the handshake is done before you let go, cutting about 0.7–0.85 s from the start of a reply (#104). Serial `VER` reports preconnect state.
+- Firmware 61: an experimental **Admin → Idle TLS preconnect** toggle keeps a warm secure connection while the pebble is awake and idle (off by default; web desk and app 2026.12.25.1, syncs over Bluetooth when linked or with the next reply, turns off in sleep) (#148).
+- Firmware 61: USB diagnostics — idle-only `SCREENSHOT` dumps the screen for `scripts/screenshot-pebble.py` to save as PNG (#149), and `PLAYTEST` / `PLAYTEST burst` run the reply player and Talking ribbon offline with synthetic audio (#150).
 - AI Pebble iOS app: a **Talk** tab that talks to a pebble from the phone as that pebble — same conversation for the day, memories, names, voice, pause and quiet hours — with the ribbon orb following the mic and the speaker. Those turns show "In the app" in History (2026.11.12.1).
 - Settings → **Orb theme**: eight example ribbon themes with colour order, motion sliders and saved themes. Picking or editing one also puts it on the selected pebble, over Bluetooth if it is awake or with its next reply (app 2026.11.12.2, firmware 59).
 - The app's History follows new messages in an open conversation, and screens 600 pt or wider show the conversation list in a side bar (2026.11.5.2).
@@ -18,6 +21,8 @@ Newest first. Firmware detail, install paths and device verification status live
 
 ### Changed
 
+- Firmware 61: all secure connections (voice, latency reports and firmware updates) verify the server certificate against ESP-IDF's Mozilla CA bundle instead of skipping the check (#129).
+- Firmware 61: Wi-Fi fallback gives a router that associates to the pebble a 15 s DHCP grace window before moving on (#151).
 - Firmware 60: the ribbon keeps moving while a reply plays and the whole reply shows when it finishes; a 16 s playback buffer (was 2 s), microphone gain 33 dB (was 37.5 dB, which clipped loud speech), 160 MHz on still screens, and diagnostics for speaker underruns, clipping and the memory TLS needs. Serial `TALKRIB 0` brings back the firmware 59 live text; `MICGAIN <dB>` tries another gain.
 - Firmware 59: the ribbon orb on idle, listening and thinking, the reply text centred while it speaks, and the Prism power-on; themes reach the puck over Bluetooth or with its next reply.
 - Firmware 58: Device → Bluetooth shows a pairing code only once a phone asks, and brightness, volume, network order and deleting a network reach the puck from the phone while its screen is on. The last reply survives a restart.
@@ -35,6 +40,7 @@ Newest first. Firmware detail, install paths and device verification status live
 
 ### Fixed
 
+- Pebble reply text now maps Latin ligatures (Æ/æ, Œ/œ, ß, Ð/ð, Ø/ø, Ł/ł, Þ/þ) to plain ASCII so those letters render instead of a missing glyph.
 - Firmware 60: pressing BOOT while a reply plays stops the voice and keeps the answer — the full text shows and Replay plays all of it; before audio starts it still cancels. Buttons answer straight away after a reply.
 - Firmware 58: a brightness change from another task no longer panics the display driver, and a linked phone is no longer asked to pair on every reconnect.
 - App: saving a setting no longer reports a false "Couldn't save"; a save that fails on the network retries once.
