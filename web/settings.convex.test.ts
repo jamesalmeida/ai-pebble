@@ -182,15 +182,25 @@ test("parent Save persists admin responseTimer; omit keeps existing", async () =
   await asOwner.mutation(api.settings.update, {
     ...baseUpdate(deviceId),
     responseTimer: true,
+    idlePreconnect: true,
   });
   const on = await asOwner.query(api.settings.getForDevice, { deviceId });
   expect(on?.responseTimer).toBe(true);
+  expect(on?.idlePreconnect).toBe(true);
 
   await asOwner.mutation(api.settings.update, {
     ...baseUpdate(deviceId),
   });
   const kept = await asOwner.query(api.settings.getForDevice, { deviceId });
   expect(kept?.responseTimer).toBe(true);
+  expect(kept?.idlePreconnect).toBe(true);
+
+  await asOwner.mutation(api.settings.update, {
+    ...baseUpdate(deviceId),
+    idlePreconnect: false,
+  });
+  const off = await asOwner.query(api.settings.getForDevice, { deviceId });
+  expect(off?.idlePreconnect).toBe(false);
 });
 
 test("quiet hours enable without a time zone is rejected", async () => {

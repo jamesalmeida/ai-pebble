@@ -115,6 +115,11 @@ enum PebbleWifiProtocol {
         return Data([UInt8(ssid.utf8.count)] + Array(ssid.utf8))
     }
 
+    /// Firmware 61 (#148): `[0|1]` experimental always-on idle TLS preconnect.
+    static func idlePreconnect(_ enabled: Bool) -> Data {
+        Data([enabled ? 1 : 0])
+    }
+
     /// `[version][command][result][next nonce]`
     static func result(_ data: Data) -> PebbleCommandResult? {
         let bytes = [UInt8](data)
@@ -126,7 +131,7 @@ enum PebbleWifiProtocol {
 }
 
 enum PebbleCommand: UInt8 {
-    case hello = 0, levels, order, forget, theme
+    case hello = 0, levels, order, forget, theme, idlePreconnect
 }
 
 struct PebbleCommandResult: Equatable {

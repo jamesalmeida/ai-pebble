@@ -162,6 +162,8 @@ export type StreamMetaLevels = {
   rtt?: boolean | number | null;
   /** Locked META `"tid"` only — never `turn` / `requestId`. Omit when `rtt` is off. */
   tid?: string | null;
+  /** #148 experimental admin toggle: idle TLS preconnect on the puck (`1` or `0`). Omitted when undefined. */
+  ipc?: boolean | number | null;
 };
 
 /** Same ranges as `deviceLevels.ts` / firmware NVS. Kept local so node tests stay import-free. */
@@ -186,6 +188,7 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
     rib?: string;
     rtt?: number;
     tid?: string;
+    ipc?: number;
   } = {
     ...STREAM_META,
     brt: clampMetaLevel(levels?.brt, 10, 100, 70),
@@ -197,6 +200,11 @@ export function streamMetaPayload(levels?: StreamMetaLevels) {
     payload.rtt = 1;
     const tid = parseMetaTid(levels.tid);
     if (tid) payload.tid = tid;
+  }
+  if (levels?.ipc === true || levels?.ipc === 1) {
+    payload.ipc = 1;
+  } else if (levels?.ipc === false || levels?.ipc === 0) {
+    payload.ipc = 0;
   }
   return payload;
 }
@@ -248,6 +256,9 @@ const PUCK_PUNCT: Record<string, string> = {
   "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-",
   "\u2026": "...", "\u00A0": " ", "\u2009": " ", "\u202F": " ",
   "\u00D7": "x", "\u00F7": "/", "\u2022": "*", "\u00B0": " deg",
+  "\u00C6": "AE", "\u00E6": "ae", "\u0152": "OE", "\u0153": "oe",
+  "\u00DF": "ss", "\u00D0": "D", "\u00F0": "d", "\u00D8": "O", "\u00F8": "o",
+  "\u0141": "L", "\u0142": "l", "\u00DE": "Th", "\u00FE": "th",
 };
 
 /**

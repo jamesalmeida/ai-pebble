@@ -2,6 +2,10 @@
 
 #include <WiFiClientSecure.h>
 #include <atomic>
+#ifdef ESP_PLATFORM
+#include <cerrno>
+#include <sys/socket.h>
+#endif
 
 // Arduino 3.3.11: TCP setup, DNS, and TLS are normally one blocking connect.
 // Keep the library's socket/TLS setup, but drive the nonblocking handshake
@@ -37,6 +41,24 @@ public:
     sslclient->last_error = result ? result : -1;
     stop();
     return false;
+  }
+
+  // Non-blocking health check for a preconnected TLS socket before any HTTP
+  // request has been written. Incoming bytes (e.g. TLS CloseNotify alert) or
+  // EOF (recv == 0) mean the idle peer closed or sent unexpected data, so we
+  // conservatively discard it and open a fresh connection.
+  bool isWarmHealthy() {
+    if (!_connected || _stillinPlainStart) return false;
+#ifdef ESP_PLATFORM
+    const int s = fd();
+    if (s < 0) return false;
+    uint8_t peek = 0;
+    const int r = recv(s, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    return false;
+#else
+    return WiFiClientSecure::warmSocketHealthy();
+#endif
   }
 
   void setIoTimeout(uint32_t ms) {

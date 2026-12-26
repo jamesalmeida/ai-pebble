@@ -27,5 +27,19 @@ int main() {
   assert(f.start(16,0)==0);
   for(int i=1;i<16;++i) assert(f.tick(false,false,16,i*5000)==i);
   assert(f.tick(false,false,16,80000)==-2);
-  std::cout << "Wi-Fi fallback: all candidates, early failure, bounded passes, no roaming, loss, sleep, wrap passed\n";
+  // #151: association near the 5 s join deadline gets a 15 s DHCP grace window.
+  assert(f.start(2,0)==0);
+  assert(f.tick(false,false,2,4500,true)==-1);
+  assert(f.tick(false,false,2,6000,true)==-1);
+  assert(f.tick(false,false,2,19499,true)==-1);
+  assert(f.tick(false,false,2,19500,true)==1); // grace expired without IP → next candidate
+  // Succeeding with IP during DHCP grace stops the pass.
+  assert(f.start(2,0)==0);
+  assert(f.tick(false,false,2,4800,true)==-1);
+  assert(f.tick(true,false,2,9000,true)==-1 && !f.active());
+  // Losing association after 5 s falls back immediately.
+  assert(f.start(2,0)==0);
+  assert(f.tick(false,false,2,4500,true)==-1);
+  assert(f.tick(false,false,2,6000,false)==1);
+  std::cout << "Wi-Fi fallback: all candidates, early failure, DHCP grace, bounded passes, no roaming, loss, sleep, wrap passed\n";
 }

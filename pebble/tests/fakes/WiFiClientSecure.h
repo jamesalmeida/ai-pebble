@@ -18,6 +18,7 @@ inline uint32_t fakeNow = 0;
 inline int fakeSteps = 0, fakeResult = MBEDTLS_ERR_SSL_WANT_READ;
 inline uint32_t fakeVerifyFlags = 0;
 inline bool fakeConnectOk = true;
+inline bool fakeWarmHealthy = true;
 inline std::atomic<bool> *fakeCancelOnConnect = nullptr;
 inline std::atomic<bool> *fakeCancelOnStep = nullptr;
 inline std::function<int(const uint8_t *, size_t)> fakeWrite;
@@ -53,6 +54,7 @@ public:
   void setTimeout(uint32_t ms) { streamTimeout = ms; }
   void setConnectionTimeout(uint32_t ms) { connectionTimeout = ms; }
   bool plaintext() const { return _stillinPlainStart; }
+  bool warmSocketHealthy() const { return fakeWarmHealthy; }
   uint32_t socketTimeout() const { return context.socket_timeout; }
   int error() const { return context.last_error; }
 };

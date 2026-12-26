@@ -10,7 +10,7 @@ state = re.search(r'^enum class PhoneRadio.*?^static std::atomic<bool> gPhoneRet
 assert state
 names = ['phoneRadioTask', 'phoneRadioRequest', 'phoneRadioHold', 'phoneRadioQuiesce', 'phoneRadioOffNow',
          'phoneRadioReady', 'restartWifiPassAfterEdit', 'phoneSetLevels', 'phoneSetOrder', 'phoneForgetWifi',
-         'phoneSetTheme',
+         'phoneSetTheme', 'phoneSetIdlePreconnect',
          'pollPhoneCommands', 'phoneRadioWanted', 'pollPhoneRadio']
 functions = []
 for name in names:
@@ -65,6 +65,12 @@ void runTask() { if (taskPending) { taskPending = false; taskBody(nullptr); } }
 // fw 59: the real setRibbonTheme persists and hands over to the orb task; here
 // it only checks the bytes the same way and counts what would be applied.
 int themesApplied = 0;
+int idlePreApplied = 0;
+bool idlePreValue = false;
+static void setIdlePreconnect(bool on, const char *) {
+  idlePreValue = on;
+  ++idlePreApplied;
+}
 static bool setRibbonTheme(const uint8_t *b, size_t n, const char *) {
   pebble_ribbon::Theme t;
   if (!pebble_ribbon::decode(b, n, t)) return false;

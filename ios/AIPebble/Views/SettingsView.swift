@@ -196,6 +196,13 @@ struct SettingsView: View {
     private func adminSection(_ pebble: Pebble, _ s: PebbleSettings) -> some View {
         Section {
             Toggle("Response timer (debug)", isOn: binding(s.responseTimer == true) { $0.responseTimer = $1 })
+            Toggle("Idle TLS preconnect (experimental)", isOn: Binding(
+                get: { s.idlePreconnect == true },
+                set: { on in
+                    save { $0.idlePreconnect = on }
+                    session.link.send(idlePreconnect: on)
+                }
+            ))
             NavigationLink("Latency log") { LatencyView(pebble: pebble) }
             NavigationLink("System prompt") {
                 SystemPromptView(value: s.systemPrompt) { v in save { $0.systemPrompt = v } }
@@ -203,7 +210,7 @@ struct SettingsView: View {
         } header: {
             Text("Admin")
         } footer: {
-            Text("The response timer shows release-to-first-audio on the pebble and logs it here. Not a parent feature.")
+            Text("The response timer shows release-to-first-audio on the pebble and logs it here. Idle TLS preconnect (firmware 61+) keeps a warm connection while awake and idle so you can test latency vs battery; it turns off in sleep.")
         }
     }
 

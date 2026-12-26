@@ -61,4 +61,7 @@ check(PebbleWifiProtocol.theme(colors: ["#ffffff"], values: [1, 2, 3, 4, 5, 6, 7
 check(PebbleWifiProtocol.theme(colors: ["#ffffff", "#000000"], values: [101, 0, 0, 0, 0, 0, 0]) == nil, "over 100")
 check(PebbleWifiProtocol.theme(colors: ["#ffffff", "red"], values: [0, 0, 0, 0, 0, 0, 0]) == nil, "bad colour")
 check(PebbleCommand.theme.rawValue == 4, "theme command")
+check(PebbleCommand.idlePreconnect.rawValue == 5, "idlePreconnect command")
+check(PebbleWifiProtocol.idlePreconnect(true) == Data([1]), "idlePreconnect on")
+check(PebbleWifiProtocol.idlePreconnect(false) == Data([0]), "idlePreconnect off")
 print("Wi-Fi protocol: golden bytes and bounds passed")

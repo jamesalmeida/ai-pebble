@@ -27,6 +27,7 @@ const settingsDoc = v.object({
   brightness: v.optional(v.number()),
   volume: v.optional(v.number()),
   responseTimer: v.optional(v.boolean()),
+  idlePreconnect: v.optional(v.boolean()),
   ribbonTheme: v.optional(v.string()),
 });
 
@@ -63,6 +64,7 @@ export const update = mutation({
     brightness: v.optional(v.number()),
     volume: v.optional(v.number()),
     responseTimer: v.optional(v.boolean()),
+    idlePreconnect: v.optional(v.boolean()),
   },
   returns: v.object({
     childName: v.string(),
@@ -136,6 +138,8 @@ export const update = mutation({
       volume,
       // #89 locked: boolean, default false. META uses `rtt` only — never this name.
       responseTimer: args.responseTimer ?? existing.responseTimer ?? false,
+      // #148 experimental admin toggle, default false. META uses `ipc: 1|0`.
+      idlePreconnect: args.idlePreconnect ?? existing.idlePreconnect ?? false,
     });
     return {
       childName,

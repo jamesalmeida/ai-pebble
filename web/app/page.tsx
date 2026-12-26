@@ -67,6 +67,7 @@ type SettingsDraft = {
   brightness: number;
   volume: number;
   responseTimer: boolean;
+  idlePreconnect: boolean;
 };
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -674,6 +675,7 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       brightness: clampBrightness(settings.brightness),
       volume: clampVolume(settings.volume),
       responseTimer: settings.responseTimer === true,
+      idlePreconnect: settings.idlePreconnect === true,
     };
   }, [draft, settings]);
 
@@ -695,7 +697,8 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
       draft.quietHoursTimeZone !== (settings.quietHoursTimeZone ?? "") ||
       draft.brightness !== clampBrightness(settings.brightness) ||
       draft.volume !== clampVolume(settings.volume) ||
-      draft.responseTimer !== (settings.responseTimer === true)
+      draft.responseTimer !== (settings.responseTimer === true) ||
+      draft.idlePreconnect !== (settings.idlePreconnect === true)
     );
   }, [draft, settings]);
 
@@ -966,6 +969,26 @@ function DevicePanel({ deviceId }: { deviceId: Id<"devices"> }) {
               (Convex request start → first AUDIO on the wire) on one card.
               Off omits <span className="font-mono text-zinc-400">rtt</span>{" "}
               and never logs. Not a parent feature.
+            </span>
+          </span>
+        </label>
+        <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.idlePreconnect}
+            onChange={(e) =>
+              edit({ ...form, idlePreconnect: e.target.checked })
+            }
+          />
+          <span>
+            Admin: always-on idle TLS preconnect (experimental)
+            <span className="mt-0.5 block text-xs text-zinc-500">
+              Off by default. When on (fw 61+), the puck keeps a warm TLS
+              connection to Convex while awake and idle (refreshing every 10 s),
+              in addition to preconnecting when you hold BOOT. Uses more awake
+              battery; turns off in sleep. Syncs on the next talk via META{" "}
+              <span className="font-mono text-zinc-400">ipc</span>.
             </span>
           </span>
         </label>

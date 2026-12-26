@@ -67,8 +67,17 @@ int main() {
   message[0] = 1;
   message[1] = 4;  // fw 59 Theme
   assert(parseCommand(message.data(), message.size(), view) && view.command == Command::Theme);
-  message[1] = 5;
+  message[1] = 5;  // fw 61 IdlePreconnect
+  assert(parseCommand(message.data(), message.size(), view) && view.command == Command::IdlePreconnect);
+  message[1] = 6;
   assert(!parseCommand(message.data(), message.size(), view));
+  bool idlePre = false;
+  const uint8_t preOn[] = {1}, preOff[] = {0}, preBad[] = {2};
+  assert(parseIdlePreconnect(preOn, 1, idlePre) && idlePre);
+  assert(parseIdlePreconnect(preOff, 1, idlePre) && !idlePre);
+  assert(!parseIdlePreconnect(preBad, 1, idlePre));
+  assert(!parseIdlePreconnect(preOn, 0, idlePre));
+  assert(!parseIdlePreconnect(nullptr, 1, idlePre));
   message[1] = 0;
   assert(!parseCommand(message.data(), kMacBytes + 1, view));
   assert(!parseCommand(nullptr, 40, view));

@@ -52,6 +52,11 @@ int main() {
   reset(); fakeResult = 0;
   assert(tls.connectCancelable("example.invalid", 443, cancel));
   assert(!tls.plaintext()); // only successful TLS permits caller to send HTTP
+  fakeWarmHealthy = true;
+  assert(tls.isWarmHealthy());
+  fakeWarmHealthy = false;
+  assert(!tls.isWarmHealthy());
+  fakeWarmHealthy = true;
   tls.setIoTimeout(400);
   assert(tls.streamTimeout == 400 && tls.connectionTimeout == 400);
   assert(tls.socketTimeout() == 400); // hidden TLS write timeout also updated

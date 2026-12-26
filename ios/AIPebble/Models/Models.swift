@@ -65,6 +65,7 @@ struct PebbleSettings: Decodable, Equatable {
     var brightness: Double?
     var volume: Double?
     var responseTimer: Bool?
+    var idlePreconnect: Bool?
 
     /// Arguments for `settings:update`. Optional fields are omitted when nil
     /// (Convex `v.optional` rejects null) and numbers are sent as Double
@@ -80,6 +81,7 @@ struct PebbleSettings: Decodable, Equatable {
             "autoPauseOnFlag": autoPauseOnFlag ?? false,
             "quietHoursEnabled": quietHoursEnabled ?? false,
             "responseTimer": responseTimer ?? false,
+            "idlePreconnect": idlePreconnect ?? false,
         ]
         if let voiceProvider { args["voiceProvider"] = voiceProvider }
         if let voiceModel { args["voiceModel"] = voiceModel }

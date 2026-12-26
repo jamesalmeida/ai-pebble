@@ -14,17 +14,21 @@
 #include "session_view.h"
 namespace ui = pebble_ui;
 #include "utter_tls.h"
+#include "tls_preconnect.h"
 #include "wifi_fallback.h"
 #include "wifi_priority.h"
 #include "ble_wifi_setup.h"
 #include "mbedtls/base64.h"
 #include <base64.h>
 #include <math.h>
+#include <sys/time.h>
+#include <time.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <esp_app_desc.h>
 #include <esp_ota_ops.h>
 #include <esp_sleep.h>
 #include <esp_wifi.h>
@@ -639,7 +643,7 @@ static void advanceWifiJoin() {
   const bool failed = st == WL_CONNECT_FAILED || st == WL_NO_SSID_AVAIL ||
                       st == WL_CONNECTION_LOST;
   const bool wasJoining = gWifiFallback.active();
-  const int next = gWifiFallback.tick(ready, failed, gWifiN, millis());
+  const int next = gWifiFallback.tick(ready, failed, gWifiN, millis(), st == WL_CONNECTED);
   if (wasJoining && (next >= 0 || next == -2)) {
     Serial.printf("wifi attempt saved %d status %d reason %u\n", gWifiTrying + 1,
       int(st), gWifiDisconnectReason.load(std::memory_order_relaxed));
@@ -881,6 +885,15 @@ static void drawFwPane();
 static void drawWifiAddPane();
 static void startWifiAdd();
 static void stopWifiAdd(bool rejoin);
+static void dropTlsPreconnect();
+static void setIdlePreconnect(bool on, const char *src);
+static void pollTlsPreconnect();
+static void maybeStartHoldPreconnect();
+static void printPreconnectStatus();
+static void dumpScreenshotSerial();
+static void runLocalPlaytest(bool burst);
+static bool gIdlePreconnect = false;
+static std::atomic<bool> gPreBusy{false};
 static void phoneRadioHold();
 static bool phoneConnected();
 static void phoneRadioQuiesce();
@@ -1861,6 +1874,7 @@ static void runAsleepWait() {
 static void enterSleep() {
   if (gAsleep) return;
   finishLatencyReport();  // never drop Wi-Fi under its TLS
+  dropTlsPreconnect();    // #104 / #148: never keep TLS across WIFI_OFF sleep
   stopWifiAdd(false);
   phoneRadioOffNow();
   gStopPlay = true;
@@ -1971,7 +1985,7 @@ static bool canIdleSleep() {
 
 static void pollCpuIdle() {
   const bool busy = gTurnLive || gAudioPlaying || gReplaying || gOtaBusy || gWifiAddOpen || gLatencyBusy ||
-                    gOrbTask != nullptr ||
+                    gPreBusy.load() || gOrbTask != nullptr ||
                     digitalRead(BOOT_PIN) == LOW || millis() - gIdleAt < kCpuBusyHoldMs;
   setCpuMhz(busy ? kCpuFullMhz : kCpuIdleMhz);
 }
@@ -3257,6 +3271,7 @@ static void drawWifiAddPane() {
 static void startWifiAdd() {
   if (gWifiAddOpen || gAsleep || gOtaBusy || gBatCrit) return;
   finishLatencyReport();
+  dropTlsPreconnect();
   gSetPane = SetPane::WifiAdd;
   gWifiAddUi = WifiAddUi::Waiting;
   gWifiAddLink = pebble_ble::Link::Advertising;
@@ -3483,6 +3498,13 @@ static pebble_ble::Result phoneSetTheme(const pebble_ble::Incoming &in) {
   return setRibbonTheme(in.body, in.bodySize, "ble") ? pebble_ble::Result::Ok : pebble_ble::Result::Bad;
 }
 
+static pebble_ble::Result phoneSetIdlePreconnect(const pebble_ble::Incoming &in) {
+  bool on = false;
+  if (!pebble_ble::parseIdlePreconnect(in.body, in.bodySize, on)) return pebble_ble::Result::Bad;
+  setIdlePreconnect(on, "ble");
+  return pebble_ble::Result::Ok;
+}
+
 static void pollPhoneCommands(uint32_t now) {
   if (!gWifiAddOpen && pebble_ble::takeAuthFailed()) {
     pebble_ble::setCode(esp_random() % 1000000u);  // Nobody can see this code anyway.
@@ -3507,6 +3529,7 @@ static void pollPhoneCommands(uint32_t now) {
       case pebble_ble::Command::Order: result = phoneSetOrder(incoming); break;
       case pebble_ble::Command::Forget: result = phoneForgetWifi(incoming); break;
       case pebble_ble::Command::Theme: result = phoneSetTheme(incoming); break;
+      case pebble_ble::Command::IdlePreconnect: result = phoneSetIdlePreconnect(incoming); break;
     }
     noteIdleActivity();
   }
@@ -3534,7 +3557,36 @@ static void pollPhoneRadio() {
   if (want && gPhoneRadio.load() == PhoneRadio::On) pollPhoneCommands(now);
 }
 
+// #129: verify every HTTPS endpoint against ESP-IDF's embedded Mozilla root CA
+// bundle, and seed wall clock from the firmware build timestamp at boot so
+// certificate validity has a sane lower bound immediately without SNTP wait.
+extern const uint8_t x509_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t x509_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
+
+static void configureTlsVerify(WiFiClientSecure &c) {
+  c.setCACertBundle(x509_crt_bundle_start,
+                    static_cast<size_t>(x509_crt_bundle_end - x509_crt_bundle_start));
+}
+
+static void seedClockFromBuild() {
+  setenv("TZ", "UTC0", 1);
+  tzset();
+  const esp_app_desc_t *desc = esp_app_get_description();
+  if (!desc) return;
+  char ts[48];
+  snprintf(ts, sizeof(ts), "%s %s", desc->date, desc->time);
+  struct tm built = {};
+  if (strptime(ts, "%b %d %Y %H:%M:%S", &built)) {
+    const time_t lower = mktime(&built);
+    if (lower > 0 && time(nullptr) < lower) {
+      timeval now = {lower, 0};
+      settimeofday(&now, nullptr);
+    }
+  }
+}
+
 void loadConfig() {
+  seedClockFromBuild();
   prefs.begin("pebble", false);
   gRotPref = prefs.isKey("rot") ? prefs.getUChar("rot", 1) : 1;
   if (gRotPref > kRotAuto) gRotPref = 1;
@@ -3551,6 +3603,7 @@ void loadConfig() {
   gVol = clampVol(prefs.isKey("vol") ? prefs.getUChar("vol", kVolDefault)
                                     : kVolDefault);
   gTalkRibbonPref = prefs.isKey("talkRib") ? prefs.getBool("talkRib", true) : true;
+  gIdlePreconnect = prefs.isKey("idlePre") ? prefs.getBool("idlePre", false) : false;
   gMicGain = pebble_mic::clampGainIndex(
       prefs.isKey("micGain") ? prefs.getUChar("micGain", pebble_mic::kGainDefault)
                              : pebble_mic::kGainDefault);
@@ -3718,6 +3771,10 @@ static void applyMetaLevels(const String &json) {
   gRtt = on;
   gRttThisUtter = on;
   applyMetaTid(json, on);
+  long ipc = 0;
+  if (jsonLong(json, "ipc", &ipc)) {
+    setIdlePreconnect(ipc != 0, "utter meta");
+  }
 }
 
 static bool jsonStr(const String &j, const char *key, String *out) {
@@ -3856,7 +3913,7 @@ static void postLatencySample(uint32_t tFirstAudioMs) {
     return;
   }
   WiFiClientSecure client;
-  client.setInsecure();
+  configureTlsVerify(client);
   HTTPClient http;
   const String url = gSite + "/v1/latency";
   if (!http.begin(client, url)) {
@@ -4033,10 +4090,11 @@ static ManSt fetchManifest(OtaMan *out, int *httpOut) {
   if (!hmacKeyOk()) return ManSt::NoHmac;
   if (WiFi.status() != WL_CONNECTED) return ManSt::NoWifi;
   finishLatencyReport();
+  dropTlsPreconnect();
   phoneRadioQuiesce();
 
   WiFiClientSecure client;
-  client.setInsecure();
+  configureTlsVerify(client);
   HTTPClient http;
   String manUrl = gSite + "/v1/firmware";
   if (!http.begin(client, manUrl)) return ManSt::BeginFail;
@@ -4192,7 +4250,7 @@ static bool runOtaWork(bool force) {
   drawOtaPct(0);
 
   WiFiClientSecure binClient;
-  binClient.setInsecure();
+  configureTlsVerify(binClient);
   HTTPClient binHttp;
   // convex.site GET is Cloudflare-cached ~4h (public, max-age=14400) even
   // when we send Cache-Control: no-store. Query string is the bust.
@@ -4384,6 +4442,7 @@ bool pollProvisionLine() {
           (unsigned long)(gRibbonRenderer->cyclesPack / (gCpuMhz * 1000) / frames));
       gRibbonRenderer->cyclesAccum = gRibbonRenderer->cyclesPack = 0;
     }
+    printPreconnectStatus();
     return false;
   }
   if (line == "ROT") {
@@ -4445,6 +4504,22 @@ bool pollProvisionLine() {
       prefs.putBool("talkRib", gTalkRibbonPref);
     }
     Serial.printf("OK talkrib %d\n", gTalkRibbonPref ? 1 : 0);
+    return false;
+  }
+  if (line == "IDLEPRE" || line == "IDLEPRE 0" || line == "IDLEPRE 1") {
+    // #148: experimental always-on idle TLS preconnect toggle.
+    if (line.length() > 7) {
+      setIdlePreconnect(line.endsWith("1"), "serial");
+    }
+    Serial.printf("OK idlepre %d\n", gIdlePreconnect ? 1 : 0);
+    return false;
+  }
+  if (line == "SCREENSHOT") {
+    dumpScreenshotSerial();
+    return false;
+  }
+  if (line == "PLAYTEST" || line == "PLAYTEST burst" || line == "PLAYTEST BURST") {
+    runLocalPlaytest(line.length() > 8);
     return false;
   }
   if (line == "MICGAIN" || line.startsWith("MICGAIN ")) {
@@ -4689,6 +4764,153 @@ static std::atomic<bool> gCancelUtter{false};
 static std::atomic<bool> gWatchCancel{false};
 static std::atomic<bool> gCancelWatchDone{true};
 static bool gCancelWaitRelease = false; // set before starting the watcher
+
+// #104 / #148: single-owner TLS preconnect state. While gPreBusy is true,
+// preconnectTask alone touches gUtterTls; otherwise loop() alone owns it.
+static pebble_tls::PreconnectPolicy gPrePolicy;
+static std::atomic<bool> gPreCancel{false};
+static std::atomic<bool> gPreDoneFlag{false};
+static std::atomic<bool> gPreDoneOk{false};
+static uint32_t gPreDoneNetGen = 0;
+static uint32_t gPreDoneAt = 0;
+static int gPreLastHandshakeMs = -1;
+static uint32_t gPreHits = 0, gPreFresh = 0, gPreStale = 0;
+static uint32_t gWifiNetGen = 1;
+static bool gPreLastWifiReady = false;
+static String gPreTaskHost;
+
+static String utterHost();
+
+static void printPreconnectStatus() {
+  const char *st = gPreBusy.load()
+                       ? "connecting"
+                       : (gPrePolicy.state == pebble_tls::PreconnectPolicy::State::Ready ? "ready"
+                                                                                         : "empty");
+  Serial.printf("OK preconnect idle %d state %s hits %lu fresh %lu stale %lu last_ms %d\n",
+                gIdlePreconnect ? 1 : 0, st, (unsigned long)gPreHits,
+                (unsigned long)gPreFresh, (unsigned long)gPreStale, gPreLastHandshakeMs);
+}
+
+static void preconnectTask(void *) {
+  const uint32_t started = millis();
+  configureTlsVerify(gUtterTls);
+  gUtterTls.setHandshakeTimeout(6);
+  gUtterTls.setConnectionTimeout(2000);
+  gUtterTls.setTimeout(400);
+  gUtterTls.stop();
+  const bool ok = !gPreCancel.load() &&
+                  gUtterTls.connectCancelable(gPreTaskHost.c_str(), 443, gPreCancel);
+  if (!ok || gPreCancel.load()) {
+    gUtterTls.stop();
+    gPreDoneOk.store(false, std::memory_order_relaxed);
+  } else {
+    gPreLastHandshakeMs = (int)(millis() - started);
+    gPreDoneAt = millis();
+    gPreDoneOk.store(true, std::memory_order_relaxed);
+  }
+  gPreDoneFlag.store(true, std::memory_order_release);
+  gPreBusy.store(false, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
+static void syncPreconnectResult() {
+  if (gPreBusy.load() || !gPreDoneFlag.exchange(false, std::memory_order_acq_rel)) return;
+  if (gPreDoneOk.load(std::memory_order_relaxed) && !gPreCancel.load() &&
+      gPreDoneNetGen == gWifiNetGen) {
+    gPrePolicy.onConnectSucceeded(gPreDoneAt, gPreDoneNetGen);
+    const DmaHeap dma = dmaHeap();
+    Serial.printf("preconnect ready ms=%d dma=%lu\n", gPreLastHandshakeMs,
+                  (unsigned long)dma.largest);
+  } else {
+    gUtterTls.stop();
+    gPrePolicy.onConnectFailed(millis());
+  }
+}
+
+static void dropTlsPreconnect() {
+  gPreCancel.store(true, std::memory_order_release);
+  while (gPreBusy.load(std::memory_order_acquire)) delay(2);
+  gPreDoneFlag.store(false, std::memory_order_relaxed);
+  gPreDoneOk.store(false, std::memory_order_relaxed);
+  gPrePolicy.clear();
+  gUtterTls.stop();
+}
+
+static void setIdlePreconnect(bool on, const char *src) {
+  if (on == gIdlePreconnect) return;
+  gIdlePreconnect = on;
+  prefs.putBool("idlePre", gIdlePreconnect);
+  if (!gIdlePreconnect) dropTlsPreconnect();
+  Serial.printf("idlePre %d (%s)\n", gIdlePreconnect ? 1 : 0, src ? src : "?");
+}
+
+static void startTlsPreconnect() {
+  if (gPreBusy.load() || gLatencyBusy || gAsleep || gOtaBusy || gWifiAddOpen || gTurnLive) return;
+  if (!wifiHasIp()) return;
+  const String host = utterHost();
+  if (!host.length()) return;
+  cpuFull();
+  gPreTaskHost = host;
+  gPreCancel.store(false, std::memory_order_relaxed);
+  gPreDoneFlag.store(false, std::memory_order_relaxed);
+  gPreDoneOk.store(false, std::memory_order_relaxed);
+  gPreDoneNetGen = gWifiNetGen;
+  gPrePolicy.onConnectStarted(millis(), gWifiNetGen);
+  gPreBusy.store(true, std::memory_order_release);
+  if (xTaskCreatePinnedToCore(preconnectTask, "preconnect", 8192, nullptr, 1, nullptr, 1) != pdPASS) {
+    gPreBusy.store(false, std::memory_order_release);
+    gPrePolicy.onConnectFailed(millis());
+    Serial.println("preconnect task?");
+  }
+}
+
+static void maybeStartHoldPreconnect() {
+  const bool ready = wifiHasIp();
+  if (ready != gPreLastWifiReady) {
+    gPreLastWifiReady = ready;
+    ++gWifiNetGen;
+    gPrePolicy.onNetworkChange(gWifiNetGen);
+  }
+  syncPreconnectResult();
+  if (gPreBusy.load() || gLatencyBusy || !ready) return;
+  if (gPrePolicy.state == pebble_tls::PreconnectPolicy::State::Ready) {
+    if (!gPrePolicy.shouldDropReady(millis(), ready, gWifiNetGen, gUtterTls.isWarmHealthy())) {
+      return;  // already warm and clean
+    }
+    gUtterTls.stop();
+    gPrePolicy.clear();
+  }
+  if (gPrePolicy.shouldStartOnHold(ready, gWifiNetGen)) {
+    startTlsPreconnect();
+  }
+}
+
+static void pollTlsPreconnect() {
+  const bool ready = wifiHasIp();
+  if (ready != gPreLastWifiReady) {
+    gPreLastWifiReady = ready;
+    ++gWifiNetGen;
+    gPrePolicy.onNetworkChange(gWifiNetGen);
+    if (!ready) dropTlsPreconnect();
+  }
+  syncPreconnectResult();
+  if (gPreBusy.load()) return;
+  if (gPrePolicy.state == pebble_tls::PreconnectPolicy::State::Ready) {
+    if (!gIdlePreconnect ||
+        gPrePolicy.shouldDropReady(millis(), ready, gWifiNetGen, gUtterTls.isWarmHealthy())) {
+      gUtterTls.stop();
+      gPrePolicy.clear();
+    }
+  }
+  if (!gIdlePreconnect || gAsleep || gOtaBusy || gWifiAddOpen || gTurnLive ||
+      gAudioPlaying || gReplaying || gLatencyPending || gLatencyBusy ||
+      digitalRead(BOOT_PIN) == LOW) {
+    return;
+  }
+  if (gPrePolicy.shouldStartIdle(millis(), ready, gWifiNetGen, true)) {
+    startTlsPreconnect();
+  }
+}
 
 static void requestCancelUtter() { gCancelUtter = true; }
 
@@ -5716,12 +5938,136 @@ static bool waitWifiReady(uint32_t ms) {
   return ok;
 }
 
+// #149: idle-only RGB565 screenshot over USB CDC. Decode with scripts/screenshot-pebble.py.
+static void dumpScreenshotSerial() {
+  if (gTurnLive || gAudioPlaying || gReplaying || gOtaBusy) {
+    Serial.println("ERR screenshot busy");
+    return;
+  }
+  const OrbMode prevOrb = gOrb;
+  if (prevOrb != OrbMode::Off) stopOrb();
+  const uint8_t *fb = reinterpret_cast<const uint8_t *>(gfx->getFramebuffer());
+  if (!fb) {
+    if (prevOrb != OrbMode::Off) startOrb(prevOrb);
+    Serial.println("ERR screenshot no-fb");
+    return;
+  }
+  const size_t total = size_t(LCD_WIDTH) * size_t(LCD_HEIGHT) * 2;
+  Serial.printf("PEBBLE_RGB565 %d %d %d\n", LCD_WIDTH, LCD_HEIGHT, int(gRot));
+  static constexpr char kHex[] = "0123456789abcdef";
+  char line[257];
+  for (size_t off = 0; off < total; off += 128) {
+    const size_t n = std::min<size_t>(128, total - off);
+    for (size_t i = 0; i < n; ++i) {
+      const uint8_t b = fb[off + i];
+      line[2 * i] = kHex[b >> 4];
+      line[2 * i + 1] = kHex[b & 15];
+    }
+    line[2 * n] = 0;
+    Serial.print("PEBBLE_DATA ");
+    Serial.println(line);
+  }
+  Serial.println("PEBBLE_END");
+  Serial.flush();
+  if (prevOrb != OrbMode::Off && !gAsleep) startOrb(prevOrb);
+}
+
+// #150: deterministic offline playout + Talking ribbon stress test over USB.
+// Exercises the real 512 KiB ring, I2S worker, underrun watch, and Talking
+// ribbon without Wi-Fi or server variables.
+static void runLocalPlaytest(bool burst) {
+  if (gTurnLive || gAudioPlaying || gReplaying || gOtaBusy || gAsleep) {
+    Serial.println("ERR playtest busy");
+    return;
+  }
+  cpuFull();
+  dropTlsPreconnect();
+  phoneRadioQuiesce();
+  std::unique_ptr<StreamSession> state(new (std::nothrow) StreamSession(false));
+  if (!state || !state->storage) {
+    Serial.println("ERR playtest mem");
+    return;
+  }
+  auto &s = *state;
+  gTurnLive = true;
+  gStopPlay = false;
+  gCancelUtter = false;
+  gReplySpeaking = false;
+  gBootStoppedReply = false;
+  gAudioPlaying = true;
+  gTalkingView.publish(&s);
+  startOrb(OrbMode::Talking);
+  s.audioDone = false;
+  if (xTaskCreatePinnedToCore(streamPcmTask, "stream-pcm", 4096, &s, 3, nullptr, 1) != pdPASS) {
+    s.audioDone = true;
+    detachTalkingView();
+    endTurnAudio();
+    stopOrb();
+    Serial.println("ERR playtest task");
+    return;
+  }
+
+  // 3.5 s of 16 kHz mono PCM (175 x 20 ms chunks = 320 samples each).
+  static constexpr int kChunks = 175;
+  static constexpr int kChunkSamples = 320;
+  int16_t buf[kChunkSamples];
+  uint32_t totalBytes = 0, highWater = 0;
+  uint32_t sampleIdx = 0;
+  const uint32_t t0 = millis();
+  for (int c = 0; c < kChunks && !gStopPlay && !s.failed.load(); ++c) {
+    // In burst mode, pause delivery for 480 ms at chunks 45 and 110, then
+    // immediately burst the next 24 packets (inspired by openai-live-esp32).
+    if (burst && (c == 45 || c == 110)) {
+      delay(480);
+    } else if (!burst || (c < 45 || (c >= 69 && c < 110) || c >= 134)) {
+      const uint32_t targetMs = uint32_t(c) * 20u;
+      while ((int32_t)(millis() - t0) < (int32_t)targetMs) delay(2);
+    }
+    for (int i = 0; i < kChunkSamples; ++i, ++sampleIdx) {
+      const float t = float(sampleIdx) / float(SAMPLE_RATE);
+      const float env = 0.25f + 0.75f * fabsf(sinf(2.0f * 3.1415926f * 2.5f * t));
+      const float wave = 0.65f * sinf(2.0f * 3.1415926f * 330.0f * t) +
+                         0.35f * sinf(2.0f * 3.1415926f * 495.0f * t);
+      buf[i] = int16_t(wave * env * 9000.0f);
+    }
+    const uint8_t *raw = reinterpret_cast<const uint8_t *>(buf);
+    size_t off = 0;
+    const size_t nbytes = sizeof(buf);
+    while (off < nbytes && !gStopPlay && !s.failed.load()) {
+      const size_t w = s.queue.write(raw + off, nbytes - off);
+      off += w;
+      const uint32_t q = s.queue.available();
+      if (q > highWater) highWater = q;
+      if (!w) delay(2);
+    }
+    totalBytes += off;
+  }
+
+  s.join(false);
+  gReplySpeaking = false;
+  detachTalkingView();
+  stopOrb();
+  endTurnAudio();
+  const uint32_t written = s.pcmWritten.load();
+  const char *ribEnd = gTalkRibbonEnd ? gTalkRibbonEnd : (gTalkRibbonStarted ? "ribbon" : "text");
+  Serial.printf("OK playtest mode=%s bytes=%lu written=%lu queue_high=%lu/%lu empty_ms=%lu zero=%lu underrun=%lu ribbon_frames=%lu ribbon_max_us=%lu ribbon_end=%s\n",
+                burst ? "burst" : "steady", (unsigned long)totalBytes, (unsigned long)written,
+                (unsigned long)highWater, (unsigned long)s.queue.capacity(),
+                (unsigned long)s.maxEmptyWaitMs, (unsigned long)s.zeroWrites,
+                (unsigned long)s.underruns.count(), (unsigned long)gTalkRibbonFrames,
+                (unsigned long)gTalkRibbonMaxUs, ribEnd);
+  noteIdleActivity();
+  if (gScreen == Screen::Reply && gLastReply.length()) paintSpeech(false, true);
+  else goIdle();
+}
+
 // Deferred serial + settings diagnostics. No credentials, transcript, or HTTP.
 // -1 means a stage was not attempted; 'stage' identifies where a failure left us.
 struct UtterTimings {
   const uint32_t started = millis();
   int wifi = -1, tls1 = -1, tls2 = -1, upload = -1, headers = -1;
   int http = 0;
+  int preconnect = 0;
   const char *stage = "start";
   DmaHeap dma;  // #139: read just before the TLS connect
   ~UtterTimings() {
@@ -5729,9 +6075,9 @@ struct UtterTimings {
     if (!gCancelUtter && strcmp(stage, "ok") != 0 && strcmp(stage, "canceled") != 0) {
       gLastRequestFailure = {stage, wifi, tls1, tls2, upload, headers, http, total, dma};
     }
-    Serial.printf("utter timing stage=%s wifi_ms=%d tls1_ms=%d tls2_ms=%d upload_ms=%d headers_ms=%d total_ms=%lu dma=%lu dma_min=%lu\n",
+    Serial.printf("utter timing stage=%s wifi_ms=%d tls1_ms=%d tls2_ms=%d upload_ms=%d headers_ms=%d total_ms=%lu dma=%lu dma_min=%lu preconnect=%d\n",
                   stage, wifi, tls1, tls2, upload, headers,
-                  (unsigned long)total, (unsigned long)dma.largest, (unsigned long)dma.min);
+                  (unsigned long)total, (unsigned long)dma.largest, (unsigned long)dma.min, preconnect);
   }
 };
 
@@ -5858,41 +6204,62 @@ static UtterStatus postUtterance(const uint8_t *wav, size_t len, bool newThread)
   const String host = utterHost();
   if (!host.length()) return UtterStatus::Fail;
 
-  gUtterTls.setInsecure();
-  // fw 56: 6 s (was 8). Healthy handshakes are 0.7-0.85 s; the slowest
-  // success seen at -88 dBm was 3.1 s.
-  gUtterTls.setHandshakeTimeout(6);
-  gUtterTls.setConnectionTimeout(2000);
-  gUtterTls.setTimeout(400);
-  gUtterTls.stop();
-  delay(5);
-  if (gCancelUtter) {
-    utterTeardown();
-    return UtterStatus::Canceled;
-  }
-  auto connectTimed = [&](int &elapsed) {
-    const uint32_t at = millis();
-    const bool connected = gUtterTls.connectCancelable(host.c_str(), 443, gCancelUtter);
-    elapsed = millis() - at;
-    return connected;
-  };
   timing.stage = "tls";
   timing.dma = dmaHeap();
-  if (!connectTimed(timing.tls1)) {
-    // Fresh DHCP after WIFI_OFF can lose the first handshake. One
-    // immediate retry — do not wait for Wi-Fi again (fw 32 added 4 s
-    // and stacked with the 12+8 s ready wait toward ~40 s). fw 56: only
-    // after a quick failure; a handshake that timed out on a weak link
-    // would just time out again, so go straight to the retry face.
+  // #104 / #148: consume a warm preconnected TLS socket if one finished
+  // during BOOT hold or idle preconnect and passes age + socket health checks.
+  const uint32_t preJoinAt = millis();
+  while (gPreBusy.load(std::memory_order_acquire)) {
+    if (gCancelUtter) gPreCancel.store(true, std::memory_order_release);
+    delay(2);
+  }
+  syncPreconnectResult();
+  const int preWaitMs = (int)(millis() - preJoinAt);
+  const bool hadWarm = gPrePolicy.state == pebble_tls::PreconnectPolicy::State::Ready;
+  const bool usedWarm =
+      !gCancelUtter &&
+      gPrePolicy.takeIfUsable(millis(), wifiHasIp(), gWifiNetGen, gUtterTls.isWarmHealthy());
+  if (usedWarm) {
+    ++gPreHits;
+    timing.preconnect = 1;
+    timing.tls1 = preWaitMs;
+  } else {
+    if (hadWarm) ++gPreStale;
+    ++gPreFresh;
+    configureTlsVerify(gUtterTls);
+    // fw 56: 6 s (was 8). Healthy handshakes are 0.7-0.85 s; the slowest
+    // success seen at -88 dBm was 3.1 s.
+    gUtterTls.setHandshakeTimeout(6);
+    gUtterTls.setConnectionTimeout(2000);
+    gUtterTls.setTimeout(400);
     gUtterTls.stop();
-    if (gCancelUtter || timing.tls1 >= (int)kTlsQuickFailMs) {
+    delay(5);
+    if (gCancelUtter) {
       utterTeardown();
-      return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+      return UtterStatus::Canceled;
     }
-    Serial.println("utter tls retry");
-    if (gCancelUtter || !connectTimed(timing.tls2)) {
-      utterTeardown();
-      return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+    auto connectTimed = [&](int &elapsed) {
+      const uint32_t at = millis();
+      const bool connected = gUtterTls.connectCancelable(host.c_str(), 443, gCancelUtter);
+      elapsed = millis() - at;
+      return connected;
+    };
+    if (!connectTimed(timing.tls1)) {
+      // Fresh DHCP after WIFI_OFF can lose the first handshake. One
+      // immediate retry — do not wait for Wi-Fi again (fw 32 added 4 s
+      // and stacked with the 12+8 s ready wait toward ~40 s). fw 56: only
+      // after a quick failure; a handshake that timed out on a weak link
+      // would just time out again, so go straight to the retry face.
+      gUtterTls.stop();
+      if (gCancelUtter || timing.tls1 >= (int)kTlsQuickFailMs) {
+        utterTeardown();
+        return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+      }
+      Serial.println("utter tls retry");
+      if (gCancelUtter || !connectTimed(timing.tls2)) {
+        utterTeardown();
+        return gCancelUtter ? UtterStatus::Canceled : UtterStatus::Fail;
+      }
     }
   }
   gUtterTls.setIoTimeout(400);
@@ -6159,6 +6526,7 @@ void loop() {
   }
   pollAutoRot();
   pollPhoneRadio();
+  pollTlsPreconnect();
   if (gWifiAddOpen) {
     pollWifiAdd();
     // BOOT never talks from here: voice must not run beside Bluetooth.
@@ -6253,10 +6621,15 @@ void loop() {
   }
   startOrb(OrbMode::Listening);
   kickWifiJoin();
+  // #104: hide the 0.7-0.85 s TLS handshake inside the child's question.
+  maybeStartHoldPreconnect();
   size_t samples = 0;
   uint8_t chunk[1024];
   pebble_mic::Stats mic;  // #143: peak + clipped samples, one compare each
   while (digitalRead(BOOT_PIN) == LOW && samples < MAX_SAMPLES) {
+    if (!gPreBusy.load() && gPrePolicy.state == pebble_tls::PreconnectPolicy::State::Empty) {
+      maybeStartHoldPreconnect();
+    }
     size_t n = i2s.readBytes((char *)chunk, sizeof(chunk));
     size_t add = n / 2;
     if (samples + add > MAX_SAMPLES) add = MAX_SAMPLES - samples;
@@ -6283,6 +6656,7 @@ void loop() {
   const bool talkReleased = samples < MAX_SAMPLES || digitalRead(BOOT_PIN) != LOW;
   startRttClock();
   if (samples < SAMPLE_RATE / 4) {
+    if (!gIdlePreconnect) dropTlsPreconnect();
     clearRttClock();
     discardPwrEvents();
     if (gLastReply.length()) {
@@ -6294,6 +6668,7 @@ void loop() {
   }
 
   if (!startCancelWatch(talkReleased)) {
+    if (!gIdlePreconnect) dropTlsPreconnect();
     clearRttClock();
     restoreAfterCancel();
     return;

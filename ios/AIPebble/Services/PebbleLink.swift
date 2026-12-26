@@ -39,6 +39,8 @@ final class PebbleLink: NSObject {
         var forgets: [String] = []
         /// Firmware 59 ribbon theme bytes. Firmware 58 refuses the command, which drops it.
         var theme: Data?
+        /// Firmware 61 (#148) experimental idle TLS preconnect toggle.
+        var idlePreconnect: Bool?
 
         var isEmpty: Bool { self == Pending() }
     }
@@ -74,6 +76,7 @@ final class PebbleLink: NSObject {
         case order(Pending.Order)
         case levels(brightness: Int?, volume: Int?)
         case theme(Data)
+        case idlePreconnect(Bool)
     }
 
     private let serviceId = CBUUID(string: PebbleWifiProtocol.serviceUUID)
@@ -126,6 +129,12 @@ final class PebbleLink: NSObject {
     func send(theme: Data) {
         guard saved != nil else { return }  // The next spoken reply carries it anyway.
         pending.theme = theme
+        changed()
+    }
+
+    func send(idlePreconnect: Bool) {
+        guard saved != nil else { return }  // The next spoken reply carries it via META `ipc`.
+        pending.idlePreconnect = idlePreconnect
         changed()
     }
 
@@ -223,6 +232,7 @@ final class PebbleLink: NSObject {
             return .levels(brightness: pending.brightness, volume: pending.volume)
         }
         if let theme = pending.theme { return .theme(theme) }
+        if let idlePreconnect = pending.idlePreconnect { return .idlePreconnect(idlePreconnect) }
         return nil
     }
 
@@ -254,6 +264,11 @@ final class PebbleLink: NSObject {
             message = PebbleWifiProtocol.signed(.forget, body: body, key: saved.key, nonce: nonce)
         case .theme(let body):
             message = PebbleWifiProtocol.signed(.theme, body: body, key: saved.key, nonce: nonce)
+        case .idlePreconnect(let enabled):
+            message = PebbleWifiProtocol.signed(
+                .idlePreconnect, body: PebbleWifiProtocol.idlePreconnect(enabled),
+                key: saved.key, nonce: nonce
+            )
         }
         inFlight = operation
         self.nonce = nil  // Good for one command; the result brings the next.
@@ -308,7 +323,7 @@ final class PebbleLink: NSObject {
             report(.forgot(ssid))
         case .order(let order):
             report(.order(revision: order.revision))
-        case .levels, .theme:
+        case .levels, .theme, .idlePreconnect:
             break
         }
         drop(operation)
@@ -331,6 +346,8 @@ final class PebbleLink: NSObject {
             if pending.volume == volume { pending.volume = nil }
         case .theme(let theme):
             if pending.theme == theme { pending.theme = nil }
+        case .idlePreconnect(let enabled):
+            if pending.idlePreconnect == enabled { pending.idlePreconnect = nil }
         case .hello, .none:
             return
         }

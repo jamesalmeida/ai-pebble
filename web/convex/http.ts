@@ -185,6 +185,7 @@ async function handleUtter(
     ? null
     : parsePebbleFirmwareVersion(request.headers);
   const responseTimer = !app && settings.responseTimer === true;
+  const idlePreconnect = !app && settings.idlePreconnect === true;
   // Mint once per utter — sync, no I/O. META `tid` only (≤32). Echo on /v1/latency.
   const turnId = responseTimer ? newLatencyTurnId() : undefined;
   // Legacy / non-stream only. Streaming first-audio is unknown while this
@@ -210,6 +211,7 @@ async function handleUtter(
     ribbonTheme: settings.ribbonTheme,
     firmwareVersion: firmwareVersion ?? undefined,
     responseTimer,
+    idlePreconnect,
     deviceLatency,
     turnId,
     via: app ? "app" : undefined,
@@ -265,6 +267,7 @@ type UtterArgs = {
   ribbonTheme?: string;
   firmwareVersion?: number;
   responseTimer: boolean;
+  idlePreconnect: boolean;
   deviceLatency: DeviceLatencyReport;
   turnId?: string;
   via?: "app";
@@ -439,6 +442,7 @@ async function streamUtter(
           rib: args.ribbonTheme,
           rtt: args.responseTimer,
           tid: args.turnId,
+          ipc: args.via ? undefined : args.idlePreconnect,
         }),
       );
       const tMetaMs = Date.now() - requestStartedAt;

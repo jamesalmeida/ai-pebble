@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0 (2026.12.25.1)
+
+- Settings → Admin: new experimental **Idle TLS preconnect** toggle (for firmware 61+) to keep a warm connection while the pebble is awake and idle, synced straight over Bluetooth when linked or on the next reply.
+
 ## 1.0 (2026.11.14.1)
 
 - Settings explains that the friend's name is only for when your child asks who it is. The pebble should answer the question instead of introducing itself.

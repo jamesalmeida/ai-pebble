@@ -591,3 +591,11 @@ test("META carries a valid ribbon theme as rib and drops a bad one (fw 59)", () 
     assert.equal("rib" in streamMetaPayload({ rib: raw }), false);
   }
 });
+
+test("META carries idlePreconnect as ipc 1/0 when provided and omits when unset (#148)", () => {
+  assert.equal("ipc" in streamMetaPayload({}), false);
+  assert.equal(streamMetaPayload({ ipc: true }).ipc, 1);
+  assert.equal(streamMetaPayload({ ipc: false }).ipc, 0);
+  assert.equal(streamMetaPayload({ ipc: 1 }).ipc, 1);
+  assert.equal(streamMetaPayload({ ipc: 0 }).ipc, 0);
+});
