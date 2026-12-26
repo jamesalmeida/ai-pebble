@@ -117,7 +117,7 @@ Next.js / iOS  <---------+  (parent login, history, pause)
 | `pebble/` | ESP32 firmware |
 | `web/` | Next.js + Convex |
 | `ios/` | **AI Pebble** iOS app (parent portal; kid mode later). See `ios/README.md` |
-| `scripts/` | Flash, provision, restore |
+| `scripts/` | Flash, provision, restore, host test tools (`probe-utter-stream.py`, `screenshot-pebble.py`) |
 
 ## After cloning / new machine
 
@@ -257,3 +257,5 @@ Recovery (bootloader too): add `--full`. Factory restore: `./scripts/restore-fac
 ```bash
 ./scripts/restore-factory.sh /dev/ttyACM0
 ```
+
+<!-- docs-synced-through: 3d2db30 (2026-12-26) -->
