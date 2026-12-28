@@ -50,7 +50,7 @@ static inline void unpackNative(const uint16_t *fb, int rot, int x, int y, uint8
 struct Timeline {
   int lastWordStage = -1;
 
-  void updateBg(float t, uint16_t *bgFb, gd::DirtyTracker &dirty) {
+  void updateBg(float t, uint16_t *bgFb, gd::DirtyTracker &dirty, gl::GlassRenderer &renderer) {
     int stage = 0;
     const char *text = nullptr;
     if (t >= 1.50f && t < 6.90f) {
@@ -71,6 +71,7 @@ struct Timeline {
       if (text) {
         gl::drawCenteredBlock4(bgFb, text, gl::fontBody, 286, 228);
       }
+      renderer.rebuildBgMask(bgFb);
       dirty.markOnceRect(48, 56, gl::kSize - 48, gl::kSize - 56);
       lastWordStage = stage;
     }
@@ -242,7 +243,7 @@ static void composePreviewFrame(std::vector<uint8_t> &rgb, const uint16_t *gram,
 static int runVerifyTests() {
   auto renderer = std::make_unique<gl::GlassRenderer>();
   std::vector<uint16_t> bgFb(gl::kSize * gl::kSize, 0);
-  std::vector<uint16_t> partialFb(gl::kSize * gl::kSize, 0);
+  std::vector<uint16_t> tileBE(8192, 0);
   std::vector<uint16_t> fullFb(gl::kSize * gl::kSize, 0);
 
   for (int rot = 0; rot < 4; ++rot) {
@@ -267,16 +268,17 @@ static int runVerifyTests() {
     for (int f = 0; f < kTotalFrames; ++f) {
       const float t = float(f) / float(kFps);
       dirty.beginFrame();
-      tl.updateBg(t, bgFb.data(), dirty);
+      tl.updateBg(t, bgFb.data(), dirty, *renderer);
       const gl::FrameState st = tl.stateAt(t);
       renderer->prepareFrame(st, dirty);
+      dirty.finalize();
 
-      const gd::FrameStats stats = renderer->renderAndFlush(
-          partialFb.data(), rot, bgFb.data(), dirty,
-          [&](const gd::Rect &nr) {
-            const bool ok = sim.submitNativeRect(nr, partialFb.data());
-            assert(ok && "CO5300 alignment/bounds violation!");
-          });
+      const gd::FrameStats stats = dirty.forEachSpan([&](const gd::Rect &lr) {
+        assert(lr.w * lr.h <= 8192);
+        renderer->renderNativeTileBE(tileBE.data(), rot, bgFb.data(), lr);
+        const bool ok = sim.submitNativeTileBE(gd::toNative(lr, rot), tileBE.data());
+        assert(ok && "CO5300 alignment/bounds violation!");
+      }, 8192);
 
       // Verify bit-for-bit against full-frame render on every 5th frame (and all of rot 1).
       if (rot == 1 || (f % 5) == 0) {
@@ -323,7 +325,7 @@ static int runVerifyTests() {
 static int runContactSheet(const char *outPath) {
   auto renderer = std::make_unique<gl::GlassRenderer>();
   std::vector<uint16_t> bgFb(gl::kSize * gl::kSize, 0);
-  std::vector<uint16_t> fb(gl::kSize * gl::kSize, 0);
+  std::vector<uint16_t> tileBE(8192, 0);
   gd::DirtyTracker dirty;
   gd::PanelSim sim;
   Timeline tl;
@@ -339,10 +341,13 @@ static int runContactSheet(const char *outPath) {
     sim.clear(0);
     tl.lastWordStage = -1;
     dirty.beginFrame();
-    tl.updateBg(times[idx], bgFb.data(), dirty);
+    tl.updateBg(times[idx], bgFb.data(), dirty, *renderer);
     renderer->prepareFrame(tl.stateAt(times[idx]), dirty);
-    renderer->renderAndFlush(fb.data(), 0, bgFb.data(), dirty,
-                             [&](const gd::Rect &nr) { sim.submitNativeRect(nr, fb.data()); });
+    dirty.finalize();
+    dirty.forEachSpan([&](const gd::Rect &lr) {
+      renderer->renderNativeTileBE(tileBE.data(), 0, bgFb.data(), lr);
+      sim.submitNativeTileBE(gd::toNative(lr, 0), tileBE.data());
+    }, 8192);
 
     const int ox = (idx % cols) * cell + 7;
     const int oy = (idx / cols) * cell + 7;
@@ -378,7 +383,7 @@ static int runContactSheet(const char *outPath) {
 static int runStreamRgb(int fps, int rot) {
   auto renderer = std::make_unique<gl::GlassRenderer>();
   std::vector<uint16_t> bgFb(gl::kSize * gl::kSize, 0);
-  std::vector<uint16_t> fb(gl::kSize * gl::kSize, 0);
+  std::vector<uint16_t> tileBE(8192, 0);
   gd::DirtyTracker dirty;
   dirty.reset();
   gd::PanelSim sim;
@@ -390,13 +395,14 @@ static int runStreamRgb(int fps, int rot) {
   for (int i = 0; i < totalFrames; ++i) {
     const float t = float(i) / float(fps);
     dirty.beginFrame();
-    tl.updateBg(t, bgFb.data(), dirty);
+    tl.updateBg(t, bgFb.data(), dirty, *renderer);
     renderer->prepareFrame(tl.stateAt(t), dirty);
-    renderer->renderAndFlush(fb.data(), rot, bgFb.data(), dirty,
-                             [&](const gd::Rect &nr) {
-                               const bool ok = sim.submitNativeRect(nr, fb.data());
-                               assert(ok);
-                             });
+    dirty.finalize();
+    dirty.forEachSpan([&](const gd::Rect &lr) {
+      renderer->renderNativeTileBE(tileBE.data(), rot, bgFb.data(), lr);
+      const bool ok = sim.submitNativeTileBE(gd::toNative(lr, rot), tileBE.data());
+      assert(ok);
+    }, 8192);
     composePreviewFrame(rgb, sim.gram, rot, dirty.flushMask());
     std::fwrite(rgb.data(), 1, rgb.size(), stdout);
   }

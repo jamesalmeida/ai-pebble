@@ -256,6 +256,42 @@ class PebbleQSPI : public Arduino_DataBus {
     csHigh();
   }
 
+  // --- Zero-PSRAM Overlapped Async Tile Pipeline ---
+  // Usage per frame:
+  //   for each dirty span (nw * nh <= kChunkPixels):
+  //     uint16_t *buf = qspiBus->acquireTileBuffer();
+  //     renderNativeTileBE(buf, ...);      // runs on CPU while previous span DMAs!
+  //     qspiBus->submitTileAsync(panel, nr.x, nr.y, nr.w, nr.h, nr.w * nr.h);
+  //   qspiBus->finishAsync();
+  // Because render writes directly to internal-SRAM `_buf[_asyncSlot]` in
+  // big-endian native scanline order, there is ZERO PSRAM framebuffer traffic
+  // and ZERO byte-swap pass, and CPU rendering overlaps 100% with QSPI DMA.
+  uint16_t *acquireTileBuffer() { return _buf[_asyncSlot]; }
+
+  template <typename PanelT>
+  void submitTileAsync(PanelT *panel, int nx, int ny, int nw, int nh) {
+    const uint32_t pixels = uint32_t(nw) * uint32_t(nh);
+    if (!pixels || pixels > kChunkPixels) return;
+    if (_asyncInFlight) {
+      waitOne();
+      csHigh();
+      _asyncInFlight = false;
+    }
+    panel->writeAddrWindow(nx, ny, nw, nh);
+    csLow();
+    queueChunk(_asyncSlot, pixels, true);
+    _asyncInFlight = true;
+    _asyncSlot ^= 1;
+  }
+
+  void finishAsync() {
+    if (_asyncInFlight) {
+      waitOne();
+      csHigh();
+      _asyncInFlight = false;
+    }
+  }
+
   // Fast 2D native sub-rect flusher: packs multiple rows of (nx, ny, nw, nh)
   // contiguously into the 16 KB ping-pong DMA buffers and streams them inside
   // ONE CS-low QSPI burst (eliminates 466-call penalty on rot 90 / 270!).
@@ -400,6 +436,8 @@ class PebbleQSPI : public Arduino_DataBus {
   spi_transaction_ext_t _cmdExt{};
   spi_transaction_ext_t _txExt[2]{};
   uint16_t *_buf[2] = {nullptr, nullptr};
+  int _asyncSlot = 0;
+  bool _asyncInFlight = false;
 
   inline void csHigh() { *_csSet = _csMask; }
   inline void csLow() { *_csClr = _csMask; }

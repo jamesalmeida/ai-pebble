@@ -168,14 +168,13 @@ class DirtyTracker {
   const TileMask &flushMask() const { return flushMask_; }
 
   // Emit merged horizontal spans (and merge identical adjacent rows when a row
-  // has a single span) to minimize CASET/PASET command overhead.
+  // has a single span, capped to `maxSpanPixels` so every span fits in one
+  // internal-SRAM ping-pong DMA buffer without splitting inside the bus driver).
   template <typename Fn>
-  FrameStats forEachSpan(Fn &&fn) const {
+  FrameStats forEachSpan(Fn &&fn, int maxSpanPixels = 8192) const {
     FrameStats s;
     s.circleTiles = gridGeometry().circleTileCount;
 
-    // Extract spans per tile row, merging vertically when a single-span row
-    // matches the next single-span row exactly.
     int ty = 0;
     while (ty < kGrid) {
       const uint32_t rowBits = flushMask_.rows[ty];
@@ -183,7 +182,6 @@ class DirtyTracker {
         ++ty;
         continue;
       }
-      // Count tiles in this row.
       int spanCountThisRow = 0;
       int firstTx0 = -1, firstTx1 = -1;
       for (int tx = 0; tx < kGrid;) {
@@ -201,11 +199,17 @@ class DirtyTracker {
       }
 
       if (spanCountThisRow == 1) {
-        int tyEnd = ty + 1;
-        while (tyEnd < kGrid && flushMask_.rows[tyEnd] == rowBits) ++tyEnd;
         const int x0 = tileStart(firstTx0), x1 = tileEnd(firstTx1 - 1);
-        const int y0 = tileStart(ty), y1 = tileEnd(tyEnd - 1);
-        const Rect r{x0, y0, x1 - x0, y1 - y0};
+        const int w = x1 - x0;
+        const int y0 = tileStart(ty);
+        int tyEnd = ty + 1;
+        while (tyEnd < kGrid && flushMask_.rows[tyEnd] == rowBits) {
+          const int nextH = tileEnd(tyEnd) - y0;
+          if (w * nextH > maxSpanPixels) break;
+          ++tyEnd;
+        }
+        const int y1 = tileEnd(tyEnd - 1);
+        const Rect r{x0, y0, w, y1 - y0};
         fn(r);
         s.spans += 1;
         s.dirtyTiles += (firstTx1 - firstTx0) * (tyEnd - ty);
@@ -297,6 +301,23 @@ class PanelSim {
     if ((nr.x & 1) || (nr.y & 1) || (nr.w & 1) || (nr.h & 1)) return false;
     for (int y = nr.y; y < nr.y + nr.h; ++y) {
       std::memcpy(gram + y * kSize + nr.x, fb + y * kSize + nr.x, size_t(nr.w) * sizeof(uint16_t));
+    }
+    return true;
+  }
+
+  // Copy native-panel rect `nr` from a compact big-endian RGB565 DMA tile
+  // buffer (nw * nh pixels in native scanline order) into GRAM (host-endian).
+  bool submitNativeTileBE(const Rect &nr, const uint16_t *tileBE) {
+    if (nr.x < 0 || nr.y < 0 || nr.w <= 0 || nr.h <= 0) return false;
+    if (nr.x + nr.w > kSize || nr.y + nr.h > kSize) return false;
+    if ((nr.x & 1) || (nr.y & 1) || (nr.w & 1) || (nr.h & 1)) return false;
+    const uint16_t *src = tileBE;
+    for (int y = nr.y; y < nr.y + nr.h; ++y) {
+      uint16_t *dst = gram + y * kSize + nr.x;
+      for (int x = 0; x < nr.w; ++x) {
+        const uint16_t v = *src++;
+        dst[x] = uint16_t((v >> 8) | (v << 8));
+      }
     }
     return true;
   }

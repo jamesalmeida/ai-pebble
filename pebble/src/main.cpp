@@ -336,7 +336,7 @@ static uint32_t gTalkRibbonFrames = 0, gTalkRibbonMaxUs = 0, gTalkRibbonHolds = 
 // Underruns already counted when the ribbon drew its first Talking frame: a
 // network gap at the very start of the reply is not the ribbon's doing.
 static uint32_t gTalkRibbonUnderBase = 0;
-static const uint32_t kTalkRibbonFrameMs = 25;  // ~40 fps liquid-glass talking, drawing included
+static const uint32_t kTalkRibbonFrameMs = 20;  // ~50 fps liquid-glass talking, drawing included
 // Reply loudness (0..1000) from the PCM worker, one store per 16 ms chunk.
 static std::atomic<uint16_t> gReplyLevel{0};
 static bool orbitalFrameActive() {
@@ -482,11 +482,30 @@ static void bgDrawPlayTriangle(uint16_t *bg, int cx, int cy, uint16_t color) {
 }
 
 static void updateGlassOrbCaption(OrbMode mode, const pebble_ribbon::PrismPose *prism, int chromeKey) {
-  if (!gGlassBgFb || mode == OrbMode::Reply) return;
+  if (!gGlassBgFb || !gGlassRenderer || mode == OrbMode::Reply) return;
   const int capKey = (int(mode) << 16) ^ (chromeKey & 0x7FFF) ^
                      (prism ? (prism->hold > 0.5f ? 0x8000 : 0x4000) : 0);
   if (capKey == gGlassCaptionKey && !gGlassForceFull.load()) return;
+
+  // Fast path: only the RTT timer ticked (same mode) — repaint only the tiny top pill!
+  const bool rttOnly = ((capKey >> 16) == (gGlassCaptionKey >> 16)) && (chromeKey >= 1000) &&
+                       !gGlassForceFull.load() && !prism;
   gGlassCaptionKey = capKey;
+  if (rttOnly) {
+    for (int y = 52; y < 96; ++y) {
+      std::memset(gGlassBgFb + y * LCD_WIDTH + 150, 0, size_t(166) * sizeof(uint16_t));
+    }
+    const uint32_t ms = gRttStartMs ? (millis() - gRttStartMs) : gRttHoldMs;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.1fs", ms / 1000.0f);
+    const int rw = pebble_glass::textWidth4(buf, pebble_glass::fontCaption);
+    pebble_glass::drawText4(gGlassBgFb, buf, (LCD_WIDTH - rw) / 2, 62,
+                            pebble_glass::fontCaption, 145, 170, 185, 220);
+    gGlassRenderer->rebuildBgMask(gGlassBgFb);
+    gGlassDirty.markOnceRect(150, 52, 316, 96);
+    return;
+  }
+
   std::memset(gGlassBgFb, 0, size_t(LCD_WIDTH) * size_t(LCD_HEIGHT) * sizeof(uint16_t));
 
   const char *caption = nullptr;
@@ -515,7 +534,6 @@ static void updateGlassOrbCaption(OrbMode mode, const pebble_ribbon::PrismPose *
     pebble_glass::drawText4(gGlassBgFb, sub, (LCD_WIDTH - sw) / 2, 386,
                             pebble_glass::fontCaption, 130, 148, 160, 190);
   }
-  // Low-battery pill or live RTT timer painted cleanly into top safe zone.
   if (mode == OrbMode::Idle && gBatWarn) {
     const char *low = "Low battery";
     const int lw = pebble_glass::textWidth4(low, pebble_glass::fontCaption);
@@ -530,6 +548,7 @@ static void updateGlassOrbCaption(OrbMode mode, const pebble_ribbon::PrismPose *
     pebble_glass::drawText4(gGlassBgFb, buf, (LCD_WIDTH - rw) / 2, 62,
                             pebble_glass::fontCaption, 145, 170, 185, 220);
   }
+  gGlassRenderer->rebuildBgMask(gGlassBgFb);
   gGlassDirty.markOnceRect(60, 48, LCD_WIDTH - 60, LCD_HEIGHT - 48);
 }
 
@@ -688,20 +707,29 @@ static bool drawGlassOrbFrame(OrbMode mode, uint32_t elapsedMs) {
   glass->prepareFrame(st, gGlassDirty);
   gGlassDirty.finalize();
 
-  uint16_t *fb = gfx->getFramebuffer();
+  // Zero-PSRAM-write overlapped async DMA pipeline: render span N directly into
+  // internal-SRAM big-endian DMA buffer `_buf[slot]` while QSPI DMA transmits
+  // span N-1 out of `_buf[slot ^ 1]` in parallel!
   uint32_t renderUs = 0, flushUs = 0;
   bool aborted = false;
+  panel->startWrite();
   const pebble_dirty::FrameStats stats = gGlassDirty.forEachSpan([&](const pebble_dirty::Rect &lr) {
     if (aborted) return;
     if (!orbitalFrameActive()) { aborted = true; return; }
     const uint32_t r0 = micros();
-    glass->renderTile(fb, gRot, gGlassBgFb, lr);
+    uint16_t *tileBuf = qspiBus->acquireTileBuffer();
+    glass->renderNativeTileBE(tileBuf, gRot, gGlassBgFb, lr);
     const uint32_t r1 = micros();
     renderUs += (r1 - r0);
     if (!orbitalFrameActive()) { aborted = true; return; }
-    flushNativeRect(pebble_dirty::toNative(lr, gRot));
+    const pebble_dirty::Rect nr = pebble_dirty::toNative(lr, gRot);
+    qspiBus->submitTileAsync(panel, nr.x, nr.y, nr.w, nr.h);
     flushUs += (micros() - r1);
-  });
+  }, int(PebbleQSPI::kChunkPixels));
+  const uint32_t f0 = micros();
+  qspiBus->finishAsync();
+  panel->endWrite();
+  flushUs += (micros() - f0);
 
   if (aborted) {
     gPresentedOrb = false;
@@ -843,9 +871,9 @@ static void orbTask(void *) {
         if(gOrb==mode && !gHoldStreamDisplay) { present(); gPresentedOrb=false; }
       } else drawOrbitalFrame(visual,elapsedMs);
     }
-    // fw 62 liquid-glass cadence: 50 fps (20 ms) across Idle/Listen/Think/Reply,
-    // ~40 fps (25 ms) while Talking with core 1 I2S audio.
-    const uint32_t budgetMs=talking?kTalkRibbonFrameMs:20;
+    // fw 63 liquid-glass cadence: 60 fps (16 ms) across Idle/Listen/Think/Reply,
+    // ~50 fps (20 ms) while Talking with core 1 I2S audio.
+    const uint32_t budgetMs=talking?kTalkRibbonFrameMs:16;
     const uint32_t elapsed=millis()-frameStart;
     const uint32_t pauseMs=gOrb!=mode?1:talking?talkingPause:(elapsed<budgetMs?budgetMs-elapsed:1);
     const TickType_t ticks=pdMS_TO_TICKS(pauseMs);
@@ -3119,6 +3147,7 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
       pebble_glass::drawText4(gGlassBgFb, low, (LCD_WIDTH - lw) / 2, 58,
                               pebble_glass::fontCaption, 240, 185, 105, 235);
     }
+    gGlassRenderer->rebuildBgMask(gGlassBgFb);
     gGlassForceFull.store(true);
     startOrb(OrbMode::Reply);
     return;
@@ -4807,8 +4836,11 @@ bool pollProvisionLine() {
     const uint64_t gRenUs = gGlassRenderUsSum.exchange(0), gFluUs = gGlassFlushUsSum.exchange(0);
     const uint64_t gDirtySum = gGlassDirtyPctSum.exchange(0);
     const uint32_t gMaxUs = gGlassMaxUs.exchange(0);
-    Serial.printf("OK glass frames %lu avg_render_us %lu avg_flush_us %lu max_us %lu avg_dirty_pct %lu\n",
-                  (unsigned long)gFrames, (unsigned long)(gFrames ? gRenUs / gFrames : 0),
+    const uint64_t avgTotUs = gFrames ? ((gRenUs + gFluUs) / gFrames) : 0;
+    const uint32_t estFps = avgTotUs ? uint32_t(1000000ULL / avgTotUs) : 0;
+    Serial.printf("OK glass frames %lu est_fps %lu avg_us %lu avg_render_us %lu avg_flush_us %lu max_us %lu avg_dirty_pct %lu\n",
+                  (unsigned long)gFrames, (unsigned long)estFps, (unsigned long)avgTotUs,
+                  (unsigned long)(gFrames ? gRenUs / gFrames : 0),
                   (unsigned long)(gFrames ? gFluUs / gFrames : 0), (unsigned long)gMaxUs,
                   (unsigned long)(gFrames ? gDirtySum / gFrames : 0));
     // Draw time (render only, not the flush) since the last VER, then reset.
@@ -6327,6 +6359,11 @@ static void dumpScreenshotSerial() {
   }
   const OrbMode prevOrb = gOrb;
   if (prevOrb != OrbMode::Off) stopOrb();
+  // fw 63 renders live animations straight into internal-SRAM DMA buffers (no
+  // PSRAM fb writes), so materialize the current glass frame into fb for USB capture.
+  if (prevOrb != OrbMode::Off && gGlassRenderer && gGlassBgFb && gfx->getFramebuffer()) {
+    gGlassRenderer->renderTile(gfx->getFramebuffer(), gRot, gGlassBgFb, {0, 0, LCD_WIDTH, LCD_HEIGHT});
+  }
   const uint8_t *fb = reinterpret_cast<const uint8_t *>(gfx->getFramebuffer());
   if (!fb) {
     if (prevOrb != OrbMode::Off) startOrb(prevOrb);
