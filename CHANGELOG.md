@@ -8,6 +8,9 @@ Newest first. Firmware detail, install paths and device verification status live
 
 ### Added
 
+- Firmware 62: a chromatic glass bezel ring on every awake face (Idle, Listening, Thinking, Talking, and Reply), synced to the Orb theme, with 4-bit antialiased text, a radial RGB-dispersed refractive shockwave when a reply reveals, and crimson cancel glow feedback; USB `VER` adds glass frame and render/flush timing counters.
+- Firmware 62: a 16×16 even-aligned 2D dirty-tile scheduler (`ui_dirty.h`), a two-buffer 16 KB async ping-pong QSPI DMA driver (`pebble_qspi.h`), and Xtensa LX7 128-bit PIE SIMD assembly (`ui_glass_simd.h`) that replace the blocking 2 KB polling flush, verified bit-for-bit against a persistent-GRAM CO5300 host simulator (`scripts/sim-glass.py`).
+- AI Pebble iOS app 2026.12.27.1: the matching animated theme-synced chromatic glass bezel on the Talk and Orb theme screens, an expanding RGB-dispersed shockwave ripple on Talk state changes, and emerald confirm / crimson cancel glows.
 - Firmware 61: while you hold BOOT to ask, the pebble opens its secure connection in the background so the handshake is done before you let go, cutting about 0.7–0.85 s from the start of a reply (#104). Serial `VER` reports preconnect state.
 - Firmware 61: an experimental **Admin → Idle TLS preconnect** toggle keeps a warm secure connection while the pebble is awake and idle (off by default; web desk and app 2026.12.25.1, syncs over Bluetooth when linked or with the next reply, turns off in sleep) (#148).
 - Firmware 61: USB diagnostics — idle-only `SCREENSHOT` dumps the screen for `scripts/screenshot-pebble.py` to save as PNG (#149), and `PLAYTEST` / `PLAYTEST burst` run the reply player and Talking ribbon offline with synthetic audio (#150).
@@ -21,6 +24,7 @@ Newest first. Firmware detail, install paths and device verification status live
 
 ### Changed
 
+- Firmware 62: the reply screen keeps the chromatic glass bezel alive at 30–50+ FPS around 4-bit antialiased wrapped text (adaptive 30 px Bold for short answers, 20 px Regular for long scrolling stories) with the replay/stop control, and awake faces stay at 240 MHz while the orb task runs.
 - Firmware 61: all secure connections (voice, latency reports and firmware updates) verify the server certificate against ESP-IDF's Mozilla CA bundle instead of skipping the check (#129).
 - Firmware 61: Wi-Fi fallback gives a router that associates to the pebble a 15 s DHCP grace window before moving on (#151).
 - Firmware 60: the ribbon keeps moving while a reply plays and the whole reply shows when it finishes; a 16 s playback buffer (was 2 s), microphone gain 33 dB (was 37.5 dB, which clipped loud speech), 160 MHz on still screens, and diagnostics for speaker underruns, clipping and the memory TLS needs. Serial `TALKRIB 0` brings back the firmware 59 live text; `MICGAIN <dB>` tries another gain.

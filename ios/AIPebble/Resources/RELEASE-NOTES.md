@@ -1,5 +1,9 @@
 # What's New
 
+## 1.0 (2026.12.27.1)
+
+- The Talk and Orb theme screens now carry an animated, theme-synced chromatic glass bezel with a refractive shockwave ripple when the conversation changes state, plus emerald confirm and crimson cancel glows.
+
 ## 1.0 (2026.12.25.1)
 
 - Settings → Admin: new experimental **Idle TLS preconnect** toggle (for firmware 61+) to keep a warm connection while the pebble is awake and idle, synced straight over Bluetooth when linked or on the next reply.
