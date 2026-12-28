@@ -14,7 +14,7 @@ struct RibbonThemeView: View {
         @Bindable var store = store
         Form {
             Section {
-                GlassOrb(tint: store.current.swiftUIColors) {
+                GlassOrb(tint: store.current.swiftUIColors, state: previewState) {
                     RibbonOrbView(theme: store.current, state: previewState) {
                         previewState.voiced ? VoiceLevel.simulated(Date.now.timeIntervalSinceReferenceDate) : 0
                     }

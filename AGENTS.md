@@ -24,9 +24,9 @@ Any new feature or enhancement must be evaluated for whether it slows the path f
 
 Parent-desk / History / titles / **flag notify (#55)** / memory bookkeeping / **#89 latency samples** must stay **after History write** or **fully async** (`ctx.scheduler.runAfter`). Device first-audio is a **separate** `POST /v1/latency` after I2S starts — never on the open `/v1/utter` stream. Never await Resend, title LLM, latency insert, or other outbound I/O on the audio critical path. `streamWriter` must still push `REPLY_DELTA` immediately (not behind AUDIO mutations). **#55:** leave `RESEND_API_KEY` and `FLAG_NOTIFY_FROM` **unset** (do not provision Resend) so `flagNotify` stays a no-op; parent alerts wait for **iOS push** via the companion (Macs), not email/SMS. Keep the async `runAfter` plumbing.
 
-## Battery life (small cell)
+## Battery life (larger cell planned)
 
-**Battery life is a top priority.** Pair with **Latency** — a slow pebble will not get used; a dead pebble will not get used either.
+**2026-12-27 (James):** Still try to be power efficient where it is clean/free (cold light sleep, partial dirty-tile updates, fast async DMA + SIMD so the MCU sleeps between frames), **but do not let battery constraints hold back UI/UX quality** (e.g. 30–60 FPS liquid-glass animations, staying at 240 MHz while awake, keeping the chromatic bezel alive on Reply/Settings). A much larger battery is being added.
 
 **2026-11-05:** James plans a much bigger battery in a 3D printed case, so awake-time power may now be traded for features (fw 58 keeps Bluetooth up while awake). Sleep stays cold: radios off, CPU gated. Until the new case exists the small cell is still what's fitted.
 
@@ -43,6 +43,22 @@ If a change would burn more idle power, do not ship it as-is — skip it, gate i
 ## Local secrets (fresh clone)
 
 A clone does **not** include `web/.env.local` or `pebble/secrets.h` (both gitignored). Copy from the templates and fill from Convex env / another trusted machine — see README **After cloning / new machine**. Without them: `publish-firmware.py` dies (missing `FIRMWARE_PUBLISH_SECRET`), and a firmware build falls through to `secrets.example.h` (pink `usb`, placeholder Wi-Fi). Never print or commit the real values. On a machine that already has those files, do not ask the human to paste them.
+
+## Handoff — firmware 62: 30–60 FPS liquid-glass UI, async ping-pong QSPI DMA, Xtensa LX7 PIE SIMD, CO5300 simulator; iOS 2026.12.27.1 (2026-12-27)
+
+Completed all three phases of the 30–60 FPS liquid-glass upgrade (inspired by the ESP32-S3 30+ FPS glass motion demo) and shipped both OTA firmware 62 and iOS `1.0 (2026.12.27.1)`. Hardware verification on the puck and iOS build remain pending.
+
+- **Phase 1 — 2D Dirty-Tile Scheduler & CO5300 Simulator (`pebble/include/ui_dirty.h`, `pebble/tests/glass_sim.cpp`, `scripts/sim-glass.py`):** 16×16 even-aligned 2D tile grid (`DirtyTracker`, 120-byte `TileMask`, precomputed circular/annulus culling, horizontal + vertical span merging across `rot 0..3`) plus **`PanelSim`** (persistent CO5300 GRAM simulator asserting even `CASET`/`PASET` alignment). Verified 0 pixel mismatches across `rot 0..3` under ASan/UBSan; exports `docs/ui-preview/glass-contact.png` + `docs/ui-preview/glass-sim-60fps.mp4`.
+- **Phase 2 — Async Ping-Pong QSPI DMA Flusher (`pebble/include/pebble_qspi.h`):** drop-in `Arduino_DataBus` replacement for `Arduino_ESP32QSPI` (`PebbleQSPI`, 40 MHz GPIO-matrix-safe clock, `queue_size = 2`, two 16 KB internal DMA ping-pong buffers = 32 KB total). `writePixels` and `writeNativeRectPixels` overlap CPU byte-swapping of chunk `N+1` with QSPI DMA transfer of chunk `N` via `spi_device_queue_trans`, and pack rotated native sub-rects contiguously into 16 KB bursts (eliminating `flushRows`'s 466-call CS-toggle penalty on `rot 90`/`270`).
+- **Phase 3 — Xtensa LX7 PIE 128-bit SIMD Assembly (`pebble/include/ui_glass_simd.h`) + Fixed-Point Liquid-Glass Engine (`pebble/include/ui_glass.h`, `pebble/include/ui_glass_font.h`, `scripts/build-glass-font.py`):**
+  - `pebble_simd::bswap16Pixels`: `ee.vld.128.ip` + `ee.vunzip.8` + `ee.vzip.8` + `ee.vst.128.ip` swaps 16 RGB565 pixels (32 bytes) per loop iteration into DMA buffers (verified in `firmware.elf` disassembly).
+  - `pebble_simd::bezelMulAdd8`: `wsr.sar 8` + `ee.vmul.s16` + `ee.vadds.s16` blends 8 bezel pixels at a time on the bezel-only fast path (verified in `firmware.elf` disassembly).
+  - Internal-SRAM `GlassHot` LUTs (~10.5 KB: polar `sqrtLut`/`invR`/`invMax`/`atanLut`, 0.25 px subpixel bezel radial LUTs, filmic tone-map, Gaussian LUT) while `GlassRenderer` (~20 KB) and `gGlassBgFb` (434 KB) live in OPI PSRAM.
+  - **Firmware integration (`pebble/src/main.cpp`, `FW_VERSION=62`):** `OrbMode::Reply` keeps the chromatic glass bezel alive at 30–50+ FPS (`budgetMs = 20 ms`, Talking `25 ms` with `UnderrunWindow` fallback intact) around crisp 4-bit antialiased wrapped reply text (adaptive 30 px Bold for ≤5-line answers, 20 px Regular for long scrolling stories) + translucent Replay/Stop button. Fresh reply reveal triggers a 0.72 s radial RGB-dispersed refractive glass shockwave (`gGlassRippleReq`); BOOT cancel triggers a 0.65 s rising crimson cancel glow + X (`gGlassCancelAtMs`). `VER` adds `OK glass frames N avg_render_us N avg_flush_us N max_us N avg_dirty_pct N`. Awake faces stay at 240 MHz while `gOrbTask` runs; light sleep remains completely cold.
+- **iOS `1.0 (2026.12.27.1)` (`ios/AIPebble/Views/Ribbon/GlassOrb.swift`, `TalkView.swift`, `RibbonThemeView.swift`, `project.yml`):** upgraded `GlassOrb` with animated theme-synced chromatic glass bezel, expanding RGB-dispersed shockwave ripple on Talk state transitions, and emerald confirm / rising crimson cancel glows (pure SwiftUI, no `.metal`). Simulator build succeeded; archived and uploaded to TestFlight (`https://testflight.apple.com/v1/app/6829080121`).
+- **Verification:** all 10 host C++/Python tests pass (`glass_sim` ASan/UBSan 0 mismatches `rot 0..3`, `ribbon_test`, `ui_draw_test`, `talking_test`, `motion_test`, `panel_bus_test.py`, `phone_radio_test.py`, `talk_text_test.py`, `last_reply_test.py`, `offline_startup_test.py`); ESP32-S3 PlatformIO build succeeded (RAM 95,148 / 327,680 = 29.0%, Flash 1,706,231 / 6,553,600 = 26.0%, real `pebble/secrets.h` embedded).
+- **Release (2026-12-27):** fw 62 published to dev `industrious-peacock-158`: **1,736,368 bytes**, SHA256 `adcbbc95da5dec0383e91ffc320891fb1b96977c6ced7c540945ecbd04ea63ba`. iOS `1.0 (2026.12.27.1)` uploaded to TestFlight.
+- **Puck state:** published fw 62 available for OTA (`BOOT+PWR → Device → Firmware → Check for updates → Yes`); James's puck awaiting OTA update and hardware FPS/`VER` check. iOS on TestFlight is **2026.12.27.1**.
 
 ## Handoff — firmware 61: TLS preconnect (#104/#148), real TLS cert verification (#129), USB screenshot (#149), offline playtest (#150), Wi-Fi DHCP grace (#151); app 2026.12.25.1 (2026-12-25)
 

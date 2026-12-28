@@ -10,6 +10,8 @@
 #include "ui_update.h"
 #include "ui_talking.h"
 #include "ui_ribbon.h"
+#include "ui_dirty.h"
+#include "ui_glass.h"
 #include "mic_level.h"
 #include "session_view.h"
 namespace ui = pebble_ui;
@@ -40,6 +42,7 @@ namespace ui = pebble_ui;
 #include <Wire.h>
 #include <ESP_I2S.h>
 #include "Arduino_GFX_Library.h"
+#include "pebble_qspi.h"
 #include "pin_config.h"
 #include "XPowersLib.h"
 #include "TouchDrvCSTXXX.hpp"
@@ -65,8 +68,9 @@ static const int SAMPLE_RATE = 16000;
 static const int MAX_SECONDS = 12;
 static const size_t MAX_SAMPLES = SAMPLE_RATE * MAX_SECONDS;
 
-Arduino_DataBus *bus = new Arduino_ESP32QSPI(
+PebbleQSPI *qspiBus = new PebbleQSPI(
     LCD_CS, LCD_SCLK, LCD_SDIO0, LCD_SDIO1, LCD_SDIO2, LCD_SDIO3);
+Arduino_DataBus *bus = qspiBus;
 // CO5300 MADCTL has MX/MY only — no 90° hardware rotate. Draw into a
 // PSRAM canvas (logical 0°) and blit; gRot 0–3 is 0/90/180/270 CW.
 Arduino_CO5300 *panel = new Arduino_CO5300(
@@ -311,7 +315,7 @@ static void stopRttClock();
 static void pollLatencyReport();
 static void applyMetaTid(const String &json, bool rttOn);
 
-enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup, Talking };
+enum class OrbMode : uint8_t { Off, Idle, Listening, Thinking, Startup, Talking, Reply };
 static volatile OrbMode gOrb = OrbMode::Off;
 
 // Motion and last-presented state have one owner: the existing core0 orb task.
@@ -332,7 +336,7 @@ static uint32_t gTalkRibbonFrames = 0, gTalkRibbonMaxUs = 0, gTalkRibbonHolds = 
 // Underruns already counted when the ribbon drew its first Talking frame: a
 // network gap at the very start of the reply is not the ribbon's doing.
 static uint32_t gTalkRibbonUnderBase = 0;
-static const uint32_t kTalkRibbonFrameMs = 66;  // ~15 fps, drawing included
+static const uint32_t kTalkRibbonFrameMs = 25;  // ~40 fps liquid-glass talking, drawing included
 // Reply loudness (0..1000) from the PCM worker, one store per 16 ms chunk.
 static std::atomic<uint16_t> gReplyLevel{0};
 static bool orbitalFrameActive() {
@@ -390,37 +394,345 @@ static pebble_motion::State visualState(OrbMode mode) {
   return mode==OrbMode::Startup?S::Startup:mode==OrbMode::Listening?S::Listening:
          mode==OrbMode::Thinking?S::Thinking:mode==OrbMode::Talking?S::Talking:S::Idle;
 }
-// Send only logical rows [top, bottom) of the canvas to the panel. With a 90°
-// or 270° rotation those rows are native columns, so open one address window
-// over them and stream each native row's slice (no copy, no extra buffer).
+static int orbChromeKey(OrbMode mode);
+static bool gPrismActive = false;
+static uint32_t gPrismMs = 0;
+static int32_t gPrismHandoffMs = -1;
+
+// fw 62 liquid-glass engine (PSRAM renderer + 434 KB static bgFb; hot polar &
+// bezel LUTs live in internal SRAM via pebble_glass::glassHot()).
+static pebble_glass::GlassRenderer *gGlassRenderer = nullptr;
+static uint16_t *gGlassBgFb = nullptr;
+static bool gGlassUnavailable = false;
+static pebble_dirty::DirtyTracker gGlassDirty;
+static std::atomic<bool> gGlassForceFull{true};
+static std::atomic<bool> gGlassRippleReq{false};
+static std::atomic<uint32_t> gGlassCancelAtMs{0};
+static std::atomic<uint32_t> gGlassConfirmAtMs{0};
+static float gGlassTimeSec = 0.0f;
+static bool gGlassRippleActive = false;
+static float gGlassRippleStartSec = 0.0f;
+static int gGlassCaptionKey = -999;
+static std::atomic<uint32_t> gGlassFrames{0}, gGlassMaxUs{0};
+static std::atomic<uint64_t> gGlassRenderUsSum{0}, gGlassFlushUsSum{0}, gGlassDirtyPctSum{0};
+
+static pebble_glass::GlassRenderer *glassRenderer() {
+  if (gGlassRenderer || gGlassUnavailable) return gGlassRenderer;
+  void *rmem = heap_caps_malloc(sizeof(pebble_glass::GlassRenderer), MALLOC_CAP_SPIRAM);
+  uint16_t *bg = static_cast<uint16_t *>(
+      heap_caps_calloc(size_t(LCD_WIDTH) * size_t(LCD_HEIGHT), sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+  if (!rmem || !bg) {
+    if (rmem) heap_caps_free(rmem);
+    if (bg) heap_caps_free(bg);
+    gGlassUnavailable = true;
+    Serial.println("glass renderer alloc failed; ribbon fallback");
+    return nullptr;
+  }
+  gGlassRenderer = new (rmem) pebble_glass::GlassRenderer();
+  gGlassBgFb = bg;
+  gGlassDirty.reset();
+  return gGlassRenderer;
+}
+
+static void flushNativeRect(const pebble_dirty::Rect &nr) {
+  uint16_t *fb = gfx->getFramebuffer();
+  panel->startWrite();
+  panel->writeAddrWindow(nr.x, nr.y, nr.w, nr.h);
+  qspiBus->writeNativeRectPixels(fb, LCD_WIDTH, nr.x, nr.y, nr.w, nr.h);
+  panel->endWrite();
+}
+
+// Send only logical rows [top, bottom) of the canvas to the panel using async
+// ping-pong DMA + PIE SIMD byte-swapping (eliminates 466-call rot 90 penalty).
 static void flushRows(int top, int bottom) {
   top = std::max(0, top) & ~1;
   bottom = std::min<int>(LCD_HEIGHT, (bottom + 1) & ~1);
   if (bottom <= top) return;
   const pebble_talking::Patch r(nullptr, 0, top, LCD_WIDTH, bottom - top, gRot);
-  uint16_t *fb = gfx->getFramebuffer();
-  if (r.nw == LCD_WIDTH) {
-    panel->draw16bitRGBBitmap(0, r.ny, fb + r.ny * LCD_WIDTH, LCD_WIDTH, r.nh);
-    return;
-  }
-  panel->startWrite();
-  panel->writeAddrWindow(r.nx, r.ny, r.nw, r.nh);
-  for (int y = 0; y < r.nh; ++y) bus->writePixels(fb + (r.ny + y) * LCD_WIDTH + r.nx, r.nw);
-  panel->endWrite();
+  flushNativeRect({r.nx, r.ny, r.nw, r.nh});
 }
 
-static int orbChromeKey(OrbMode mode);
+// Draw a filled circle into logical 0-deg RGB565 bgFb (for Reply transport disc).
+static void bgFillDisc(uint16_t *bg, int cx, int cy, int rad, uint16_t color) {
+  const int r2 = rad * rad;
+  for (int dy = -rad; dy <= rad; ++dy) {
+    const int y = cy + dy;
+    if (y < 0 || y >= LCD_HEIGHT) continue;
+    uint16_t *row = bg + y * LCD_WIDTH;
+    for (int dx = -rad; dx <= rad; ++dx) {
+      const int x = cx + dx;
+      if (x < 0 || x >= LCD_WIDTH) continue;
+      if (dx * dx + dy * dy <= r2) row[x] = color;
+    }
+  }
+}
+
+static void bgFillRect(uint16_t *bg, int x0, int y0, int w, int h, uint16_t color) {
+  for (int y = std::max(0, y0); y < std::min<int>(LCD_HEIGHT, y0 + h); ++y) {
+    uint16_t *row = bg + y * LCD_WIDTH;
+    for (int x = std::max(0, x0); x < std::min<int>(LCD_WIDTH, x0 + w); ++x) row[x] = color;
+  }
+}
+
+static void bgDrawPlayTriangle(uint16_t *bg, int cx, int cy, uint16_t color) {
+  for (int dy = -11; dy <= 11; ++dy) {
+    const int span = (20 * (12 - std::abs(dy))) / 12;
+    bgFillRect(bg, cx - 7, cy + dy, std::max(2, span), 1, color);
+  }
+}
+
+static void updateGlassOrbCaption(OrbMode mode, const pebble_ribbon::PrismPose *prism, int chromeKey) {
+  if (!gGlassBgFb || mode == OrbMode::Reply) return;
+  const int capKey = (int(mode) << 16) ^ (chromeKey & 0x7FFF) ^
+                     (prism ? (prism->hold > 0.5f ? 0x8000 : 0x4000) : 0);
+  if (capKey == gGlassCaptionKey && !gGlassForceFull.load()) return;
+  gGlassCaptionKey = capKey;
+  std::memset(gGlassBgFb, 0, size_t(LCD_WIDTH) * size_t(LCD_HEIGHT) * sizeof(uint16_t));
+
+  const char *caption = nullptr;
+  const char *sub = nullptr;
+  if (prism) {
+    caption = prism->hold > 0.5f ? "Hold to talk" : "Starting up";
+  } else if (mode == OrbMode::Startup) {
+    caption = "Starting up";
+  } else if (mode == OrbMode::Idle) {
+    caption = "Hold to talk";
+  } else if (mode == OrbMode::Listening) {
+    caption = "Listening";
+    sub = "Release to send";
+  } else if (mode == OrbMode::Thinking) {
+    caption = "Let's find out";
+  } else if (mode == OrbMode::Talking) {
+    caption = "Speaking";
+  }
+  if (caption) {
+    const int tw = pebble_glass::textWidth4(caption, pebble_glass::fontCaption);
+    pebble_glass::drawText4(gGlassBgFb, caption, (LCD_WIDTH - tw) / 2, 356,
+                            pebble_glass::fontCaption, 175, 194, 206, 225);
+  }
+  if (sub) {
+    const int sw = pebble_glass::textWidth4(sub, pebble_glass::fontCaption);
+    pebble_glass::drawText4(gGlassBgFb, sub, (LCD_WIDTH - sw) / 2, 386,
+                            pebble_glass::fontCaption, 130, 148, 160, 190);
+  }
+  // Low-battery pill or live RTT timer painted cleanly into top safe zone.
+  if (mode == OrbMode::Idle && gBatWarn) {
+    const char *low = "Low battery";
+    const int lw = pebble_glass::textWidth4(low, pebble_glass::fontCaption);
+    pebble_glass::drawText4(gGlassBgFb, low, (LCD_WIDTH - lw) / 2, 62,
+                            pebble_glass::fontCaption, 240, 185, 105, 235);
+  } else if (mode != OrbMode::Idle && mode != OrbMode::Talking && gRtt &&
+             (gRttStartMs || gRttHoldMs)) {
+    const uint32_t ms = gRttStartMs ? (millis() - gRttStartMs) : gRttHoldMs;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%.1fs", ms / 1000.0f);
+    const int rw = pebble_glass::textWidth4(buf, pebble_glass::fontCaption);
+    pebble_glass::drawText4(gGlassBgFb, buf, (LCD_WIDTH - rw) / 2, 62,
+                            pebble_glass::fontCaption, 145, 170, 185, 220);
+  }
+  gGlassDirty.markOnceRect(60, 48, LCD_WIDTH - 60, LCD_HEIGHT - 48);
+}
+
+static bool drawGlassOrbFrame(OrbMode mode, uint32_t elapsedMs) {
+  pebble_glass::GlassRenderer *glass = glassRenderer();
+  if (!glass) return false;
+  if (!orbitalFrameActive()) return true;
+
+  const uint32_t stepMs = std::min<uint32_t>(elapsedMs, 100u);
+  const float dt = float(stepMs) / 1000.0f;
+  gGlassTimeSec += dt;
+  if (gGlassTimeSec > 3600.0f) gGlassTimeSec -= 3600.0f;
+
+  // Prism startup handoff state (kept compatible with existing setup readiness).
+  if (mode == OrbMode::Startup) {
+    if (!gPrismActive) { gPrismActive = true; gPrismMs = 0; gPrismHandoffMs = -1; }
+    else gPrismMs += stepMs;
+  } else if (gPrismActive) {
+    if (mode != OrbMode::Idle) gPrismActive = false;
+    else { gPrismMs += stepMs; gPrismHandoffMs = gPrismHandoffMs < 0 ? 0 : gPrismHandoffMs + int32_t(stepMs); }
+  }
+  pebble_ribbon::PrismPose prism{};
+  if (gPrismActive) {
+    prism = pebble_ribbon::prismPose(gPrismMs / 1000.0f, gPrismHandoffMs < 0 ? -1.0f : gPrismHandoffMs / 1000.0f);
+    if (prism.done) gPrismActive = false;
+  }
+
+  using RS = pebble_ribbon::State;
+  const RS rs = mode == OrbMode::Listening ? RS::Listening
+              : mode == OrbMode::Thinking  ? RS::Thinking
+              : mode == OrbMode::Talking   ? RS::Talking
+                                           : RS::Idle;
+  const uint16_t voice = mode == OrbMode::Talking ? gReplyLevel.load()
+                       : mode == OrbMode::Listening ? gMicLevel.load()
+                                                    : 0;
+  gRibbonMotion.advance(stepMs, rs, gRibbonTheme, voice / 1000.0f);
+
+  const bool forceFull = !gPresentedOrb || gGlassForceFull.exchange(false);
+  if (forceFull) {
+    gGlassDirty.reset();
+    gGlassCaptionKey = -999;
+  }
+  gGlassDirty.beginFrame();
+
+  const int chromeKey = orbChromeKey(mode);
+  if (mode != OrbMode::Reply) {
+    updateGlassOrbCaption(mode, gPrismActive ? &prism : nullptr, chromeKey);
+  }
+
+  // Trigger radial refractive shockwave when requested (e.g. Reply reveal).
+  if (gGlassRippleReq.exchange(false)) {
+    gGlassRippleActive = true;
+    gGlassRippleStartSec = gGlassTimeSec;
+  }
+
+  pebble_glass::FrameState st;
+  st.timeSec = gGlassTimeSec;
+  st.theme = gRibbonTheme;
+  st.bezelAlpha = 1.0f;
+  st.bezelIntensity = 1.0f;
+  st.bezelSpeed = 1.0f;
+  st.bezelWidth = 1.0f;
+  st.textOpacity = 1.0f;
+  st.wavePhase = gRibbonMotion.phase;
+  st.waveRipple = gRibbonMotion.ripple;
+  st.voiceLevel = gRibbonMotion.level;
+
+  switch (mode) {
+    case OrbMode::Startup:
+      st.mode = pebble_glass::Mode::Idle;
+      st.waveAlpha = 0.65f + 0.25f * prism.bright;
+      st.bezelAlpha = 0.45f + 0.55f * prism.spread;
+      st.bezelIntensity = 0.85f;
+      st.bezelWidth = 0.82f;
+      break;
+    case OrbMode::Idle:
+      st.mode = pebble_glass::Mode::Idle;
+      st.waveAlpha = gPrismActive ? (0.65f + 0.35f * prism.spread) : 0.78f;
+      st.voiceLevel = 0.08f + 0.06f * std::sin(gGlassTimeSec * 1.4f);
+      st.bezelIntensity = 0.86f;
+      st.bezelWidth = 0.88f;
+      break;
+    case OrbMode::Listening:
+      st.mode = pebble_glass::Mode::Listening;
+      st.waveAlpha = 1.0f;
+      st.bezelIntensity = 0.96f + 0.35f * gRibbonMotion.level;
+      st.bezelWidth = 0.95f + 0.22f * gRibbonMotion.level;
+      st.bezelSpeed = 1.15f;
+      break;
+    case OrbMode::Thinking:
+      st.mode = pebble_glass::Mode::Thinking;
+      st.waveAlpha = 0.92f;
+      st.voiceLevel = 0.30f + 0.22f * std::sin(gGlassTimeSec * 4.2f);
+      st.bezelIntensity = 1.15f;
+      st.bezelSpeed = 2.4f;
+      st.bezelWidth = 1.08f;
+      break;
+    case OrbMode::Talking:
+      st.mode = pebble_glass::Mode::Listening;
+      st.waveAlpha = 1.0f;
+      st.bezelIntensity = 0.95f + 0.32f * gRibbonMotion.level;
+      st.bezelWidth = 0.92f + 0.20f * gRibbonMotion.level;
+      st.bezelSpeed = 1.05f;
+      break;
+    case OrbMode::Reply:
+      st.mode = pebble_glass::Mode::Reply;
+      st.waveAlpha = 0.0f;
+      st.bezelIntensity = 0.98f;
+      st.bezelWidth = 0.98f;
+      st.bezelSpeed = 0.95f;
+      break;
+    default:
+      break;
+  }
+
+  // Active radial RGB-dispersed refractive shockwave (0.72 s ease-out sweep).
+  if (gGlassRippleActive) {
+    const float u = (gGlassTimeSec - gGlassRippleStartSec) / 0.72f;
+    if (u >= 1.0f || u < 0.0f) {
+      gGlassRippleActive = false;
+    } else {
+      const float inv = 1.0f - u;
+      const float eased = 1.0f - inv * inv * inv;
+      st.rippleActive = true;
+      st.rippleRadius = eased * 246.0f;
+      st.rippleWidth = 34.0f;
+      st.rippleStrength = 17.0f * (1.0f - 0.28f * u);
+      st.rippleCaustic = 1.10f * (1.0f - 0.35f * u);
+    }
+  }
+
+  // Transient crimson cancel cue (0.65 s smooth rise + fade).
+  const uint32_t cancelAt = gGlassCancelAtMs.load();
+  if (cancelAt) {
+    const uint32_t age = millis() - cancelAt;
+    if (age < 650u) {
+      const float u = float(age) / 650.0f;
+      st.cancelMix = u < 0.25f ? (u / 0.25f) : (1.0f - (u - 0.25f) / 0.75f);
+    } else {
+      gGlassCancelAtMs.store(0);
+    }
+  }
+  // Transient emerald confirm cue (0.75 s smooth rise + fade).
+  const uint32_t confirmAt = gGlassConfirmAtMs.load();
+  if (confirmAt) {
+    const uint32_t age = millis() - confirmAt;
+    if (age < 750u) {
+      const float u = float(age) / 750.0f;
+      st.confirmMix = u < 0.22f ? (u / 0.22f) : (1.0f - (u - 0.22f) / 0.78f);
+    } else {
+      gGlassConfirmAtMs.store(0);
+    }
+  }
+
+  const uint32_t t0 = micros();
+  glass->prepareFrame(st, gGlassDirty);
+  gGlassDirty.finalize();
+
+  uint16_t *fb = gfx->getFramebuffer();
+  uint32_t renderUs = 0, flushUs = 0;
+  bool aborted = false;
+  const pebble_dirty::FrameStats stats = gGlassDirty.forEachSpan([&](const pebble_dirty::Rect &lr) {
+    if (aborted) return;
+    if (!orbitalFrameActive()) { aborted = true; return; }
+    const uint32_t r0 = micros();
+    glass->renderTile(fb, gRot, gGlassBgFb, lr);
+    const uint32_t r1 = micros();
+    renderUs += (r1 - r0);
+    if (!orbitalFrameActive()) { aborted = true; return; }
+    flushNativeRect(pebble_dirty::toNative(lr, gRot));
+    flushUs += (micros() - r1);
+  });
+
+  if (aborted) {
+    gPresentedOrb = false;
+    gGlassForceFull.store(true);
+    return true;
+  }
+
+  const uint32_t totalUs = micros() - t0;
+  gGlassFrames.fetch_add(1);
+  gGlassRenderUsSum.fetch_add(renderUs);
+  gGlassFlushUsSum.fetch_add(flushUs);
+  gGlassDirtyPctSum.fetch_add(uint32_t(stats.dirtyPct + 0.5f));
+  uint32_t prevMax = gGlassMaxUs.load();
+  if (totalUs > prevMax) gGlassMaxUs.store(totalUs);
+
+  // Keep existing ribbon telemetry populated so VER / PLAYTEST stay familiar.
+  if (renderUs > gRibbonMaxUs.load()) gRibbonMaxUs.store(renderUs);
+  gRibbonSumMs.fetch_add(renderUs / 1000);
+  gRibbonFrames.fetch_add(1);
+
+  gPresentedMotion = gOrbMotion;
+  gPresentedOrb = true;
+  return true;
+}
+
 // fw 59: the ribbon covers a band of rows. When nothing else on the face is
 // changing, clear and resend just last frame's band plus this one's (about a
 // third of the screen) instead of all 434 KB, which took 58 ms per frame over
 // QSPI. Fades, the startup reveal, the debug timer, a battery-pill change or
 // a fresh face (anything drew over the canvas) take the full path.
 static int gRibbonPrevTop = 0, gRibbonPrevBottom = 0, gRibbonChromeKey = -2;
-// fw 59 Prism startup (James's pick): runs while gOrb is Startup, then 1.3 s of
-// hand-off once setup is done. Holding to talk ends it at once.
-static bool gPrismActive = false;
-static uint32_t gPrismMs = 0;
-static int32_t gPrismHandoffMs = -1;
 
 static bool drawRibbonCaptions(const pebble_ribbon::PrismPose *prism) {
   if (!prism) return ui::orbitalCaptions(*gfx,gOrbMotion,orbitalFrameActive);
@@ -431,6 +743,7 @@ static bool drawRibbonCaptions(const pebble_ribbon::PrismPose *prism) {
 static void drawOrbitalFrame(OrbMode mode, uint32_t elapsedMs) {
   gRenderingMode=mode;
   if(!orbitalFrameActive()) return;
+  if (drawGlassOrbFrame(mode, elapsedMs)) return;
   pebble_ribbon::Renderer *ribbon=ribbonRenderer();
   if(!ribbon) {
     if(!ui::orbital(*gfx,gOrbMotion,orbitalFrameActive)) return;
@@ -517,21 +830,22 @@ static void orbTask(void *) {
     if(talking) {
       talkingPause=drawTalkingTurn(elapsedMs); // ribbon, or the fw 59 text as fallback
     } else {
-      pebble_ribbon::Renderer *ribbon=ribbonRenderer();
-      // The ribbon has its own Prism hand-off; skip the orbit's contract/expand.
-      if(ribbon && gOrbMotion.state==pebble_motion::State::Startup && visual!=OrbMode::Startup) {
+      const bool modern = glassRenderer() != nullptr || ribbonRenderer() != nullptr;
+      // Glass/ribbon has its own Prism hand-off; skip the orbit's contract/expand.
+      if(modern && gOrbMotion.state==pebble_motion::State::Startup && visual!=OrbMode::Startup) {
         gOrbMotion.settle(visualState(visual));
       }
       gOrbMotion.request(visualState(visual));
       gOrbMotion.advance(elapsedMs);
-      if(!ribbon && gOrbMotion.state==pebble_motion::State::Startup) {
+      if(!modern && gOrbMotion.state==pebble_motion::State::Startup) {
         pebble_startup::ignition(*gfx,uint32_t(gOrbMotion.age*1000),false,
             gOrbMotion.scale,gOrbMotion.reveal(),int(gOrbMotion.phase));
         if(gOrb==mode && !gHoldStreamDisplay) { present(); gPresentedOrb=false; }
       } else drawOrbitalFrame(visual,elapsedMs);
     }
-    // Preserve fw44 idle/active cadence, with drawing included and no catch-up.
-    const uint32_t budgetMs=talking?125:visual==OrbMode::Idle?80:40;
+    // fw 62 liquid-glass cadence: 50 fps (20 ms) across Idle/Listen/Think/Reply,
+    // ~40 fps (25 ms) while Talking with core 1 I2S audio.
+    const uint32_t budgetMs=talking?kTalkRibbonFrameMs:20;
     const uint32_t elapsed=millis()-frameStart;
     const uint32_t pauseMs=gOrb!=mode?1:talking?talkingPause:(elapsed<budgetMs?budgetMs-elapsed:1);
     const TickType_t ticks=pdMS_TO_TICKS(pauseMs);
@@ -2752,6 +3066,64 @@ static void paintSpeech(bool followEnd, bool showRepeat) {
   int last = first + kSpeechVis;
   if (last > gSpeechN) last = gSpeechN;
 
+  // fw 62: paint crisp 4-bit antialiased text + glass Replay/Stop disc into
+  // gGlassBgFb and run OrbMode::Reply so the chromatic glass bezel stays alive
+  // at 30-50+ FPS around the answer (with refractive ripple on fresh replies!).
+  if (glassRenderer() && gGlassBgFb) {
+    std::memset(gGlassBgFb, 0, size_t(LCD_WIDTH) * size_t(LCD_HEIGHT) * sizeof(uint16_t));
+    const bool transport = showRepeat && showTransport();
+    const bool useBold = (gSpeechN <= 5) && !gSpeechEyebrow;
+    bool fitsBold = useBold;
+    if (fitsBold) {
+      for (int i = first; i < last; ++i) {
+        if (pebble_glass::textWidth4(gSpeechLines[i].c_str(), pebble_glass::fontBody) > 304) {
+          fitsBold = false;
+          break;
+        }
+      }
+    }
+    const pebble_glass::Font4 &font = fitsBold ? pebble_glass::fontBody : pebble_glass::fontCaption;
+    const int lineH = fitsBold ? 38 : 30;
+    const int visCount = last - first;
+    const int totalH = visCount * lineH;
+    int y0 = (LCD_HEIGHT - totalH) / 2;
+    if (transport && y0 + totalH > kRepeatY - 12) y0 = kRepeatY - 12 - totalH;
+    if (y0 < 78) y0 = 78;
+
+    for (int i = first; i < last; ++i) {
+      const char *lineStr = gSpeechLines[i].c_str();
+      const int tw = pebble_glass::textWidth4(lineStr, font);
+      const int lx = std::max(54, (LCD_WIDTH - tw) / 2);
+      const bool isEyebrow = (i == 0 && gSpeechEyebrow && first == 0);
+      pebble_glass::drawText4(gGlassBgFb, lineStr, lx, y0 + (i - first) * lineH, font,
+                              isEyebrow ? 130 : 244, isEyebrow ? 195 : 247, isEyebrow ? 255 : 252, 255);
+    }
+
+    if (gSpeechScroll > 0 && !gBatWarn) {
+      bgFillRect(gGlassBgFb, 227, 56, 12, 4, pebble_glass::packRgb565(95, 165, 240));
+    }
+    if (gSpeechN > first + kSpeechVis) {
+      bgFillRect(gGlassBgFb, 227, 344, 12, 4, pebble_glass::packRgb565(95, 165, 240));
+    }
+    if (transport) {
+      bgFillDisc(gGlassBgFb, kBtnCx, kBtnCy, kBtnR, pebble_glass::packRgb565(22, 34, 52));
+      if (showStopBtn()) {
+        bgFillRect(gGlassBgFb, kBtnCx - 10, kBtnCy - 10, 20, 20, pebble_glass::packRgb565(255, 165, 110));
+      } else {
+        bgDrawPlayTriangle(gGlassBgFb, kBtnCx, kBtnCy, pebble_glass::packRgb565(205, 232, 255));
+      }
+    }
+    if (gBatWarn) {
+      const char *low = "Low battery";
+      const int lw = pebble_glass::textWidth4(low, pebble_glass::fontCaption);
+      pebble_glass::drawText4(gGlassBgFb, low, (LCD_WIDTH - lw) / 2, 58,
+                              pebble_glass::fontCaption, 240, 185, 105, 235);
+    }
+    gGlassForceFull.store(true);
+    startOrb(OrbMode::Reply);
+    return;
+  }
+
   const int16_t y0 = speechTopFor(gSpeechN, showRepeat && showTransport());
 
   int16_t y = y0;
@@ -4431,6 +4803,14 @@ bool pollProvisionLine() {
     }
     Serial.printf("OK cpu mhz %lu switches %lu\n", (unsigned long)gCpuMhz,
                   (unsigned long)gCpuSwitches);
+    const uint32_t gFrames = gGlassFrames.exchange(0);
+    const uint64_t gRenUs = gGlassRenderUsSum.exchange(0), gFluUs = gGlassFlushUsSum.exchange(0);
+    const uint64_t gDirtySum = gGlassDirtyPctSum.exchange(0);
+    const uint32_t gMaxUs = gGlassMaxUs.exchange(0);
+    Serial.printf("OK glass frames %lu avg_render_us %lu avg_flush_us %lu max_us %lu avg_dirty_pct %lu\n",
+                  (unsigned long)gFrames, (unsigned long)(gFrames ? gRenUs / gFrames : 0),
+                  (unsigned long)(gFrames ? gFluUs / gFrames : 0), (unsigned long)gMaxUs,
+                  (unsigned long)(gFrames ? gDirtySum / gFrames : 0));
     // Draw time (render only, not the flush) since the last VER, then reset.
     const uint32_t frames = gRibbonFrames.exchange(0), sumMs = gRibbonSumMs.exchange(0);
     Serial.printf("OK ribbon n %d frames %lu avg_ms %lu max_us %lu\n", int(gRibbonSaved.n),
@@ -4982,6 +5362,7 @@ static void restoreAfterCancel() {
   showCanceled();
   waitBootReleased();
   discardPwrEvents();
+  gGlassCancelAtMs.store(millis());
   if (gLastReply.length()) {
     showLastReply();
   } else {
@@ -5644,7 +6025,7 @@ static uint32_t drawTalkingTurn(uint32_t elapsedMs) {
     gTalkRibbonId=snap.id;
     gTalkRibbonFrames=gTalkRibbonMaxUs=gTalkRibbonHolds=gTalkRibbonLastUs=0;
     gTalkRibbonStarted=false;
-    gTalkRibbonOn=gTalkRibbonPref && ribbonRenderer();
+    gTalkRibbonOn=gTalkRibbonPref && (glassRenderer() || ribbonRenderer());
     gTalkRibbonEnd=gTalkRibbonOn?nullptr:gTalkRibbonPref?"no-renderer":"off";
   }
   if(!gTalkRibbonOn) return drawTalkingFrame();
@@ -6763,6 +7144,7 @@ void loop() {
     return;
   }
   gSpeechBody = "";
+  gGlassRippleReq.store(true);
   showLastReply();
   if (bootStopped) waitBootReleased();
   discardPwrEvents();

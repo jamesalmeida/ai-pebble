@@ -9,6 +9,10 @@ struct TalkView<Toolbar: ToolbarContent>: View {
     @Environment(AppSession.self) private var session
     @State private var talk: TalkSession?
     @State private var holding = false
+    @State private var rippleCount = 0
+    @State private var confirmCount = 0
+    @State private var cancelCount = 0
+    @State private var lastPhase: TalkSession.Phase = .idle
 
     var body: some View {
         NavigationStack {
@@ -44,7 +48,13 @@ struct TalkView<Toolbar: ToolbarContent>: View {
 
     private func content(_ talk: TalkSession) -> some View {
         VStack(spacing: 16) {
-            GlassOrb(tint: session.themes.current.swiftUIColors) {
+            GlassOrb(
+                tint: session.themes.current.swiftUIColors,
+                state: ribbonState(talk.phase),
+                rippleTrigger: rippleCount,
+                confirmTrigger: confirmCount,
+                cancelTrigger: cancelCount
+            ) {
                 RibbonOrbView(theme: session.themes.current, state: ribbonState(talk.phase)) {
                     talk.voiceLevel()
                 }
@@ -52,6 +62,17 @@ struct TalkView<Toolbar: ToolbarContent>: View {
             .frame(maxWidth: 420)
             .padding(.horizontal, 24)
             .padding(.top, 8)
+            .onChange(of: talk.phase) { oldPhase, newPhase in
+                if oldPhase == .thinking && newPhase == .talking {
+                    rippleCount += 1
+                } else if oldPhase == .talking && newPhase == .idle && !talk.reply.isEmpty {
+                    rippleCount += 1
+                    confirmCount += 1
+                } else if (oldPhase == .thinking || oldPhase == .talking) && newPhase == .idle && talk.reply.isEmpty {
+                    cancelCount += 1
+                }
+                lastPhase = newPhase
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
