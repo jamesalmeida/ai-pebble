@@ -116,4 +116,111 @@ inline void bezelMulAdd8(int16_t out[8],
 #endif
 }
 
+// Zero `count16B` 16-byte blocks (must be 16-byte aligned) using PIE ee.zero.q.
+inline void zeroBlocks16(void *ptr, size_t count16B) {
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(__XTENSA__)
+  if (!count16B) return;
+  uint8_t *p = reinterpret_cast<uint8_t *>(ptr);
+  asm volatile(
+      "ee.zero.q q7\n"
+      "loopnez %[cnt], .Lzero16_end_%=\n"
+      "  ee.vst.128.ip q7, %[p], 16\n"
+      ".Lzero16_end_%=:\n"
+      : [p] "+r"(p)
+      : [cnt] "r"(count16B)
+      : "memory");
+#else
+  uint32_t *p = reinterpret_cast<uint32_t *>(ptr);
+  const size_t n = count16B * 4;
+  for (size_t i = 0; i < n; ++i) p[i] = 0;
+#endif
+}
+
+// Fast 16-bit zero-fill for pixel spans (handles unaligned edges cleanly).
+inline void zeroPixels16(uint16_t *dst, int count) {
+  if (count <= 0) return;
+  if ((reinterpret_cast<uintptr_t>(dst) & 2u) != 0) {
+    *dst++ = 0;
+    --count;
+  }
+  uint32_t *d32 = reinterpret_cast<uint32_t *>(dst);
+  int pairs = count >> 1;
+  while (pairs-- > 0) *d32++ = 0;
+  if (count & 1) *reinterpret_cast<uint16_t *>(d32) = 0;
+}
+
+// Load strand color into PIE q0 and configure SAR = 8, SAR_BYTE = 8 ONCE per strand.
+inline void waveLoadStrandColor(const int16_t col8[8]) {
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(__XTENSA__)
+  asm volatile(
+      "ee.vld.128.ip q0, %[cc], 0\n"
+      "wsr.sar %[sh]\n"
+      "wur.sar_byte %[sh]\n"
+      :
+      : [cc] "r"(col8), [sh] "r"(8)
+      : "memory");
+#else
+  (void)col8;
+#endif
+}
+
+// Xtensa LX7 PIE 128-bit SIMD 4-row wave glow accumulation (assumes q0 + SAR=8 loaded).
+inline void waveAddGlow4(int16_t *acc4, const int16_t glowCol8[8], const uint16_t *gPtr) {
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(__XTENSA__)
+  (void)glowCol8;
+  int16_t *p = acc4;
+  asm volatile(
+      "ee.vldbc.16 q1, %[gp]\n"
+      "ee.vmul.s16 q3, q0, q1\n"
+      "ee.vld.128.ip q2, %[p], 0\n"
+      "ee.vadds.s16 q2, q2, q3\n"
+      "ee.vst.128.ip q2, %[p], 16\n"
+      "ee.vld.128.ip q2, %[p], 0\n"
+      "ee.vadds.s16 q2, q2, q3\n"
+      "ee.vst.128.ip q2, %[p], 16\n"
+      : [p] "+r"(p)
+      : [gp] "r"(gPtr)
+      : "memory");
+#else
+  const int g = int(*gPtr);
+  const int16_t dr = int16_t((int(glowCol8[0]) * g) >> 8);
+  const int16_t dg = int16_t((int(glowCol8[1]) * g) >> 8);
+  const int16_t db = int16_t((int(glowCol8[2]) * g) >> 8);
+  for (int r = 0; r < 4; ++r) {
+    acc4[r * 4 + 0] = int16_t(acc4[r * 4 + 0] + dr);
+    acc4[r * 4 + 1] = int16_t(acc4[r * 4 + 1] + dg);
+    acc4[r * 4 + 2] = int16_t(acc4[r * 4 + 2] + db);
+  }
+#endif
+}
+
+// Xtensa LX7 PIE 128-bit SIMD 2-row wave core accumulation (assumes q0 + SAR/SAR_BYTE=8 loaded).
+inline void waveAddCore2(int16_t *acc2, const int16_t col8[8],
+                         const uint16_t *k0Ptr, const uint16_t *k1Ptr) {
+#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(__XTENSA__)
+  (void)col8;
+  asm volatile(
+      "ee.vldbc.16 q1, %[p0]\n"
+      "ee.vldbc.16 q4, %[p1]\n"
+      "ee.src.q q1, q1, q4\n"
+      "ee.vmul.s16 q3, q0, q1\n"
+      "ee.vld.128.ip q2, %[p], 0\n"
+      "ee.vadds.s16 q2, q2, q3\n"
+      "ee.vst.128.ip q2, %[p], 0\n"
+      :
+      : [p0] "r"(k0Ptr), [p1] "r"(k1Ptr), [p] "r"(acc2)
+      : "memory");
+#else
+  const int k0 = int(*k0Ptr), k1 = int(*k1Ptr);
+  acc2[0] = int16_t(acc2[0] + ((int(col8[0]) * k0) >> 8));
+  acc2[1] = int16_t(acc2[1] + ((int(col8[1]) * k0) >> 8));
+  acc2[2] = int16_t(acc2[2] + ((int(col8[2]) * k0) >> 8));
+  acc2[3] = int16_t(acc2[3] + ((int(col8[3]) * k0) >> 8));
+  acc2[4] = int16_t(acc2[4] + ((int(col8[4]) * k1) >> 8));
+  acc2[5] = int16_t(acc2[5] + ((int(col8[5]) * k1) >> 8));
+  acc2[6] = int16_t(acc2[6] + ((int(col8[6]) * k1) >> 8));
+  acc2[7] = int16_t(acc2[7] + ((int(col8[7]) * k1) >> 8));
+#endif
+}
+
 }  // namespace pebble_simd

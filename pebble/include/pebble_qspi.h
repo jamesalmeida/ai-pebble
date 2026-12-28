@@ -21,8 +21,10 @@
 
 class PebbleQSPI : public Arduino_DataBus {
  public:
-  // 8192 pixels = 16 KB per ping-pong buffer (32 KB internal DMA RAM total).
-  static constexpr size_t kChunkPixels = 8192;
+  // 4096 pixels = 8 KB per ping-pong buffer (16 KB internal DMA RAM total),
+  // leaving ample contiguous MALLOC_CAP_DMA headroom for Wi-Fi/TLS/BLE while
+  // keeping QSPI bursts >400 us for full CPU <-> DMA overlap.
+  static constexpr size_t kChunkPixels = 4096;
   static constexpr size_t kChunkBytes = kChunkPixels * 2;
   static constexpr int32_t kDefaultFreqHz = 40000000;
 
@@ -273,20 +275,20 @@ class PebbleQSPI : public Arduino_DataBus {
     const uint32_t pixels = uint32_t(nw) * uint32_t(nh);
     if (!pixels || pixels > kChunkPixels) return;
     if (_asyncInFlight) {
-      waitOne();
+      spi_device_polling_end(_handle, portMAX_DELAY);
       csHigh();
       _asyncInFlight = false;
     }
     panel->writeAddrWindow(nx, ny, nw, nh);
     csLow();
-    queueChunk(_asyncSlot, pixels, true);
+    startChunkPoll(_asyncSlot, pixels);
     _asyncInFlight = true;
     _asyncSlot ^= 1;
   }
 
   void finishAsync() {
     if (_asyncInFlight) {
-      waitOne();
+      spi_device_polling_end(_handle, portMAX_DELAY);
       csHigh();
       _asyncInFlight = false;
     }
@@ -445,6 +447,18 @@ class PebbleQSPI : public Arduino_DataBus {
   inline void pollCmd() {
     spi_device_polling_start(_handle, &_cmdExt.base, portMAX_DELAY);
     spi_device_polling_end(_handle, portMAX_DELAY);
+  }
+
+  inline void startChunkPoll(int slot, uint32_t pixels) {
+    auto &tx = _txExt[slot];
+    tx.base.flags = SPI_TRANS_MODE_QIO;
+    tx.base.cmd = 0x32;
+    tx.base.addr = 0x003C00;
+    tx.base.tx_buffer = _buf[slot];
+    tx.base.rx_buffer = nullptr;
+    tx.base.length = pixels << 4;
+    tx.base.rxlength = 0;
+    spi_device_polling_start(_handle, &tx.base, portMAX_DELAY);
   }
 
   inline void queueChunk(int slot, uint32_t pixels, bool first) {

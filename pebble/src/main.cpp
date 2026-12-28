@@ -414,7 +414,8 @@ static bool gGlassRippleActive = false;
 static float gGlassRippleStartSec = 0.0f;
 static int gGlassCaptionKey = -999;
 static std::atomic<uint32_t> gGlassFrames{0}, gGlassMaxUs{0};
-static std::atomic<uint64_t> gGlassRenderUsSum{0}, gGlassFlushUsSum{0}, gGlassDirtyPctSum{0};
+static std::atomic<uint64_t> gGlassPrepUsSum{0}, gGlassRenderUsSum{0}, gGlassFlushUsSum{0}, gGlassDirtyPctSum{0};
+static std::atomic<uint32_t> gGlassWindowStartMs{0};
 
 static pebble_glass::GlassRenderer *glassRenderer() {
   if (gGlassRenderer || gGlassUnavailable) return gGlassRenderer;
@@ -706,6 +707,7 @@ static bool drawGlassOrbFrame(OrbMode mode, uint32_t elapsedMs) {
   const uint32_t t0 = micros();
   glass->prepareFrame(st, gGlassDirty);
   gGlassDirty.finalize();
+  const uint32_t prepUs = micros() - t0;
 
   // Zero-PSRAM-write overlapped async DMA pipeline: render span N directly into
   // internal-SRAM big-endian DMA buffer `_buf[slot]` while QSPI DMA transmits
@@ -725,7 +727,7 @@ static bool drawGlassOrbFrame(OrbMode mode, uint32_t elapsedMs) {
     const pebble_dirty::Rect nr = pebble_dirty::toNative(lr, gRot);
     qspiBus->submitTileAsync(panel, nr.x, nr.y, nr.w, nr.h);
     flushUs += (micros() - r1);
-  }, int(PebbleQSPI::kChunkPixels));
+  }, int(PebbleQSPI::kChunkPixels), gRot);
   const uint32_t f0 = micros();
   qspiBus->finishAsync();
   panel->endWrite();
@@ -738,7 +740,9 @@ static bool drawGlassOrbFrame(OrbMode mode, uint32_t elapsedMs) {
   }
 
   const uint32_t totalUs = micros() - t0;
+  if (gGlassWindowStartMs.load() == 0) gGlassWindowStartMs.store(millis());
   gGlassFrames.fetch_add(1);
+  gGlassPrepUsSum.fetch_add(prepUs);
   gGlassRenderUsSum.fetch_add(renderUs);
   gGlassFlushUsSum.fetch_add(flushUs);
   gGlassDirtyPctSum.fetch_add(uint32_t(stats.dirtyPct + 0.5f));
@@ -4832,14 +4836,20 @@ bool pollProvisionLine() {
     }
     Serial.printf("OK cpu mhz %lu switches %lu\n", (unsigned long)gCpuMhz,
                   (unsigned long)gCpuSwitches);
+    const uint32_t nowMs = millis();
+    const uint32_t winStart = gGlassWindowStartMs.exchange(nowMs);
+    const uint32_t winMs = winStart ? (nowMs - winStart) : 0;
     const uint32_t gFrames = gGlassFrames.exchange(0);
+    const uint64_t gPrepUs = gGlassPrepUsSum.exchange(0);
     const uint64_t gRenUs = gGlassRenderUsSum.exchange(0), gFluUs = gGlassFlushUsSum.exchange(0);
     const uint64_t gDirtySum = gGlassDirtyPctSum.exchange(0);
     const uint32_t gMaxUs = gGlassMaxUs.exchange(0);
-    const uint64_t avgTotUs = gFrames ? ((gRenUs + gFluUs) / gFrames) : 0;
+    const uint64_t avgTotUs = gFrames ? ((gPrepUs + gRenUs + gFluUs) / gFrames) : 0;
     const uint32_t estFps = avgTotUs ? uint32_t(1000000ULL / avgTotUs) : 0;
-    Serial.printf("OK glass frames %lu est_fps %lu avg_us %lu avg_render_us %lu avg_flush_us %lu max_us %lu avg_dirty_pct %lu\n",
-                  (unsigned long)gFrames, (unsigned long)estFps, (unsigned long)avgTotUs,
+    const uint32_t wallFps = (gFrames && winMs >= 100) ? uint32_t((uint64_t(gFrames) * 1000ULL + winMs / 2) / winMs) : 0;
+    Serial.printf("OK glass frames %lu wall_fps %lu est_fps %lu avg_us %lu prep_us %lu avg_render_us %lu avg_flush_us %lu max_us %lu avg_dirty_pct %lu\n",
+                  (unsigned long)gFrames, (unsigned long)wallFps, (unsigned long)estFps, (unsigned long)avgTotUs,
+                  (unsigned long)(gFrames ? gPrepUs / gFrames : 0),
                   (unsigned long)(gFrames ? gRenUs / gFrames : 0),
                   (unsigned long)(gFrames ? gFluUs / gFrames : 0), (unsigned long)gMaxUs,
                   (unsigned long)(gFrames ? gDirtySum / gFrames : 0));

@@ -274,11 +274,11 @@ static int runVerifyTests() {
       dirty.finalize();
 
       const gd::FrameStats stats = dirty.forEachSpan([&](const gd::Rect &lr) {
-        assert(lr.w * lr.h <= 8192);
+        assert(lr.w * lr.h <= 4096);
         renderer->renderNativeTileBE(tileBE.data(), rot, bgFb.data(), lr);
         const bool ok = sim.submitNativeTileBE(gd::toNative(lr, rot), tileBE.data());
         assert(ok && "CO5300 alignment/bounds violation!");
-      }, 8192);
+      }, 4096, rot);
 
       // Verify bit-for-bit against full-frame render on every 5th frame (and all of rot 1).
       if (rot == 1 || (f % 5) == 0) {

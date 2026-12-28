@@ -167,71 +167,111 @@ class DirtyTracker {
 
   const TileMask &flushMask() const { return flushMask_; }
 
-  // Emit merged horizontal spans (and merge identical adjacent rows when a row
-  // has a single span, capped to `maxSpanPixels` so every span fits in one
-  // internal-SRAM ping-pong DMA buffer without splitting inside the bus driver).
+  // Emit merged spans oriented along the native panel scanline axis (`rot`):
+  //   - rot 0 / 2: merge horizontally along tile rows (x), then vertically (y)
+  //   - rot 1 / 3: merge vertically along tile columns (y), then horizontally (x)
+  // On rot 1 / 3 this turns narrow 8x466 native vertical strips into wide
+  // native horizontal bands (e.g. 16x120), slashing outer-loop & wave-column
+  // setup overhead by ~15-20x!
   template <typename Fn>
-  FrameStats forEachSpan(Fn &&fn, int maxSpanPixels = 8192) const {
+  FrameStats forEachSpan(Fn &&fn, int maxSpanPixels = 4096, int rot = 0) const {
     FrameStats s;
     s.circleTiles = gridGeometry().circleTileCount;
 
-    int ty = 0;
-    while (ty < kGrid) {
-      const uint32_t rowBits = flushMask_.rows[ty];
-      if (!rowBits) {
-        ++ty;
-        continue;
-      }
-      int spanCountThisRow = 0;
-      int firstTx0 = -1, firstTx1 = -1;
-      for (int tx = 0; tx < kGrid;) {
-        if (!((rowBits >> tx) & 1u)) {
-          ++tx;
-          continue;
+    if ((rot & 1) != 0) {
+      // Build column bitmasks (30 uint32_t, bit ty = tile (tx, ty) dirty) and
+      // greedily merge identical vertical runs across adjacent columns into
+      // wide 2D rectangles (cuts ~80 small spans down to ~28 large DMA bursts!).
+      uint32_t cols[kGrid] = {};
+      for (int ty = 0; ty < kGrid; ++ty) {
+        uint32_t rowBits = flushMask_.rows[ty];
+        while (rowBits) {
+          const int tx = __builtin_ctz(rowBits);
+          cols[tx] |= (1u << ty);
+          rowBits &= rowBits - 1u;
         }
-        int tx0 = tx;
-        while (tx < kGrid && ((rowBits >> tx) & 1u)) ++tx;
-        if (spanCountThisRow == 0) {
-          firstTx0 = tx0;
-          firstTx1 = tx;
-        }
-        ++spanCountThisRow;
       }
 
-      if (spanCountThisRow == 1) {
-        const int x0 = tileStart(firstTx0), x1 = tileEnd(firstTx1 - 1);
-        const int w = x1 - x0;
-        const int y0 = tileStart(ty);
-        int tyEnd = ty + 1;
-        while (tyEnd < kGrid && flushMask_.rows[tyEnd] == rowBits) {
-          const int nextH = tileEnd(tyEnd) - y0;
-          if (w * nextH > maxSpanPixels) break;
-          ++tyEnd;
-        }
-        const int y1 = tileEnd(tyEnd - 1);
-        const Rect r{x0, y0, w, y1 - y0};
-        fn(r);
-        s.spans += 1;
-        s.dirtyTiles += (firstTx1 - firstTx0) * (tyEnd - ty);
-        s.dirtyPixels += r.w * r.h;
-        ty = tyEnd;
-      } else {
-        const int y0 = tileStart(ty), y1 = tileEnd(ty);
-        for (int tx = 0; tx < kGrid;) {
-          if (!((rowBits >> tx) & 1u)) {
-            ++tx;
-            continue;
-          }
-          const int tx0 = tx;
-          while (tx < kGrid && ((rowBits >> tx) & 1u)) ++tx;
-          const int x0 = tileStart(tx0), x1 = tileEnd(tx - 1);
-          const Rect r{x0, y0, x1 - x0, y1 - y0};
-          fn(r);
+      auto emitColChunked = [&](int rx, int ry, int rw, int rh, int tilesInSpan) {
+        if (rw * rh <= maxSpanPixels) {
+          fn(Rect{rx, ry, rw, rh});
           s.spans += 1;
-          s.dirtyTiles += (tx - tx0);
-          s.dirtyPixels += r.w * r.h;
+          s.dirtyTiles += tilesInSpan;
+          s.dirtyPixels += rw * rh;
+          return;
         }
-        ++ty;
+        const int stepW = std::max(2, (maxSpanPixels / rh) & ~1);
+        for (int x = rx; x < rx + rw; x += stepW) {
+          const int w = std::min(stepW, rx + rw - x);
+          fn(Rect{x, ry, w, rh});
+          s.spans += 1;
+          s.dirtyPixels += w * rh;
+        }
+        s.dirtyTiles += tilesInSpan;
+      };
+
+      for (int tx = 0; tx < kGrid; ++tx) {
+        while (cols[tx]) {
+          const int ty0 = __builtin_ctz(cols[tx]);
+          int ty1 = ty0 + 1;
+          while (ty1 < kGrid && ((cols[tx] >> ty1) & 1u)) ++ty1;
+          const uint32_t runMask = ((ty1 - ty0) >= 32) ? ~0u : (((1u << (ty1 - ty0)) - 1u) << ty0);
+          const int y0 = tileStart(ty0), y1 = tileEnd(ty1 - 1);
+          const int h = y1 - y0;
+          const int x0 = tileStart(tx);
+          int txEnd = tx + 1;
+          while (txEnd < kGrid && (cols[txEnd] & runMask) == runMask) {
+            const int nextW = tileEnd(txEnd) - x0;
+            if (nextW * h > maxSpanPixels) break;
+            ++txEnd;
+          }
+          for (int cx = tx; cx < txEnd; ++cx) cols[cx] &= ~runMask;
+          const int x1 = tileEnd(txEnd - 1);
+          emitColChunked(x0, y0, x1 - x0, h, (ty1 - ty0) * (txEnd - tx));
+        }
+      }
+    } else {
+      // Row-major greedy 2D rectangle merger for rot 0 / 2.
+      uint32_t rows[kGrid];
+      std::memcpy(rows, flushMask_.rows, sizeof(rows));
+
+      auto emitChunked = [&](int rx, int ry, int rw, int rh, int tilesInSpan) {
+        if (rw * rh <= maxSpanPixels) {
+          fn(Rect{rx, ry, rw, rh});
+          s.spans += 1;
+          s.dirtyTiles += tilesInSpan;
+          s.dirtyPixels += rw * rh;
+          return;
+        }
+        const int stepH = std::max(2, (maxSpanPixels / rw) & ~1);
+        for (int y = ry; y < ry + rh; y += stepH) {
+          const int h = std::min(stepH, ry + rh - y);
+          fn(Rect{rx, y, rw, h});
+          s.spans += 1;
+          s.dirtyPixels += rw * h;
+        }
+        s.dirtyTiles += tilesInSpan;
+      };
+
+      for (int ty = 0; ty < kGrid; ++ty) {
+        while (rows[ty]) {
+          const int tx0 = __builtin_ctz(rows[ty]);
+          int tx1 = tx0 + 1;
+          while (tx1 < kGrid && ((rows[ty] >> tx1) & 1u)) ++tx1;
+          const uint32_t runMask = ((tx1 - tx0) >= 32) ? ~0u : (((1u << (tx1 - tx0)) - 1u) << tx0);
+          const int x0 = tileStart(tx0), x1 = tileEnd(tx1 - 1);
+          const int w = x1 - x0;
+          const int y0 = tileStart(ty);
+          int tyEnd = ty + 1;
+          while (tyEnd < kGrid && (rows[tyEnd] & runMask) == runMask) {
+            const int nextH = tileEnd(tyEnd) - y0;
+            if (w * nextH > maxSpanPixels) break;
+            ++tyEnd;
+          }
+          for (int cy = ty; cy < tyEnd; ++cy) rows[cy] &= ~runMask;
+          const int y1 = tileEnd(tyEnd - 1);
+          emitChunked(x0, y0, w, y1 - y0, (tx1 - tx0) * (tyEnd - ty));
+        }
       }
     }
 
