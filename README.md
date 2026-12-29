@@ -264,4 +264,4 @@ Recovery (bootloader too): add `--full`. Factory restore: `./scripts/restore-fac
 ./scripts/restore-factory.sh /dev/ttyACM0
 ```
 
-<!-- docs-synced-through: 3d2db30 (2026-12-26) -->
+<!-- docs-synced-through: 4ea2740 (2026-12-29) -->
